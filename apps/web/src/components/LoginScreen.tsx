@@ -30,8 +30,8 @@ export function LoginScreen({
         </div>
         <h1>连接控制面</h1>
         <p className="muted">
-          输入 daemon 的访问 token。token 只保存在当前浏览器的 localStorage，
-          不会出现在 URL 或日志中。
+          输入 daemon 的访问 token。token 只保存在当前浏览器的 localStorage；
+          通过一次性链接登录时，token 放在 URL fragment 中并立即清除，不会发送给服务端。
         </p>
         <form onSubmit={submit} className="login-form">
           <label className="field">
@@ -53,7 +53,7 @@ export function LoginScreen({
         </form>
         <div className="login-hint">
           <span className="muted">获取 token：</span>
-          <code>relaydeck web token</code>
+          <code>relaydeck web url</code>
         </div>
       </div>
     </div>

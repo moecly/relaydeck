@@ -36,7 +36,9 @@ function errorMessage(error: unknown) {
 }
 
 export default function App() {
-  const [token, setToken] = useState<string | null>(() => api.getToken());
+  const [token, setToken] = useState<string | null>(
+    () => api.bootstrapFromUrl() ?? api.getToken(),
+  );
   const [loginBusy, setLoginBusy] = useState(false);
   const [loginError, setLoginError] = useState<string | null>(null);
   const [status, setStatus] = useState<DaemonStatus | null>(null);

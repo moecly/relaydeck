@@ -85,6 +85,20 @@ class ApiClient {
     localStorage.removeItem(TOKEN_KEY);
   }
 
+  bootstrapFromUrl() {
+    if (typeof window === "undefined" || !window.location.hash) return null;
+    const params = new URLSearchParams(window.location.hash.slice(1));
+    const token = params.get("token");
+    if (!token) return null;
+    this.setToken(token);
+    window.history.replaceState(
+      null,
+      "",
+      `${window.location.pathname}${window.location.search}`,
+    );
+    return token;
+  }
+
   private headers(extra?: HeadersInit) {
     const headers = new Headers(extra);
     const token = this.getToken();

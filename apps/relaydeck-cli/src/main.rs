@@ -213,6 +213,7 @@ struct WebArgs {
 #[derive(Debug, Subcommand)]
 enum WebCommand {
     Token,
+    Url,
 }
 
 #[tokio::main]
@@ -276,24 +277,31 @@ async fn main() -> anyhow::Result<()> {
             print_json(cli.json, &helper)?;
         }
         Command::Service(args) => handle_service(&paths, cli.json, args).await?,
-        Command::Web(args) => match args.command {
-            WebCommand::Token => {
-                let store = ConfigStore::new(paths.clone());
-                let config = store.load_or_create()?;
-                if cli.json {
-                    println!(
-                        "{}",
-                        serde_json::to_string_pretty(&serde_json::json!({
-                            "token": config.web.token,
-                            "url": format!("http://{}:{}", config.web.bind, config.web.port),
-                        }))?
-                    );
-                } else {
-                    println!("URL:   http://{}:{}", config.web.bind, config.web.port);
-                    println!("Token: {}", config.web.token);
+        Command::Web(args) => {
+            let store = ConfigStore::new(paths.clone());
+            let config = store.load_or_create()?;
+            let url = format!("http://{}:{}", config.web.bind, config.web.port);
+            let bootstrap_url = format!("{url}/#token={}", fragment_encode(&config.web.token));
+            match args.command {
+                WebCommand::Token => {
+                    if cli.json {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&serde_json::json!({
+                                "token": config.web.token,
+                                "url": url,
+                                "bootstrap_url": bootstrap_url,
+                            }))?
+                        );
+                    } else {
+                        println!("URL:   {url}");
+                        println!("Token: {}", config.web.token);
+                        println!("Login: {bootstrap_url}");
+                    }
                 }
+                WebCommand::Url => println!("{bootstrap_url}"),
             }
-        },
+        }
     }
     Ok(())
 }
@@ -553,6 +561,19 @@ fn print_json<T: serde::Serialize>(_json: bool, value: &T) -> anyhow::Result<()>
     Ok(())
 }
 
+fn fragment_encode(value: &str) -> String {
+    let mut encoded = String::new();
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                encoded.push(byte as char);
+            }
+            _ => encoded.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    encoded
+}
+
 fn print_status(json: bool, status: &DaemonStatus) -> anyhow::Result<()> {
     if json {
         return print_json(true, status);
@@ -568,4 +589,18 @@ fn print_status(json: bool, status: &DaemonStatus) -> anyhow::Result<()> {
         status.active_profile.as_deref().unwrap_or("-")
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fragment_encode;
+
+    #[test]
+    fn fragment_encoding_preserves_uuid_and_escapes_specials() {
+        assert_eq!(
+            fragment_encode("3fa85f64-5717-4562-b3fc-2c963f66afa6"),
+            "3fa85f64-5717-4562-b3fc-2c963f66afa6"
+        );
+        assert_eq!(fragment_encode("a b#c"), "a%20b%23c");
+    }
 }
