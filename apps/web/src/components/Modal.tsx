@@ -1,0 +1,167 @@
+import { useEffect, useId, useRef } from "react";
+import type { ReactNode } from "react";
+import { Icon } from "./icons";
+import { Button, IconButton } from "./primitives";
+
+function useDialogOpen(open: boolean) {
+  const ref = useRef<HTMLDialogElement>(null);
+
+  useEffect(() => {
+    const dialog = ref.current;
+    if (!dialog) return;
+    if (open && !dialog.open) dialog.showModal();
+    if (!open && dialog.open) dialog.close();
+  }, [open]);
+
+  return ref;
+}
+
+export function Modal({
+  open,
+  onClose,
+  title,
+  description,
+  size = "md",
+  children,
+  footer,
+}: {
+  open: boolean;
+  onClose: () => void;
+  title: ReactNode;
+  description?: ReactNode;
+  size?: "md" | "lg" | "xl";
+  children: ReactNode;
+  footer?: ReactNode;
+}) {
+  const ref = useDialogOpen(open);
+  const titleId = useId();
+  const descriptionId = useId();
+
+  useEffect(() => {
+    if (!open) return;
+    const previous = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.body.style.overflow = previous;
+    };
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const frame = window.requestAnimationFrame(() => {
+      const preferred = ref.current?.querySelector<HTMLElement>("[data-autofocus]");
+      const first = ref.current?.querySelector<HTMLElement>(
+        "input:not([disabled]), textarea:not([disabled]), button:not([disabled])",
+      );
+      (preferred ?? first)?.focus();
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [open, ref]);
+
+  return (
+    <dialog
+      aria-describedby={description ? descriptionId : undefined}
+      aria-labelledby={titleId}
+      className={`dialog dialog-${size}`}
+      onCancel={(event) => {
+        event.preventDefault();
+        onClose();
+      }}
+      onClick={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+      ref={ref}
+    >
+      <header className="dialog-head">
+        <div>
+          <h2 id={titleId}>{title}</h2>
+          {description && <p id={descriptionId}>{description}</p>}
+        </div>
+        <IconButton label="关闭" onClick={onClose} size="sm">
+          <Icon name="x" size={16} />
+        </IconButton>
+      </header>
+      <div className="dialog-body">{children}</div>
+      {footer && <footer className="dialog-foot">{footer}</footer>}
+    </dialog>
+  );
+}
+
+export function ConfirmDialog({
+  open,
+  title,
+  description,
+  confirmLabel = "确认",
+  cancelLabel = "取消",
+  tone = "danger",
+  busy = false,
+  onConfirm,
+  onCancel,
+}: {
+  open: boolean;
+  title: ReactNode;
+  description?: ReactNode;
+  confirmLabel?: string;
+  cancelLabel?: string;
+  tone?: "danger" | "primary";
+  busy?: boolean;
+  onConfirm: () => void;
+  onCancel: () => void;
+}) {
+  const ref = useDialogOpen(open);
+  const titleId = useId();
+  const descriptionId = useId();
+  const cancelRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const frame = window.requestAnimationFrame(() => cancelRef.current?.focus());
+    return () => window.cancelAnimationFrame(frame);
+  }, [open]);
+
+  return (
+    <dialog
+      aria-describedby={description ? descriptionId : undefined}
+      aria-labelledby={titleId}
+      className="dialog dialog-confirm"
+      onCancel={(event) => {
+        event.preventDefault();
+        if (!busy) onCancel();
+      }}
+      onClick={(event) => {
+        if (event.target === event.currentTarget && !busy) onCancel();
+      }}
+      ref={ref}
+      role="alertdialog"
+    >
+      <div className="confirm-body">
+        <span className={`confirm-icon confirm-icon-${tone}`} aria-hidden="true">
+          <Icon name={tone === "danger" ? "alert" : "info"} size={20} />
+        </span>
+        <div>
+          <h2 id={titleId}>{title}</h2>
+          {description && <div id={descriptionId}>{description}</div>}
+        </div>
+      </div>
+      <div className="confirm-actions">
+        <button
+          className="btn btn-secondary btn-sm"
+          disabled={busy}
+          onClick={onCancel}
+          ref={cancelRef}
+          type="button"
+        >
+          {cancelLabel}
+        </button>
+        <Button
+          loading={busy}
+          onClick={onConfirm}
+          size="sm"
+          variant={tone === "danger" ? "danger" : "primary"}
+        >
+          {confirmLabel}
+        </Button>
+      </div>
+    </dialog>
+  );
+}
