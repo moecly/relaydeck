@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { api, ApiError } from "./api/client";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { api } from "./api/client";
 import type {
   AppConfig,
   DaemonEvent,
@@ -9,31 +9,49 @@ import type {
   UpdateStatus,
 } from "./api/types";
 import { LoginScreen } from "./components/LoginScreen";
+import { ConfirmDialog } from "./components/Modal";
 import { ProfilesPage } from "./components/ProfilesPage";
 import { RulesPage } from "./components/RulesPage";
 import { SettingsPage } from "./components/SettingsPage";
 import { StatusPage } from "./components/StatusPage";
+import { Icon } from "./components/icons";
+import type { IconName } from "./components/icons";
 import {
   Badge,
-  ErrorBanner,
-  NoticeBanner,
+  Banner,
+  Button,
+  Card,
+  EmptyState,
   Spinner,
-  coreTone,
-} from "./components/ui";
+  ThemeToggle,
+} from "./components/primitives";
+import { coreTone, errorMessage } from "./format";
 
 type Page = "overview" | "profiles" | "rules" | "settings";
 
-const pageTitles: Record<Page, { label: string; hint: string }> = {
-  overview: { label: "概览", hint: "daemon 与 core 状态" },
-  profiles: { label: "Profiles", hint: "订阅与本地配置" },
-  rules: { label: "规则", hint: "规则顺序与启用状态" },
-  settings: { label: "设置", hint: "TUN / 代理 / WebDAV / 更新" },
+const PAGE_ITEMS: Array<{
+  key: Page;
+  label: string;
+  hint: string;
+  icon: IconName;
+}> = [
+  { key: "overview", label: "概览", hint: "daemon 与 core 状态", icon: "overview" },
+  { key: "profiles", label: "Profiles", hint: "订阅与本地配置", icon: "profiles" },
+  { key: "rules", label: "规则", hint: "规则顺序与启用状态", icon: "rules" },
+  { key: "settings", label: "设置", hint: "TUN / 代理 / 更新", icon: "settings" },
+];
+
+const EMPTY_DIRTY: Record<Page, boolean> = {
+  overview: false,
+  profiles: false,
+  rules: false,
+  settings: false,
 };
 
-function errorMessage(error: unknown) {
-  if (error instanceof ApiError) return `${error.code}: ${error.message}`;
-  return error instanceof Error ? error.message : "操作失败";
-}
+type ConfirmState =
+  | { kind: "navigate"; page: Page }
+  | { kind: "logout" }
+  | null;
 
 export default function App() {
   const [token, setToken] = useState<string | null>(
@@ -50,7 +68,10 @@ export default function App() {
   const [sseConnected, setSseConnected] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
   const [page, setPage] = useState<Page>("overview");
+  const [dirtyByPage, setDirtyByPage] = useState<Record<Page, boolean>>(EMPTY_DIRTY);
+  const [confirm, setConfirm] = useState<ConfirmState>(null);
   const [notice, setNotice] = useState<{ kind: "ok" | "error"; text: string } | null>(
     null,
   );
@@ -74,31 +95,40 @@ export default function App() {
   }, [notice]);
 
   const refresh = useCallback(async () => {
-    try {
-      const [nextStatus, nextConfig, nextProfiles, nextHelper, nextUpdate] =
-        await Promise.all([
-          api.status(),
-          api.config(),
-          api.profiles(),
-          api.helper(),
-          api.updateStatus(),
-        ]);
-      setStatus(nextStatus);
-      setConfig(nextConfig);
-      setProfiles(nextProfiles);
-      setHelper(nextHelper);
-      setUpdateStatus(nextUpdate);
-      setLoadError(null);
-    } catch (error) {
-      setLoadError(errorMessage(error));
-    }
+    const results = await Promise.allSettled([
+      api.status(),
+      api.config(),
+      api.profiles(),
+      api.helper(),
+      api.updateStatus(),
+    ]);
+    const [nextStatus, nextConfig, nextProfiles, nextHelper, nextUpdate] = results;
+    if (nextStatus.status === "fulfilled") setStatus(nextStatus.value);
+    if (nextConfig.status === "fulfilled") setConfig(nextConfig.value);
+    if (nextProfiles.status === "fulfilled") setProfiles(nextProfiles.value);
+    if (nextHelper.status === "fulfilled") setHelper(nextHelper.value);
+    if (nextUpdate.status === "fulfilled") setUpdateStatus(nextUpdate.value);
+    const failed = results.find(
+      (result): result is PromiseRejectedResult => result.status === "rejected",
+    );
+    setLoadError(failed ? errorMessage(failed.reason) : null);
   }, []);
+
+  const manualRefresh = useCallback(async () => {
+    setRefreshing(true);
+    try {
+      await refresh();
+    } finally {
+      setRefreshing(false);
+    }
+  }, [refresh]);
 
   useEffect(() => {
     api.onUnauthorized = () => {
       api.clearToken();
       setToken(null);
       setLoginError("访问 token 已失效，请重新输入。");
+      setDirtyByPage({ ...EMPTY_DIRTY });
     };
     return () => {
       api.onUnauthorized = null;
@@ -140,7 +170,6 @@ export default function App() {
       await api.status();
       setToken(nextToken);
       setLoadError(null);
-      await refresh();
     } catch (error) {
       api.clearToken();
       setLoginError(errorMessage(error));
@@ -151,7 +180,6 @@ export default function App() {
 
   function logout() {
     api.clearToken();
-    api.onUnauthorized = null;
     setToken(null);
     setStatus(null);
     setConfig(null);
@@ -162,6 +190,8 @@ export default function App() {
     setSseConnected(false);
     setLoadError(null);
     setNotice(null);
+    setDirtyByPage({ ...EMPTY_DIRTY });
+    setPage("overview");
   }
 
   async function runCore(action: "start" | "stop" | "reload") {
@@ -171,7 +201,9 @@ export default function App() {
       if (action === "stop") await api.coreStop();
       if (action === "reload") await api.coreReload();
       await refresh();
-      showNotice(`core ${action} 完成`);
+      showNotice(
+        action === "start" ? "core 已启动" : action === "stop" ? "core 已停止" : "core 已重载",
+      );
     } catch (error) {
       showError(errorMessage(error));
     } finally {
@@ -179,119 +211,286 @@ export default function App() {
     }
   }
 
+  const markDirty = useCallback((target: Page, dirty: boolean) => {
+    setDirtyByPage((current) =>
+      current[target] === dirty ? current : { ...current, [target]: dirty },
+    );
+  }, []);
+
+  const dirtyHandlers = useMemo(
+    () => ({
+      overview: (dirty: boolean) => markDirty("overview", dirty),
+      profiles: (dirty: boolean) => markDirty("profiles", dirty),
+      rules: (dirty: boolean) => markDirty("rules", dirty),
+      settings: (dirty: boolean) => markDirty("settings", dirty),
+    }),
+    [markDirty],
+  );
+
+  function navigate(next: Page) {
+    if (next === page) return;
+    if (dirtyByPage[page]) {
+      setConfirm({ kind: "navigate", page: next });
+      return;
+    }
+    setPage(next);
+  }
+
+  function requestLogout() {
+    if (dirtyByPage[page]) {
+      setConfirm({ kind: "logout" });
+      return;
+    }
+    logout();
+  }
+
+  function resolveConfirm() {
+    if (!confirm) return;
+    if (confirm.kind === "navigate") {
+      markDirty(page, false);
+      setPage(confirm.page);
+    } else {
+      logout();
+    }
+    setConfirm(null);
+  }
+
+  useEffect(() => {
+    function onBeforeUnload(event: BeforeUnloadEvent) {
+      if (!Object.values(dirtyByPage).some(Boolean)) return;
+      event.preventDefault();
+      event.returnValue = "";
+    }
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, [dirtyByPage]);
+
   if (!token) {
     return (
       <LoginScreen
-        onSubmit={login}
-        error={loginError}
         busy={loginBusy}
+        error={loginError}
+        onSubmit={login}
       />
     );
   }
 
+  const current = PAGE_ITEMS.find((item) => item.key === page) ?? PAGE_ITEMS[0];
+
   return (
     <div className="app-shell">
+      <a className="skip-link" href="#main-content">
+        跳到主要内容
+      </a>
       <aside className="sidebar">
-        <div className="brand">
-          <span className="brand-mark">RD</span>
-          <div>
+        <div className="sidebar-brand">
+          <span aria-hidden="true" className="brand-mark">
+            RD
+          </span>
+          <span className="brand-copy">
             <strong>RelayDeck</strong>
-            <span className="muted">control plane</span>
-          </div>
+            <span>control plane</span>
+          </span>
         </div>
-        <nav className="nav">
-          {(Object.keys(pageTitles) as Page[]).map((key) => (
+
+        <nav aria-label="主导航" className="nav">
+          {PAGE_ITEMS.map((item) => (
             <button
-              key={key}
-              className={`nav-item ${page === key ? "active" : ""}`}
-              onClick={() => setPage(key)}
+              aria-current={page === item.key ? "page" : undefined}
+              className="nav-item"
+              key={item.key}
+              onClick={() => navigate(item.key)}
+              type="button"
             >
-              <span>{pageTitles[key].label}</span>
-              <small>{pageTitles[key].hint}</small>
+              <Icon className="nav-icon" name={item.icon} size={17} />
+              <span className="nav-copy">
+                <span className="nav-label">{item.label}</span>
+                <span className="nav-hint">{item.hint}</span>
+              </span>
             </button>
           ))}
         </nav>
-        <div className="sidebar-foot">
-          <div className={`live ${sseConnected ? "on" : "off"}`}>
-            <span className="dot" />
-            {sseConnected ? "SSE live" : "SSE offline"}
+
+        <div className="sidebar-footer">
+          <div className="connection-row">
+            <span className={`live-state ${sseConnected ? "is-on" : ""}`}>
+              <span aria-hidden="true" className="live-dot" />
+              {sseConnected ? "SSE live" : "SSE offline"}
+            </span>
+            {status && (
+              <span className="core-state">
+                <Badge tone={coreTone(status.core.state)}>{status.core.state}</Badge>
+                <span className="mono">v{status.daemon_version}</span>
+              </span>
+            )}
           </div>
-          {status && (
-            <div className="sidebar-status">
-              <Badge tone={coreTone(status.core.state)}>{status.core.state}</Badge>
-              <span className="mono muted">v{status.daemon_version}</span>
-            </div>
-          )}
-          <button className="btn btn-small btn-ghost" onClick={logout}>
-            断开 token
-          </button>
+          <div className="sidebar-actions">
+            <ThemeToggle />
+            <Button
+              aria-label="断开 token"
+              icon={<Icon name="logout" size={15} />}
+              onClick={requestLogout}
+              size="sm"
+              variant="ghost"
+            >
+              <span className="logout-label">断开 token</span>
+            </Button>
+          </div>
         </div>
       </aside>
 
-      <main className="main">
+      <div className="workspace">
         <header className="topbar">
-          <div>
-            <span className="eyebrow">RELAYDECK</span>
-            <h1>{pageTitles[page].label}</h1>
+          <div className="topbar-context">
+            <span className="topbar-crumb">控制面 / {current.label}</span>
+            <span className="topbar-hint">{current.hint}</span>
           </div>
           <div className="topbar-actions">
-            {loadError && <span className="error-text">{loadError}</span>}
-            <button className="btn btn-small" onClick={() => void refresh()}>
+            {loadError && (
+              <span className="topbar-error" role="status">
+                <Icon name="alert" size={14} />
+                数据不完整
+              </span>
+            )}
+            <Button
+              icon={<Icon name="refresh" size={15} />}
+              loading={refreshing}
+              onClick={() => void manualRefresh()}
+              size="sm"
+              variant="secondary"
+            >
               刷新
-            </button>
+            </Button>
           </div>
         </header>
 
-        {notice?.kind === "error" && <ErrorBanner message={notice.text} />}
-        {notice?.kind === "ok" && <NoticeBanner message={notice.text} />}
-        {loadError && !status && <ErrorBanner message={loadError} />}
-        {!status && !loadError && <Spinner label="连接 daemon…" />}
+        <main className="main" id="main-content" tabIndex={-1}>
+          <div className="notice-stack">
+            {notice?.kind === "error" && (
+              <Banner onDismiss={() => setNotice(null)} title="操作失败" tone="danger">
+                {notice.text}
+              </Banner>
+            )}
+            {notice?.kind === "ok" && (
+              <Banner onDismiss={() => setNotice(null)} tone="success">
+                {notice.text}
+              </Banner>
+            )}
+            {loadError && (
+              <Banner
+                onDismiss={() => setLoadError(null)}
+                title={status ? "部分数据刷新失败" : "无法连接 daemon"}
+                tone={status ? "warning" : "danger"}
+              >
+                {loadError}
+              </Banner>
+            )}
+          </div>
 
-        {status && (
-          <>
-            {page === "overview" && (
-              <StatusPage
-                status={status}
-                config={config}
-                profiles={profiles}
-                helper={helper}
-                updateStatus={updateStatus}
-                events={events}
-                busy={busy !== null}
-                onRefresh={() => void refresh()}
-                onCore={runCore}
+          {!status && !loadError && <Spinner label="连接 daemon…" />}
+          {!status && loadError && (
+            <Card>
+              <EmptyState
+                action={
+                  <Button onClick={() => void manualRefresh()} variant="secondary">
+                    重试
+                  </Button>
+                }
+                hint="确认 daemon 正在运行，token 仍然有效，然后重试。"
+                icon="server"
+                title="控制面暂不可用"
               />
-            )}
-            {page === "profiles" && (
-              <ProfilesPage
-                profiles={profiles}
-                config={config}
-                onRefresh={refresh}
-                onError={showError}
-                onNotice={showNotice}
-              />
-            )}
-            {page === "rules" && (
-              <RulesPage
-                config={config}
-                onRefresh={refresh}
-                onError={showError}
-                onNotice={showNotice}
-              />
-            )}
-            {page === "settings" && config && (
-              <SettingsPage
-                config={config}
-                helper={helper}
-                updateStatus={updateStatus}
-                onRefresh={refresh}
-                onError={showError}
-                onNotice={showNotice}
-              />
-            )}
-          </>
-        )}
-      </main>
+            </Card>
+          )}
+          {status && (
+            <>
+              {page === "overview" && (
+                <StatusPage
+                  busy={busy !== null}
+                  config={config}
+                  events={events}
+                  helper={helper}
+                  onCore={runCore}
+                  profiles={profiles}
+                  status={status}
+                  updateStatus={updateStatus}
+                />
+              )}
+              {page === "profiles" && (
+                <ProfilesPage
+                  config={config}
+                  onDirtyChange={dirtyHandlers.profiles}
+                  onError={showError}
+                  onNotice={showNotice}
+                  onRefresh={refresh}
+                  profiles={profiles}
+                />
+              )}
+              {page === "rules" &&
+                (config ? (
+                  <RulesPage
+                    config={config}
+                    onDirtyChange={dirtyHandlers.rules}
+                    onError={showError}
+                    onNotice={showNotice}
+                    onRefresh={refresh}
+                  />
+                ) : (
+                  <Card>
+                    <EmptyState
+                      action={
+                        <Button onClick={() => void manualRefresh()} variant="secondary">
+                          重试
+                        </Button>
+                      }
+                      hint="规则需要 daemon 返回当前配置。"
+                      icon="rules"
+                      title="配置尚未加载"
+                    />
+                  </Card>
+                ))}
+              {page === "settings" &&
+                (config ? (
+                  <SettingsPage
+                    config={config}
+                    helper={helper}
+                    onDirtyChange={dirtyHandlers.settings}
+                    onError={showError}
+                    onNotice={showNotice}
+                    onRefresh={refresh}
+                    updateStatus={updateStatus}
+                  />
+                ) : (
+                  <Card>
+                    <EmptyState
+                      action={
+                        <Button onClick={() => void manualRefresh()} variant="secondary">
+                          重试
+                        </Button>
+                      }
+                      hint="设置需要 daemon 返回当前配置。"
+                      icon="settings"
+                      title="配置尚未加载"
+                    />
+                  </Card>
+                ))}
+            </>
+          )}
+        </main>
+      </div>
+
+      <ConfirmDialog
+        confirmLabel={confirm?.kind === "logout" ? "断开" : "放弃并离开"}
+        description={
+          confirm?.kind === "logout"
+            ? "当前页面有未保存的更改。断开 token 会立即丢弃这些内容。"
+            : "当前页面有未保存的更改，离开后会丢失。"
+        }
+        onCancel={() => setConfirm(null)}
+        onConfirm={resolveConfirm}
+        open={confirm !== null}
+        title={confirm?.kind === "logout" ? "断开 token？" : "离开当前页面？"}
+      />
     </div>
   );
 }

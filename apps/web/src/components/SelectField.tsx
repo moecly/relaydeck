@@ -127,6 +127,7 @@ export function SelectField<T extends string>({
         onClick={() => (open ? closeMenu() : openMenu())}
         onKeyDown={onKeyDown}
         ref={triggerRef}
+        role="combobox"
         type="button"
       >
         <span className={selected ? "select-value" : "select-placeholder"}>

@@ -29,13 +29,6 @@ export function formatDate(value: string | null | undefined) {
   return date.toLocaleString();
 }
 
-export function formatBytes(bytes: number) {
-  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
-}
-
 export function coreTone(state: string): Tone {
   if (state === "running") return "success";
   if (state === "starting" || state === "stopping") return "info";

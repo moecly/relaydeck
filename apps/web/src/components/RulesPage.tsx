@@ -1,15 +1,22 @@
-import { useEffect, useRef, useState } from "react";
-import { api, ApiError } from "../api/client";
+import { useEffect, useState } from "react";
+import { api } from "../api/client";
 import type { AppConfig, Rule } from "../api/types";
-import { Card, EmptyState } from "./ui";
+import { useDraft } from "../hooks/useDraft";
+import { errorMessage } from "../format";
+import { ConfirmDialog } from "./Modal";
+import { Icon } from "./icons";
+import {
+  Banner,
+  Button,
+  Card,
+  DirtyBadge,
+  EmptyState,
+  PageHeader,
+  Toggle,
+} from "./primitives";
 
 function newRuleId() {
   return globalThis.crypto?.randomUUID?.() ?? `rule-${Date.now()}-${Math.random()}`;
-}
-
-function errorMessage(error: unknown) {
-  if (error instanceof ApiError) return `${error.code}: ${error.message}`;
-  return error instanceof Error ? error.message : "操作失败";
 }
 
 export function RulesPage({
@@ -17,55 +24,66 @@ export function RulesPage({
   onRefresh,
   onError,
   onNotice,
+  onDirtyChange,
 }: {
-  config: AppConfig | null;
+  config: AppConfig;
   onRefresh: () => Promise<void>;
   onError: (message: string) => void;
   onNotice: (message: string) => void;
+  onDirtyChange: (dirty: boolean) => void;
 }) {
-  const [rules, setRules] = useState<Rule[]>([]);
-  const [mode, setMode] = useState("rule");
+  const serverRules = config.rules.rules;
+  const draft = useDraft<Rule[]>(serverRules, JSON.stringify(serverRules));
   const [saving, setSaving] = useState(false);
-  const [dirty, setDirty] = useState(false);
-  const configKey = config ? JSON.stringify(config.rules) : "";
-  const lastConfigKey = useRef("");
+  const [validation, setValidation] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<{ rule: Rule; index: number } | null>(
+    null,
+  );
 
   useEffect(() => {
-    if (!config) return;
-    if (lastConfigKey.current === configKey) return;
-    lastConfigKey.current = configKey;
-    setRules(config.rules.rules);
-    setMode(config.rules.mode);
-    setDirty(false);
-  }, [config, configKey]);
+    onDirtyChange(draft.dirty);
+  }, [draft.dirty, onDirtyChange]);
+
+  useEffect(
+    () => () => {
+      onDirtyChange(false);
+    },
+    [onDirtyChange],
+  );
 
   function updateRule(id: string, patch: Partial<Rule>) {
-    setRules((current) =>
+    draft.update((current) =>
       current.map((rule) => (rule.id === id ? { ...rule, ...patch } : rule)),
     );
-    setDirty(true);
+    setValidation(null);
   }
 
   function addRule() {
-    setRules((current) => [...current, { id: newRuleId(), value: "MATCH,DIRECT", enabled: true }]);
-    setDirty(true);
+    draft.update((current) => [
+      ...current,
+      { enabled: true, id: newRuleId(), value: "MATCH,DIRECT" },
+    ]);
+    setValidation(null);
   }
 
-  function removeRule(id: string) {
-    setRules((current) => current.filter((rule) => rule.id !== id));
-    setDirty(true);
+  function confirmRemove() {
+    if (!deleteTarget) return;
+    draft.update((current) => current.filter((rule) => rule.id !== deleteTarget.rule.id));
+    setDeleteTarget(null);
+    setValidation(null);
   }
 
   async function save() {
-    if (rules.some((rule) => !rule.value.trim())) {
-      onError("规则值不能为空");
+    if (draft.value.some((rule) => !rule.value.trim())) {
+      setValidation("规则值不能为空");
       return;
     }
     setSaving(true);
+    setValidation(null);
     try {
-      await api.updateRules(rules);
+      await api.updateRules(draft.value);
       await onRefresh();
-      setDirty(false);
+      draft.markSaved(draft.value);
       onNotice("规则已保存");
     } catch (error) {
       onError(errorMessage(error));
@@ -74,60 +92,128 @@ export function RulesPage({
     }
   }
 
+  function reset() {
+    draft.reset();
+    setValidation(null);
+  }
+
   return (
     <div className="page-stack">
-      <div className="hero">
-        <div>
-          <span className="eyebrow">RULES</span>
-          <h1>规则编辑</h1>
-          <p className="muted">
-            规则按顺序匹配；保存后写入 daemon 配置，并在 core running 时由重载流程应用。
-          </p>
-        </div>
-        <div className="button-row">
-          <button className="btn" onClick={addRule}>
-            添加规则
-          </button>
-          <button className="btn btn-primary" disabled={!dirty || saving} onClick={() => void save()}>
-            {saving ? "保存中…" : "保存"}
-          </button>
-        </div>
-      </div>
+      <PageHeader
+        actions={
+          <div className="button-row">
+            <Button
+              disabled={!draft.dirty || saving}
+              onClick={reset}
+              size="sm"
+              variant="secondary"
+            >
+              重置
+            </Button>
+            <Button
+              disabled={!draft.dirty}
+              loading={saving}
+              onClick={() => void save()}
+              size="sm"
+              variant="primary"
+            >
+              保存更改
+            </Button>
+          </div>
+        }
+        description="规则按顺序匹配；保存后写入 daemon 配置，并在 core running 时由重载流程应用。"
+        eyebrow="RULES"
+        meta={
+          <>
+            <span>mode: {config.rules.mode}</span>
+            <span>{draft.value.length} 条</span>
+            <DirtyBadge dirty={draft.dirty} />
+          </>
+        }
+        title="规则编辑"
+      />
+
+      {validation && (
+        <Banner onDismiss={() => setValidation(null)} title="无法保存" tone="danger">
+          {validation}
+        </Banner>
+      )}
 
       <Card
+        actions={
+          <Button
+            icon={<Icon name="plus" size={14} />}
+            onClick={addRule}
+            size="sm"
+            variant="secondary"
+          >
+            添加规则
+          </Button>
+        }
+        icon="rules"
+        subtitle="至少保留一条 MATCH 兜底规则；停用的规则仍保留顺序。"
         title="规则列表"
-        subtitle={`mode: ${mode} · ${rules.length} rules`}
-        actions={dirty ? <span className="badge badge-yellow">未保存</span> : undefined}
       >
-        {rules.length === 0 ? (
-          <EmptyState title="没有规则" hint="至少保留一条 MATCH 兜底规则。" />
+        {draft.value.length === 0 ? (
+          <EmptyState
+            action={
+              <Button onClick={addRule} variant="primary">
+                添加第一条规则
+              </Button>
+            }
+            hint="建议以 MATCH,DIRECT 或 MATCH,PROXY 作为最后一条兜底规则。"
+            icon="rules"
+            title="没有规则"
+          />
         ) : (
           <div className="rule-list">
-            {rules.map((rule, index) => (
+            {draft.value.map((rule, index) => (
               <div className="rule-row" key={rule.id}>
-                <span className="rule-index mono">{String(index + 1).padStart(2, "0")}</span>
+                <span className="rule-index mono">
+                  {String(index + 1).padStart(2, "0")}
+                </span>
                 <input
-                  className="input mono"
-                  value={rule.value}
+                  aria-label={`第 ${index + 1} 条规则`}
+                  className="input mono rule-input"
                   onChange={(event) => updateRule(rule.id, { value: event.target.value })}
                   spellCheck={false}
+                  value={rule.value}
                 />
-                <label className="check">
-                  <input
-                    type="checkbox"
+                <div className="rule-toggle">
+                  <Toggle
                     checked={rule.enabled}
-                    onChange={(event) => updateRule(rule.id, { enabled: event.target.checked })}
+                    compact
+                    label="启用"
+                    onChange={(checked) => updateRule(rule.id, { enabled: checked })}
                   />
-                  启用
-                </label>
-                <button className="btn btn-small btn-danger" onClick={() => removeRule(rule.id)}>
+                </div>
+                <Button
+                  className="btn-quiet-danger rule-delete"
+                  icon={<Icon name="trash" size={14} />}
+                  onClick={() => setDeleteTarget({ index, rule })}
+                  size="sm"
+                  variant="ghost"
+                >
                   删除
-                </button>
+                </Button>
               </div>
             ))}
           </div>
         )}
       </Card>
+
+      <ConfirmDialog
+        confirmLabel="删除规则"
+        description={
+          deleteTarget
+            ? `第 ${deleteTarget.index + 1} 条：${deleteTarget.rule.value || "（空规则）"}`
+            : undefined
+        }
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={confirmRemove}
+        open={deleteTarget !== null}
+        title="删除这条规则？"
+      />
     </div>
   );
 }

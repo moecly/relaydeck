@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from "react";
-import { api, ApiError } from "../api/client";
+import { useEffect, useState } from "react";
+import { api } from "../api/client";
 import type {
   AppConfig,
   CoreConfig,
@@ -11,19 +11,54 @@ import type {
   UpdateStatus,
   WebDavConfig,
 } from "../api/types";
-import { Badge, Card, Field, Toggle } from "./ui";
+import { useDraft } from "../hooks/useDraft";
+import { clampText, errorMessage, updateTone } from "../format";
+import { ConfirmDialog } from "./Modal";
+import { Icon } from "./icons";
+import {
+  Badge,
+  Banner,
+  Button,
+  Card,
+  DirtyBadge,
+  Field,
+  PageHeader,
+  Toggle,
+} from "./primitives";
+import { SelectField } from "./SelectField";
 
-function errorMessage(error: unknown) {
-  if (error instanceof ApiError) return `${error.code}: ${error.message}`;
-  return error instanceof Error ? error.message : "操作失败";
+type Section = "core" | "tun" | "proxy" | "webdav" | "updates";
+type ConfirmAction = "restore" | "rollback" | "reset" | null;
+
+const SECTION_LABELS: Record<Section, string> = {
+  core: "Core 与网络",
+  tun: "TUN",
+  proxy: "系统代理",
+  webdav: "WebDAV",
+  updates: "自动更新",
+};
+
+function SectionActions({
+  dirty,
+  disabled,
+  onReset,
+}: {
+  dirty: boolean;
+  disabled: boolean;
+  onReset: () => void;
+}) {
+  return (
+    <>
+      <DirtyBadge dirty={dirty} />
+      <Button disabled={!dirty || disabled} onClick={onReset} size="sm" variant="secondary">
+        重置
+      </Button>
+    </>
+  );
 }
 
-function updateTone(state: string): "neutral" | "green" | "blue" | "yellow" | "red" {
-  if (state === "up_to_date") return "green";
-  if (state === "available" || state === "ready") return "blue";
-  if (state === "checking" || state === "downloading") return "yellow";
-  if (state === "failed") return "red";
-  return "neutral";
+function resultSummary(result: Record<string, unknown>) {
+  return clampText(JSON.stringify(result), 220);
 }
 
 export function SettingsPage({
@@ -33,6 +68,7 @@ export function SettingsPage({
   onRefresh,
   onError,
   onNotice,
+  onDirtyChange,
 }: {
   config: AppConfig;
   helper: HelperStatus | null;
@@ -40,123 +76,188 @@ export function SettingsPage({
   onRefresh: () => Promise<void>;
   onError: (message: string) => void;
   onNotice: (message: string) => void;
+  onDirtyChange: (dirty: boolean) => void;
 }) {
-  const [core, setCore] = useState<CoreConfig>(config.core);
-  const [network, setNetwork] = useState<NetworkConfig>(config.network);
-  const [tun, setTun] = useState<TunConfig>(config.tun);
-  const [proxy, setProxy] = useState<SystemProxyConfig>(config.system_proxy);
-  const [webdav, setWebdav] = useState<WebDavConfig>(config.webdav);
-  const [updates, setUpdates] = useState<UpdateConfig>(config.updates);
-  const [saving, setSaving] = useState<string | null>(null);
-  const configKey = JSON.stringify({
-    core: config.core,
-    network: config.network,
-    tun: config.tun,
-    system_proxy: config.system_proxy,
-    webdav: config.webdav,
-    updates: config.updates,
-  });
-  const lastConfigKey = useRef("");
+  const coreDraft = useDraft<CoreConfig>(config.core, JSON.stringify(config.core));
+  const networkDraft = useDraft<NetworkConfig>(
+    config.network,
+    JSON.stringify(config.network),
+  );
+  const tunDraft = useDraft<TunConfig>(config.tun, JSON.stringify(config.tun));
+  const proxyDraft = useDraft<SystemProxyConfig>(
+    config.system_proxy,
+    JSON.stringify(config.system_proxy),
+  );
+  const webdavDraft = useDraft<WebDavConfig>(
+    config.webdav,
+    JSON.stringify(config.webdav),
+  );
+  const updatesDraft = useDraft<UpdateConfig>(
+    config.updates,
+    JSON.stringify(config.updates),
+  );
+  const serverBypass = config.system_proxy.bypass;
+  const [bypassText, setBypassText] = useState(() => serverBypass.join(", "));
+  const [saving, setSaving] = useState<"all" | null>(null);
+  const [action, setAction] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [confirmAction, setConfirmAction] = useState<ConfirmAction>(null);
+
+  const coreDirty = coreDraft.dirty || networkDraft.dirty;
+  const tunDirty = tunDraft.dirty;
+  const proxyDirty = proxyDraft.dirty;
+  const webdavDirty = webdavDraft.dirty;
+  const updatesDirty = updatesDraft.dirty;
+  const anyDirty = coreDirty || tunDirty || proxyDirty || webdavDirty || updatesDirty;
+  const actionBusy = action !== null || saving !== null;
 
   useEffect(() => {
-    if (lastConfigKey.current === configKey) return;
-    lastConfigKey.current = configKey;
-    setCore(config.core);
-    setNetwork(config.network);
-    setTun(config.tun);
-    setProxy(config.system_proxy);
-    setWebdav(config.webdav);
-    setUpdates(config.updates);
-  }, [config, configKey]);
+    onDirtyChange(anyDirty);
+  }, [anyDirty, onDirtyChange]);
 
-  async function saveConfig(key: string, next: AppConfig) {
-    setSaving(key);
+  useEffect(
+    () => () => {
+      onDirtyChange(false);
+    },
+    [onDirtyChange],
+  );
+
+  useEffect(() => {
+    if (!proxyDraft.dirty) setBypassText(serverBypass.join(", "));
+  }, [proxyDraft.dirty, serverBypass]);
+
+  function resetCore() {
+    coreDraft.reset();
+    networkDraft.reset();
+  }
+
+  function resetProxy() {
+    proxyDraft.reset();
+    setBypassText(serverBypass.join(", "));
+  }
+
+  function resetAllNow() {
+    resetCore();
+    tunDraft.reset();
+    resetProxy();
+    webdavDraft.reset();
+    updatesDraft.reset();
+    setSaveError(null);
+  }
+
+  function updateBypass(text: string) {
+    setBypassText(text);
+    proxyDraft.update((current) => ({
+      ...current,
+      bypass: text
+        .split(",")
+        .map((item) => item.trim())
+        .filter(Boolean),
+    }));
+  }
+
+  async function saveAll() {
+    if (!anyDirty || saving || action) return;
+    setSaving("all");
+    setSaveError(null);
+    const completed: string[] = [];
+    let currentSection: Section = "core";
     try {
-      await api.updateConfig(next);
+      if (coreDirty || updatesDirty) {
+        currentSection = coreDirty ? "core" : "updates";
+        const latest = await api.config();
+        const next: AppConfig = { ...latest };
+        if (coreDirty) {
+          next.core = coreDraft.value;
+          next.network = networkDraft.value;
+        }
+        if (updatesDirty) next.updates = updatesDraft.value;
+        await api.updateConfig(next);
+        if (coreDirty) {
+          coreDraft.markSaved(coreDraft.value);
+          networkDraft.markSaved(networkDraft.value);
+          completed.push(SECTION_LABELS.core);
+        }
+        if (updatesDirty) {
+          updatesDraft.markSaved(updatesDraft.value);
+          completed.push(SECTION_LABELS.updates);
+        }
+      }
+
+      if (tunDirty) {
+        currentSection = "tun";
+        await api.updateTun(tunDraft.value.enabled, tunDraft.value);
+        tunDraft.markSaved(tunDraft.value);
+        completed.push(SECTION_LABELS.tun);
+      }
+
+      if (proxyDirty) {
+        currentSection = "proxy";
+        await api.updateSystemProxy(proxyDraft.value.enabled, proxyDraft.value);
+        proxyDraft.markSaved(proxyDraft.value);
+        completed.push(SECTION_LABELS.proxy);
+      }
+
+      if (webdavDirty) {
+        currentSection = "webdav";
+        await api.updateWebdav(webdavDraft.value);
+        webdavDraft.markSaved(webdavDraft.value);
+        completed.push(SECTION_LABELS.webdav);
+      }
+
       await onRefresh();
-      onNotice("配置已保存");
+      onNotice(`已保存：${completed.join("、")}`);
     } catch (error) {
-      onError(errorMessage(error));
+      setSaveError(`${SECTION_LABELS[currentSection]}保存失败：${errorMessage(error)}`);
+      await onRefresh();
     } finally {
       setSaving(null);
     }
-  }
-
-  async function saveCore() {
-    await saveConfig("core", { ...config, core, network });
-  }
-
-  async function saveTun() {
-    setSaving("tun");
-    try {
-      await api.updateTun(tun.enabled, tun);
-      await onRefresh();
-      onNotice("TUN 配置已保存");
-    } catch (error) {
-      onError(errorMessage(error));
-    } finally {
-      setSaving(null);
-    }
-  }
-
-  async function saveProxy() {
-    setSaving("proxy");
-    try {
-      await api.updateSystemProxy(proxy.enabled, proxy);
-      await onRefresh();
-      onNotice("系统代理配置已保存");
-    } catch (error) {
-      onError(errorMessage(error));
-    } finally {
-      setSaving(null);
-    }
-  }
-
-  async function saveWebdav() {
-    setSaving("webdav");
-    try {
-      await api.updateWebdav(webdav);
-      await onRefresh();
-      onNotice("WebDAV 配置已保存");
-    } catch (error) {
-      onError(errorMessage(error));
-    } finally {
-      setSaving(null);
-    }
-  }
-
-  async function saveUpdates() {
-    await saveConfig("updates", { ...config, updates });
   }
 
   async function backup(dryRun: boolean) {
-    setSaving("backup");
+    setAction(dryRun ? "backup-dry" : "backup");
     try {
       const result = await api.webdavBackup(dryRun);
-      onNotice(`${dryRun ? "备份预检" : "备份"}完成：${JSON.stringify(result)}`);
+      onNotice(
+        `${dryRun ? "备份预检" : "备份"}完成：${resultSummary(result)}`,
+      );
     } catch (error) {
       onError(errorMessage(error));
     } finally {
-      setSaving(null);
+      setAction(null);
     }
   }
 
-  async function restore(dryRun: boolean) {
-    if (!dryRun && !window.confirm("从 WebDAV 恢复会覆盖当前配置和 profile，继续？")) return;
-    setSaving("restore");
+  async function restoreDryRun() {
+    setAction("restore-dry");
     try {
-      const result = await api.webdavRestore(dryRun);
-      await onRefresh();
-      onNotice(`${dryRun ? "恢复预检" : "恢复"}完成：${JSON.stringify(result)}`);
+      const result = await api.webdavRestore(true);
+      onNotice(`恢复预检完成：${resultSummary(result)}`);
     } catch (error) {
       onError(errorMessage(error));
     } finally {
-      setSaving(null);
+      setAction(null);
+    }
+  }
+
+  async function restoreNow() {
+    setConfirmAction(null);
+    setAction("restore");
+    try {
+      const result = await api.webdavRestore(false);
+      await onRefresh();
+      resetAllNow();
+      onNotice(`恢复完成：${resultSummary(result)}`);
+    } catch (error) {
+      onError(errorMessage(error));
+    } finally {
+      setAction(null);
     }
   }
 
   async function checkUpdate() {
-    setSaving("check-update");
+    setAction("check");
     try {
       const result = await api.checkUpdate();
       await onRefresh();
@@ -164,12 +265,12 @@ export function SettingsPage({
     } catch (error) {
       onError(errorMessage(error));
     } finally {
-      setSaving(null);
+      setAction(null);
     }
   }
 
   async function applyUpdate() {
-    setSaving("apply-update");
+    setAction("apply");
     try {
       const result = await api.applyUpdate();
       await onRefresh();
@@ -177,12 +278,12 @@ export function SettingsPage({
     } catch (error) {
       onError(errorMessage(error));
     } finally {
-      setSaving(null);
+      setAction(null);
     }
   }
 
   async function installUpdate() {
-    setSaving("install-update");
+    setAction("install");
     try {
       const result = await api.installUpdate();
       await onRefresh();
@@ -192,481 +293,678 @@ export function SettingsPage({
     } catch (error) {
       onError(errorMessage(error));
     } finally {
-      setSaving(null);
+      setAction(null);
     }
   }
 
-  async function rollbackUpdate() {
-    if (!window.confirm("恢复上一次安装的备份二进制？重启后生效。")) return;
-    setSaving("rollback-update");
+  async function rollbackNow() {
+    setConfirmAction(null);
+    setAction("rollback");
     try {
       const result = await api.rollbackUpdate();
       await onRefresh();
-      onNotice(result.restart_required ? "已回滚，重启后生效" : `更新状态：${result.state}`);
+      onNotice(
+        result.restart_required ? "已回滚，重启后生效" : `更新状态：${result.state}`,
+      );
     } catch (error) {
       onError(errorMessage(error));
     } finally {
-      setSaving(null);
+      setAction(null);
     }
   }
 
-  const bypassText = proxy.bypass.join(", ");
+  const dirtyLabels = [
+    coreDirty && SECTION_LABELS.core,
+    tunDirty && SECTION_LABELS.tun,
+    proxyDirty && SECTION_LABELS.proxy,
+    webdavDirty && SECTION_LABELS.webdav,
+    updatesDirty && SECTION_LABELS.updates,
+  ].filter((value): value is string => Boolean(value));
+
+  const confirmCopy =
+    confirmAction === "restore"
+      ? {
+          confirmLabel: "覆盖并恢复",
+          description:
+            "从 WebDAV 恢复会覆盖当前配置与 profile。建议先备份，并确认远端 bundle 是预期版本。",
+          title: "从 WebDAV 恢复？",
+        }
+      : confirmAction === "rollback"
+        ? {
+            confirmLabel: "回滚",
+            description: "恢复上一次安装的备份二进制，daemon 重启后生效。",
+            title: "回滚更新？",
+          }
+        : {
+            confirmLabel: "放弃更改",
+            description: "所有设置分区会回到 daemon 当前值，未保存的修改会丢失。",
+            title: "放弃所有未保存的更改？",
+          };
+
+  function confirm() {
+    if (confirmAction === "restore") {
+      void restoreNow();
+    } else if (confirmAction === "rollback") {
+      void rollbackNow();
+    } else if (confirmAction === "reset") {
+      setConfirmAction(null);
+      resetAllNow();
+    }
+  }
 
   return (
     <div className="page-stack">
-      <div className="hero">
-        <div>
-          <span className="eyebrow">SETTINGS</span>
-          <h1>运行设置</h1>
-          <p className="muted">
-            配置写入 daemon；秘密字段显示为脱敏值，未修改时保存会保留原值。
-          </p>
-        </div>
-      </div>
+      <PageHeader
+        actions={
+          <div className="button-row">
+            <Button
+              disabled={!anyDirty || actionBusy}
+              onClick={() => setConfirmAction("reset")}
+              size="sm"
+              variant="secondary"
+            >
+              重置全部
+            </Button>
+            <Button
+              disabled={!anyDirty || action !== null}
+              loading={saving === "all"}
+              onClick={() => void saveAll()}
+              size="sm"
+              variant="primary"
+            >
+              保存更改
+            </Button>
+          </div>
+        }
+        description="配置写入 daemon。保存前会读取最新配置，只合并当前修改的分区；秘密字段显示为脱敏值时由 daemon 保留原值。"
+        eyebrow="SETTINGS"
+        meta={
+          <>
+            <DirtyBadge dirty={anyDirty} />
+            <span>{anyDirty ? `${dirtyLabels.length} 个分区待保存` : "所有更改已保存"}</span>
+          </>
+        }
+        title="运行设置"
+      />
+
+      {saveError && (
+        <Banner onDismiss={() => setSaveError(null)} title="保存失败" tone="danger">
+          {saveError}
+        </Banner>
+      )}
 
       <Card
-        title="Core 与网络"
-        subtitle="内核进程、控制 API 与 mihomo 入口端口。"
         actions={
-          <button
-            className="btn btn-primary btn-small"
-            disabled={saving === "core"}
-            onClick={() => void saveCore()}
-          >
-            {saving === "core" ? "保存中…" : "保存"}
-          </button>
+          <SectionActions
+            dirty={coreDirty}
+            disabled={actionBusy}
+            onReset={resetCore}
+          />
         }
+        icon="server"
+        subtitle="内核进程、控制 API 与 mihomo 入口端口。"
+        title="Core 与网络"
       >
-        <div className="form-grid three">
-          <Field label="Core kind">
-            <select
-              className="input"
-              value={core.kind}
-              onChange={(event) =>
-                setCore({ ...core, kind: event.target.value as CoreConfig["kind"] })
+        <fieldset className="settings-fieldset" disabled={saving === "all"}>
+          <div className="form-grid three">
+            <Field htmlFor="settings-core-kind" label="Core kind">
+              <SelectField
+                id="settings-core-kind"
+                onChange={(value) =>
+                  coreDraft.update((current) => ({ ...current, kind: value }))
+                }
+                options={[
+                  { value: "mihomo", label: "mihomo" },
+                  { value: "fake", label: "fake" },
+                ]}
+                value={coreDraft.value.kind}
+              />
+            </Field>
+            <Field htmlFor="settings-core-binary" label="Binary">
+              <input
+                className="input mono"
+                id="settings-core-binary"
+                onChange={(event) =>
+                  coreDraft.update((current) => ({
+                    ...current,
+                    binary: event.target.value,
+                  }))
+                }
+                value={coreDraft.value.binary}
+              />
+            </Field>
+            <Field htmlFor="settings-api-host" label="API host">
+              <input
+                className="input mono"
+                id="settings-api-host"
+                onChange={(event) =>
+                  coreDraft.update((current) => ({
+                    ...current,
+                    api_host: event.target.value,
+                  }))
+                }
+                value={coreDraft.value.api_host}
+              />
+            </Field>
+            <Field htmlFor="settings-api-port" label="API port">
+              <input
+                className="input mono"
+                id="settings-api-port"
+                type="number"
+                onChange={(event) =>
+                  coreDraft.update((current) => ({
+                    ...current,
+                    api_port: Number(event.target.value),
+                  }))
+                }
+                value={coreDraft.value.api_port}
+              />
+            </Field>
+            <Field htmlFor="settings-mixed-port" label="Mixed port">
+              <input
+                className="input mono"
+                id="settings-mixed-port"
+                type="number"
+                onChange={(event) =>
+                  networkDraft.update((current) => ({
+                    ...current,
+                    mixed_port: Number(event.target.value),
+                  }))
+                }
+                value={networkDraft.value.mixed_port}
+              />
+            </Field>
+            <Field htmlFor="settings-mode" label="Mode">
+              <SelectField
+                id="settings-mode"
+                onChange={(value) =>
+                  networkDraft.update((current) => ({ ...current, mode: value }))
+                }
+                options={[
+                  { value: "rule", label: "rule" },
+                  { value: "global", label: "global" },
+                  { value: "direct", label: "direct" },
+                ]}
+                value={networkDraft.value.mode}
+              />
+            </Field>
+            <Field htmlFor="settings-log-level" label="Log level">
+              <SelectField
+                id="settings-log-level"
+                onChange={(value) =>
+                  networkDraft.update((current) => ({ ...current, log_level: value }))
+                }
+                options={[
+                  { value: "silent", label: "silent" },
+                  { value: "error", label: "error" },
+                  { value: "warning", label: "warning" },
+                  { value: "info", label: "info" },
+                  { value: "debug", label: "debug" },
+                ]}
+                value={networkDraft.value.log_level}
+              />
+            </Field>
+            <Toggle
+              checked={coreDraft.value.auto_start}
+              label="daemon 启动时自动启动 core"
+              onChange={(checked) =>
+                coreDraft.update((current) => ({ ...current, auto_start: checked }))
               }
-            >
-              <option value="mihomo">mihomo</option>
-              <option value="fake">fake</option>
-            </select>
-          </Field>
-          <Field label="Binary">
-            <input
-              className="input mono"
-              value={core.binary}
-              onChange={(event) => setCore({ ...core, binary: event.target.value })}
             />
-          </Field>
-          <Field label="API host">
-            <input
-              className="input mono"
-              value={core.api_host}
-              onChange={(event) => setCore({ ...core, api_host: event.target.value })}
-            />
-          </Field>
-          <Field label="API port">
-            <input
-              className="input mono"
-              type="number"
-              value={core.api_port}
-              onChange={(event) => setCore({ ...core, api_port: Number(event.target.value) })}
-            />
-          </Field>
-          <Field label="Mixed port">
-            <input
-              className="input mono"
-              type="number"
-              value={network.mixed_port}
-              onChange={(event) =>
-                setNetwork({ ...network, mixed_port: Number(event.target.value) })
+            <Toggle
+              checked={coreDraft.value.auto_restart}
+              label="core 异常退出后自动重启"
+              onChange={(checked) =>
+                coreDraft.update((current) => ({ ...current, auto_restart: checked }))
               }
             />
-          </Field>
-          <Field label="Mode">
-            <select
-              className="input"
-              value={network.mode}
-              onChange={(event) => setNetwork({ ...network, mode: event.target.value })}
-            >
-              <option value="rule">rule</option>
-              <option value="global">global</option>
-              <option value="direct">direct</option>
-            </select>
-          </Field>
-          <Field label="Log level">
-            <select
-              className="input"
-              value={network.log_level}
-              onChange={(event) => setNetwork({ ...network, log_level: event.target.value })}
-            >
-              <option value="silent">silent</option>
-              <option value="error">error</option>
-              <option value="warning">warning</option>
-              <option value="info">info</option>
-              <option value="debug">debug</option>
-            </select>
-          </Field>
-          <Toggle
-            checked={core.auto_start}
-            onChange={(checked) => setCore({ ...core, auto_start: checked })}
-            label="daemon 启动时自动启动 core"
-          />
-          <Toggle
-            checked={core.auto_restart}
-            onChange={(checked) => setCore({ ...core, auto_restart: checked })}
-            label="core 异常退出后自动重启"
-          />
-          <Toggle
-            checked={network.allow_lan}
-            onChange={(checked) => setNetwork({ ...network, allow_lan: checked })}
-            label="允许局域网连接"
-          />
-        </div>
+            <Toggle
+              checked={networkDraft.value.allow_lan}
+              label="允许局域网连接"
+              onChange={(checked) =>
+                networkDraft.update((current) => ({ ...current, allow_lan: checked }))
+              }
+            />
+          </div>
+        </fieldset>
       </Card>
 
       <div className="two-column">
         <Card
-          title="TUN"
-          subtitle="mihomo 创建设备与路由，helper 校验内核状态；mihomo 需要 CAP_NET_ADMIN。"
           actions={
-            <button
-              className="btn btn-primary btn-small"
-              disabled={saving === "tun"}
-              onClick={() => void saveTun()}
-            >
-              {saving === "tun" ? "保存中…" : "保存"}
-            </button>
-          }
-        >
-          <div className="toggle-row">
-            <Toggle
-              checked={tun.enabled}
-              onChange={(checked) => setTun({ ...tun, enabled: checked })}
-              label="启用 TUN"
+            <SectionActions
+              dirty={tunDirty}
+              disabled={actionBusy}
+              onReset={() => tunDraft.reset()}
             />
-            <Badge tone={helper?.tun_supported ? "green" : "yellow"}>
+          }
+          icon="shield"
+          subtitle="mihomo 创建设备与路由；mihomo 需要 CAP_NET_ADMIN。"
+          title="TUN"
+        >
+          <div className="section-toggle-head">
+            <Toggle
+              checked={tunDraft.value.enabled}
+              label="启用 TUN"
+              onChange={(checked) =>
+                tunDraft.update((current) => ({ ...current, enabled: checked }))
+              }
+            />
+            <Badge tone={helper?.tun_supported ? "success" : "warning"}>
               {helper?.tun_supported ? "helper ready" : "helper not verified"}
             </Badge>
           </div>
-          <div className="form-grid">
-            <Field label="Stack">
-              <select
-                className="input"
-                value={tun.stack}
-                onChange={(event) => setTun({ ...tun, stack: event.target.value })}
-              >
-                <option value="system">system</option>
-                <option value="gvisor">gvisor</option>
-                <option value="mixed">mixed</option>
-              </select>
-            </Field>
-            <Field label="Device">
-              <input
-                className="input mono"
-                value={tun.device}
-                onChange={(event) => setTun({ ...tun, device: event.target.value })}
+          <fieldset className="settings-fieldset" disabled={saving === "all"}>
+            <div className="form-grid">
+              <Field htmlFor="settings-tun-stack" label="Stack">
+                <SelectField
+                  id="settings-tun-stack"
+                  onChange={(value) =>
+                    tunDraft.update((current) => ({ ...current, stack: value }))
+                  }
+                  options={[
+                    { value: "system", label: "system" },
+                    { value: "gvisor", label: "gvisor" },
+                    { value: "mixed", label: "mixed" },
+                  ]}
+                  value={tunDraft.value.stack}
+                />
+              </Field>
+              <Field htmlFor="settings-tun-device" label="Device">
+                <input
+                  className="input mono"
+                  id="settings-tun-device"
+                  onChange={(event) =>
+                    tunDraft.update((current) => ({
+                      ...current,
+                      device: event.target.value,
+                    }))
+                  }
+                  value={tunDraft.value.device}
+                />
+              </Field>
+              <Field hint="0 表示使用内核默认值。" htmlFor="settings-tun-mtu" label="MTU">
+                <input
+                  className="input mono"
+                  id="settings-tun-mtu"
+                  type="number"
+                  onChange={(event) =>
+                    tunDraft.update((current) => ({
+                      ...current,
+                      mtu: Number(event.target.value),
+                    }))
+                  }
+                  value={tunDraft.value.mtu}
+                />
+              </Field>
+              <Toggle
+                checked={tunDraft.value.auto_route}
+                label="自动路由"
+                onChange={(checked) =>
+                  tunDraft.update((current) => ({ ...current, auto_route: checked }))
+                }
               />
-            </Field>
-            <Field label="MTU" hint="0 表示使用内核默认值。">
-              <input
-                className="input mono"
-                type="number"
-                value={tun.mtu}
-                onChange={(event) => setTun({ ...tun, mtu: Number(event.target.value) })}
+              <Toggle
+                checked={tunDraft.value.strict_route}
+                label="严格路由"
+                onChange={(checked) =>
+                  tunDraft.update((current) => ({ ...current, strict_route: checked }))
+                }
               />
-            </Field>
-            <Toggle
-              checked={tun.auto_route}
-              onChange={(checked) => setTun({ ...tun, auto_route: checked })}
-              label="自动路由"
-            />
-            <Toggle
-              checked={tun.strict_route}
-              onChange={(checked) => setTun({ ...tun, strict_route: checked })}
-              label="严格路由"
-            />
-            <Toggle
-              checked={tun.dns_hijack}
-              onChange={(checked) => setTun({ ...tun, dns_hijack: checked })}
-              label="DNS hijack"
-            />
-          </div>
+              <Toggle
+                checked={tunDraft.value.dns_hijack}
+                label="DNS hijack"
+                onChange={(checked) =>
+                  tunDraft.update((current) => ({ ...current, dns_hijack: checked }))
+                }
+              />
+            </div>
+          </fieldset>
         </Card>
 
         <Card
-          title="系统代理"
-          subtitle="支持 GNOME 与 KDE；Auto 按当前桌面环境选择后端。"
           actions={
-            <button
-              className="btn btn-primary btn-small"
-              disabled={saving === "proxy"}
-              onClick={() => void saveProxy()}
-            >
-              {saving === "proxy" ? "保存中…" : "保存"}
-            </button>
-          }
-        >
-          <div className="toggle-row">
-            <Toggle
-              checked={proxy.enabled}
-              onChange={(checked) => setProxy({ ...proxy, enabled: checked })}
-              label="启用系统代理"
+            <SectionActions
+              dirty={proxyDirty}
+              disabled={actionBusy}
+              onReset={resetProxy}
             />
-            <Badge tone={helper?.system_proxy_supported ? "green" : "yellow"}>
-              {helper?.system_proxy_supported ? "helper ready" : "helper not verified"}
+          }
+          icon="wifi"
+          subtitle="支持 GNOME 与 KDE；Auto 按当前桌面环境选择后端。"
+          title="系统代理"
+        >
+          <div className="section-toggle-head">
+            <Toggle
+              checked={proxyDraft.value.enabled}
+              label="启用系统代理"
+              onChange={(checked) =>
+                proxyDraft.update((current) => ({ ...current, enabled: checked }))
+              }
+            />
+            <Badge tone={helper?.system_proxy_supported ? "success" : "warning"}>
+              {helper?.system_proxy_supported
+                ? "helper ready"
+                : "helper not verified"}
             </Badge>
           </div>
-          <div className="form-grid">
-            <Field label="Backend">
-              <select
-                className="input"
-                value={proxy.backend}
-                onChange={(event) =>
-                  setProxy({
-                    ...proxy,
-                    backend: event.target.value as SystemProxyConfig["backend"],
-                  })
-                }
+          <fieldset className="settings-fieldset" disabled={saving === "all"}>
+            <div className="form-grid">
+              <Field htmlFor="settings-proxy-backend" label="Backend">
+                <SelectField
+                  id="settings-proxy-backend"
+                  onChange={(value) =>
+                    proxyDraft.update((current) => ({ ...current, backend: value }))
+                  }
+                  options={[
+                    { value: "auto", label: "auto" },
+                    { value: "gnome", label: "gnome" },
+                    { value: "kde", label: "kde" },
+                  ]}
+                  value={proxyDraft.value.backend}
+                />
+              </Field>
+              <Field htmlFor="settings-proxy-mode" label="Mode">
+                <SelectField
+                  id="settings-proxy-mode"
+                  onChange={(value) =>
+                    proxyDraft.update((current) => ({ ...current, mode: value }))
+                  }
+                  options={[
+                    { value: "manual", label: "manual" },
+                    { value: "auto", label: "auto" },
+                  ]}
+                  value={proxyDraft.value.mode}
+                />
+              </Field>
+              <Field htmlFor="settings-proxy-http" label="HTTP proxy">
+                <input
+                  className="input mono"
+                  id="settings-proxy-http"
+                  onChange={(event) =>
+                    proxyDraft.update((current) => ({
+                      ...current,
+                      http_proxy: event.target.value,
+                    }))
+                  }
+                  value={proxyDraft.value.http_proxy}
+                />
+              </Field>
+              <Field htmlFor="settings-proxy-https" label="HTTPS proxy">
+                <input
+                  className="input mono"
+                  id="settings-proxy-https"
+                  onChange={(event) =>
+                    proxyDraft.update((current) => ({
+                      ...current,
+                      https_proxy: event.target.value,
+                    }))
+                  }
+                  value={proxyDraft.value.https_proxy}
+                />
+              </Field>
+              <Field
+                className="span-full"
+                hint="逗号分隔的主机/域名列表；空项会被忽略。"
+                htmlFor="settings-proxy-bypass"
+                label="Bypass"
               >
-                <option value="auto">auto</option>
-                <option value="gnome">gnome</option>
-                <option value="kde">kde</option>
-              </select>
-            </Field>
-            <Field label="Mode">
-              <select
-                className="input"
-                value={proxy.mode}
-                onChange={(event) =>
-                  setProxy({ ...proxy, mode: event.target.value as SystemProxyConfig["mode"] })
-                }
-              >
-                <option value="manual">manual</option>
-                <option value="auto">auto</option>
-              </select>
-            </Field>
-            <Field label="HTTP proxy">
-              <input
-                className="input mono"
-                value={proxy.http_proxy}
-                onChange={(event) => setProxy({ ...proxy, http_proxy: event.target.value })}
-              />
-            </Field>
-            <Field label="HTTPS proxy">
-              <input
-                className="input mono"
-                value={proxy.https_proxy}
-                onChange={(event) => setProxy({ ...proxy, https_proxy: event.target.value })}
-              />
-            </Field>
-            <Field label="Bypass" hint="逗号分隔的主机/域名列表。">
-              <input
-                className="input mono"
-                value={bypassText}
-                onChange={(event) =>
-                  setProxy({
-                    ...proxy,
-                    bypass: event.target.value
-                      .split(",")
-                      .map((item) => item.trim())
-                      .filter(Boolean),
-                  })
-                }
-              />
-            </Field>
-          </div>
+                <input
+                  className="input mono"
+                  id="settings-proxy-bypass"
+                  onChange={(event) => updateBypass(event.target.value)}
+                  value={bypassText}
+                />
+              </Field>
+            </div>
+          </fieldset>
         </Card>
       </div>
 
       <Card
-        title="WebDAV"
-        subtitle="JSON bundle 备份包含配置与 profile；恢复会覆盖本地状态。"
         actions={
-          <div className="button-row">
-            <button
-              className="btn btn-small"
-              disabled={saving === "backup"}
-              onClick={() => void backup(true)}
-            >
-              备份预检
-            </button>
-            <button
-              className="btn btn-small"
-              disabled={saving === "backup"}
-              onClick={() => void backup(false)}
-            >
-              备份
-            </button>
-            <button
-              className="btn btn-small"
-              disabled={saving === "restore"}
-              onClick={() => void restore(true)}
-            >
-              恢复预检
-            </button>
-            <button
-              className="btn btn-small btn-danger"
-              disabled={saving === "restore"}
-              onClick={() => void restore(false)}
-            >
-              恢复
-            </button>
-            <button
-              className="btn btn-primary btn-small"
-              disabled={saving === "webdav"}
-              onClick={() => void saveWebdav()}
-            >
-              {saving === "webdav" ? "保存中…" : "保存"}
-            </button>
-          </div>
+          <SectionActions
+            dirty={webdavDirty}
+            disabled={actionBusy}
+            onReset={() => webdavDraft.reset()}
+          />
         }
+        icon="cloud"
+        subtitle="JSON bundle 备份包含配置与 profile；恢复操作位于危险区。"
+        title="WebDAV"
       >
-        <div className="form-grid three">
-          <Toggle
-            checked={webdav.enabled}
-            onChange={(checked) => setWebdav({ ...webdav, enabled: checked })}
-            label="启用 WebDAV"
-          />
-          <Field label="URL">
-            <input
-              className="input mono"
-              value={webdav.url}
-              onChange={(event) => setWebdav({ ...webdav, url: event.target.value })}
-              placeholder="https://dav.example/remote.php/dav/files/user"
+        <fieldset className="settings-fieldset" disabled={saving === "all"}>
+          <div className="form-grid three">
+            <Toggle
+              checked={webdavDraft.value.enabled}
+              label="启用 WebDAV"
+              onChange={(checked) =>
+                webdavDraft.update((current) => ({ ...current, enabled: checked }))
+              }
             />
-          </Field>
-          <Field label="Remote dir">
-            <input
-              className="input mono"
-              value={webdav.remote_dir}
-              onChange={(event) => setWebdav({ ...webdav, remote_dir: event.target.value })}
+            <Field htmlFor="settings-webdav-url" label="URL">
+              <input
+                className="input mono"
+                id="settings-webdav-url"
+                onChange={(event) =>
+                  webdavDraft.update((current) => ({
+                    ...current,
+                    url: event.target.value,
+                  }))
+                }
+                placeholder="https://dav.example/remote.php/dav/files/user"
+                value={webdavDraft.value.url}
+              />
+            </Field>
+            <Field htmlFor="settings-webdav-dir" label="Remote dir">
+              <input
+                className="input mono"
+                id="settings-webdav-dir"
+                onChange={(event) =>
+                  webdavDraft.update((current) => ({
+                    ...current,
+                    remote_dir: event.target.value,
+                  }))
+                }
+                value={webdavDraft.value.remote_dir}
+              />
+            </Field>
+            <Field htmlFor="settings-webdav-user" label="Username">
+              <input
+                className="input"
+                id="settings-webdav-user"
+                onChange={(event) =>
+                  webdavDraft.update((current) => ({
+                    ...current,
+                    username: event.target.value,
+                  }))
+                }
+                value={webdavDraft.value.username}
+              />
+            </Field>
+            <Field
+              hint="显示 ***redacted*** 表示保留已保存密码。"
+              htmlFor="settings-webdav-password"
+              label="Password"
+            >
+              <input
+                className="input"
+                id="settings-webdav-password"
+                onChange={(event) =>
+                  webdavDraft.update((current) => ({
+                    ...current,
+                    password: event.target.value,
+                  }))
+                }
+                type="password"
+                value={webdavDraft.value.password}
+              />
+            </Field>
+            <Toggle
+              checked={webdavDraft.value.auto_backup}
+              label="自动备份"
+              onChange={(checked) =>
+                webdavDraft.update((current) => ({ ...current, auto_backup: checked }))
+              }
             />
-          </Field>
-          <Field label="Username">
-            <input
-              className="input"
-              value={webdav.username}
-              onChange={(event) => setWebdav({ ...webdav, username: event.target.value })}
-            />
-          </Field>
-          <Field label="Password" hint="显示 ***redacted*** 表示保留已保存密码。">
-            <input
-              className="input"
-              type="password"
-              value={webdav.password}
-              onChange={(event) => setWebdav({ ...webdav, password: event.target.value })}
-            />
-          </Field>
-          <Toggle
-            checked={webdav.auto_backup}
-            onChange={(checked) => setWebdav({ ...webdav, auto_backup: checked })}
-            label="自动备份"
-          />
+          </div>
+        </fieldset>
+        <div className="section-divider" />
+        <div className="button-row">
+          <Button
+            disabled={actionBusy || webdavDirty}
+            loading={action === "backup-dry"}
+            onClick={() => void backup(true)}
+            size="sm"
+            variant="secondary"
+          >
+            备份预检
+          </Button>
+          <Button
+            disabled={actionBusy || webdavDirty}
+            loading={action === "backup"}
+            onClick={() => void backup(false)}
+            size="sm"
+            variant="secondary"
+          >
+            立即备份
+          </Button>
         </div>
+        <p className="section-note">
+          {webdavDirty
+            ? "先保存 WebDAV 修改，再执行备份。恢复会覆盖本地状态，只能在下方危险区执行。"
+            : "备份使用已保存的 WebDAV 配置；恢复会覆盖本地状态，只能在下方危险区执行。"}
+        </p>
       </Card>
 
       <Card
-        title="自动更新"
-        subtitle="下载到 staged 文件后原子替换，保留 .old 备份并可回滚；需重启生效。"
         actions={
-          <div className="button-row">
-            <button
-              className="btn btn-small"
-              disabled={saving === "check-update"}
-              onClick={() => void checkUpdate()}
-            >
-              检查更新
-            </button>
-            <button
-              className="btn btn-small"
-              disabled={saving === "apply-update"}
-              onClick={() => void applyUpdate()}
-            >
-              下载
-            </button>
-            <button
-              className="btn btn-small"
-              disabled={saving === "install-update" || !updateStatus?.staged_path}
-              onClick={() => void installUpdate()}
-            >
-              安装
-            </button>
-            <button
-              className="btn btn-small btn-danger"
-              disabled={saving === "rollback-update" || !updateStatus?.backup_path}
-              onClick={() => void rollbackUpdate()}
-            >
-              回滚
-            </button>
-            <button
-              className="btn btn-primary btn-small"
-              disabled={saving === "updates"}
-              onClick={() => void saveUpdates()}
-            >
-              {saving === "updates" ? "保存中…" : "保存"}
-            </button>
-          </div>
+          <SectionActions
+            dirty={updatesDirty}
+            disabled={actionBusy}
+            onReset={() => updatesDraft.reset()}
+          />
         }
+        icon="download"
+        subtitle="下载到 staged 文件后原子替换，保留 .old 备份并可回滚；需重启生效。"
+        title="自动更新"
       >
-        <div className="update-status">
+        <div className="update-summary">
           <Badge tone={updateTone(updateStatus?.state ?? "idle")}>
             {updateStatus?.state ?? "idle"}
           </Badge>
-          <span className="muted">
+          <span>
             current {updateStatus?.current_version ?? "—"}
             {updateStatus?.available_version
               ? ` · available ${updateStatus.available_version}`
               : ""}
           </span>
-          {updateStatus?.error && <span className="error-text">{updateStatus.error}</span>}
-        </div>
-        <div className="form-grid three">
-          <Toggle
-            checked={updates.enabled}
-            onChange={(checked) => setUpdates({ ...updates, enabled: checked })}
-            label="启用更新检查"
-          />
-          <Field label="Channel">
-            <select
-              className="input"
-              value={updates.channel}
-              onChange={(event) => setUpdates({ ...updates, channel: event.target.value })}
-            >
-              <option value="stable">stable</option>
-              <option value="beta">beta</option>
-            </select>
-          </Field>
-          <Field label="Manifest URL">
-            <input
-              className="input mono"
-              value={updates.manifest_url}
-              onChange={(event) => setUpdates({ ...updates, manifest_url: event.target.value })}
-            />
-          </Field>
-          <Toggle
-            checked={updates.auto_check}
-            onChange={(checked) => setUpdates({ ...updates, auto_check: checked })}
-            label="自动检查"
-          />
-          <Toggle
-            checked={updates.auto_install}
-            onChange={(checked) => setUpdates({ ...updates, auto_install: checked })}
-            label="下载后自动安装"
-          />
-          {updateStatus?.notes && (
-            <Field label="Notes">
-              <span className="muted">{updateStatus.notes}</span>
-            </Field>
+          {updateStatus?.error && (
+            <span className="update-error">{updateStatus.error}</span>
           )}
         </div>
+        <div className="button-row">
+          <Button
+            disabled={actionBusy || updatesDirty}
+            loading={action === "check"}
+            onClick={() => void checkUpdate()}
+            size="sm"
+            variant="secondary"
+          >
+            检查更新
+          </Button>
+          <Button
+            disabled={actionBusy || updatesDirty}
+            loading={action === "apply"}
+            onClick={() => void applyUpdate()}
+            size="sm"
+            variant="secondary"
+          >
+            下载
+          </Button>
+          <Button
+            disabled={actionBusy || !updateStatus?.staged_path}
+            loading={action === "install"}
+            onClick={() => void installUpdate()}
+            size="sm"
+            variant="secondary"
+          >
+            安装
+          </Button>
+        </div>
+        {updatesDirty && (
+          <p className="section-note">先保存更新设置，再检查或下载新版本。</p>
+        )}
+        {updateStatus?.notes && (
+          <p className="section-note update-notes">{updateStatus.notes}</p>
+        )}
+        <div className="section-divider" />
+        <fieldset className="settings-fieldset" disabled={saving === "all"}>
+          <div className="form-grid three">
+            <Toggle
+              checked={updatesDraft.value.enabled}
+              label="启用更新检查"
+              onChange={(checked) =>
+                updatesDraft.update((current) => ({ ...current, enabled: checked }))
+              }
+            />
+            <Field htmlFor="settings-update-channel" label="Channel">
+              <SelectField
+                id="settings-update-channel"
+                onChange={(value) =>
+                  updatesDraft.update((current) => ({ ...current, channel: value }))
+                }
+                options={[
+                  { value: "stable", label: "stable" },
+                  { value: "beta", label: "beta" },
+                ]}
+                value={updatesDraft.value.channel}
+              />
+            </Field>
+            <Field htmlFor="settings-update-url" label="Manifest URL">
+              <input
+                className="input mono"
+                id="settings-update-url"
+                onChange={(event) =>
+                  updatesDraft.update((current) => ({
+                    ...current,
+                    manifest_url: event.target.value,
+                  }))
+                }
+                value={updatesDraft.value.manifest_url}
+              />
+            </Field>
+            <Toggle
+              checked={updatesDraft.value.auto_check}
+              label="自动检查"
+              onChange={(checked) =>
+                updatesDraft.update((current) => ({ ...current, auto_check: checked }))
+              }
+            />
+            <Toggle
+              checked={updatesDraft.value.auto_install}
+              label="下载后自动安装"
+              onChange={(checked) =>
+                updatesDraft.update((current) => ({
+                  ...current,
+                  auto_install: checked,
+                }))
+              }
+            />
+          </div>
+        </fieldset>
       </Card>
 
-      <Card title="Helper" subtitle="特权操作通过固定枚举与 Unix socket 下发。">
+      <Card
+        icon="shield"
+        subtitle="特权操作通过固定枚举与 Unix socket 下发。"
+        title="Helper"
+      >
         <dl className="kv">
           <div>
             <dt>status</dt>
             <dd>
-              <Badge tone={helper?.available ? "green" : "yellow"}>
+              <Badge tone={helper?.available ? "success" : "warning"}>
                 {helper?.available ? "available" : "unavailable"}
               </Badge>
             </dd>
@@ -681,6 +979,71 @@ export function SettingsPage({
           </div>
         </dl>
       </Card>
+
+      <Card
+        className="card-danger"
+        icon="alert"
+        subtitle="这些操作会覆盖配置或替换二进制，执行前会再次确认。"
+        title="危险区"
+      >
+        <div className="danger-list">
+          <div className="danger-row">
+            <div className="danger-copy">
+              <strong>从 WebDAV 恢复</strong>
+              <span>覆盖当前配置与 profile；可先执行预检。</span>
+            </div>
+            <div className="button-row">
+              <Button
+                disabled={actionBusy}
+                loading={action === "restore-dry"}
+                onClick={() => void restoreDryRun()}
+                size="sm"
+                variant="secondary"
+              >
+                恢复预检
+              </Button>
+              <Button
+                disabled={actionBusy}
+                icon={<Icon name="upload" size={14} />}
+                onClick={() => setConfirmAction("restore")}
+                size="sm"
+                variant="danger"
+              >
+                恢复
+              </Button>
+            </div>
+          </div>
+          <div className="danger-row">
+            <div className="danger-copy">
+              <strong>回滚更新</strong>
+              <span>
+                {updateStatus?.backup_path
+                  ? "恢复上一次安装的备份二进制，重启后生效。"
+                  : "当前没有可用的备份二进制。"}
+              </span>
+            </div>
+            <Button
+              disabled={actionBusy || !updateStatus?.backup_path}
+              icon={<Icon name="refresh" size={14} />}
+              onClick={() => setConfirmAction("rollback")}
+              size="sm"
+              variant="danger"
+            >
+              回滚
+            </Button>
+          </div>
+        </div>
+      </Card>
+
+      <ConfirmDialog
+        busy={action === "restore" || action === "rollback"}
+        confirmLabel={confirmCopy.confirmLabel}
+        description={confirmCopy.description}
+        onCancel={() => setConfirmAction(null)}
+        onConfirm={confirm}
+        open={confirmAction !== null}
+        title={confirmCopy.title}
+      />
     </div>
   );
 }
