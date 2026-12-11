@@ -292,6 +292,10 @@ impl Default for WebConfig {
             allowed_origins: vec![
                 "http://127.0.0.1:6170".to_string(),
                 "http://localhost:6170".to_string(),
+                "http://127.0.0.1:5173".to_string(),
+                "http://localhost:5173".to_string(),
+                "tauri://localhost".to_string(),
+                "http://tauri.localhost".to_string(),
             ],
             enabled: true,
         }

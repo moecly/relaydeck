@@ -1,10 +1,12 @@
 use std::convert::Infallible;
 use std::sync::Arc;
+use std::time::Duration;
 
-use axum::extract::{Path, State};
-use axum::http::{HeaderMap, StatusCode};
-use axum::response::Html;
+use axum::extract::{Path, Request, State};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::middleware::{self, Next};
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
+use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use relaydeck_protocol::{
@@ -18,7 +20,7 @@ use tokio::net::{TcpListener, UnixListener, UnixStream};
 use tokio::sync::watch;
 use tokio_stream::StreamExt;
 use tokio_stream::wrappers::BroadcastStream;
-use tower_http::cors::{Any, CorsLayer};
+use tower_http::cors::{AllowOrigin, CorsLayer};
 use tower_http::services::{ServeDir, ServeFile};
 
 use crate::Daemon;
@@ -103,13 +105,14 @@ pub async fn serve_http(
     daemon: Arc<Daemon>,
     mut shutdown: watch::Receiver<bool>,
 ) -> anyhow::Result<()> {
-    let (enabled, bind, port, dist) = {
+    let (enabled, bind, port, dist, allowed_origins) = {
         let config = daemon.config.read().await;
         (
             config.web.enabled,
             config.web.bind.clone(),
             config.web.port,
             daemon.web_dist.clone(),
+            config.web.allowed_origins.clone(),
         )
     };
     if !enabled {
@@ -119,16 +122,31 @@ pub async fn serve_http(
     let listener = TcpListener::bind(format!("{bind}:{port}")).await?;
     tracing::info!(address = %listener.local_addr()?, "relaydeckd WebUI listening");
 
+    let origins = parse_allowed_origins(&allowed_origins);
     let cors = CorsLayer::new()
-        .allow_origin(Any)
-        .allow_methods(Any)
-        .allow_headers(Any);
+        .allow_origin(AllowOrigin::list(origins.clone()))
+        .allow_methods([
+            Method::GET,
+            Method::POST,
+            Method::PUT,
+            Method::DELETE,
+            Method::OPTIONS,
+        ])
+        .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE])
+        .max_age(Duration::from_secs(600));
+    let origin_policy = OriginPolicy {
+        allowed: Arc::new(origins),
+    };
     let api = api_router();
     let mut app = Router::new()
         .nest("/api/v1", api)
         .route("/healthz", get(health))
         .with_state(daemon)
-        .layer(cors);
+        .layer(cors)
+        .layer(middleware::from_fn_with_state(
+            origin_policy,
+            enforce_origin,
+        ));
     if let Some(dist) = dist {
         if dist.join("index.html").exists() {
             app = app.fallback_service(
@@ -147,6 +165,62 @@ pub async fn serve_http(
         })
         .await?;
     Ok(())
+}
+
+#[derive(Clone)]
+struct OriginPolicy {
+    allowed: Arc<Vec<HeaderValue>>,
+}
+
+fn parse_allowed_origins(origins: &[String]) -> Vec<HeaderValue> {
+    origins
+        .iter()
+        .filter_map(|origin| match origin.parse::<HeaderValue>() {
+            Ok(value) => Some(value),
+            Err(error) => {
+                tracing::warn!(%origin, %error, "ignoring invalid allowed origin");
+                None
+            }
+        })
+        .collect()
+}
+
+fn origin_is_allowed(headers: &HeaderMap, allowed: &[HeaderValue]) -> bool {
+    let Some(origin) = headers.get(header::ORIGIN) else {
+        return true;
+    };
+    if allowed.iter().any(|candidate| candidate == origin) {
+        return true;
+    }
+    let Some(origin) = origin.to_str().ok() else {
+        return false;
+    };
+    let Some(host) = headers
+        .get(header::HOST)
+        .and_then(|value| value.to_str().ok())
+    else {
+        return false;
+    };
+    origin == format!("http://{host}") || origin == format!("https://{host}")
+}
+
+async fn enforce_origin(
+    State(policy): State<OriginPolicy>,
+    request: Request,
+    next: Next,
+) -> Response {
+    if origin_is_allowed(request.headers(), &policy.allowed) {
+        next.run(request).await
+    } else {
+        (
+            StatusCode::FORBIDDEN,
+            Json(ApiError::new(
+                ErrorCode::Forbidden,
+                "request origin is not allowed",
+            )),
+        )
+            .into_response()
+    }
 }
 
 fn api_router() -> Router<Arc<Daemon>> {
@@ -330,7 +404,7 @@ async fn placeholder_ui() -> Html<&'static str> {
         r#"<!doctype html><html><head><meta charset="utf-8"><title>RelayDeck</title>
 <style>body{font:14px system-ui;background:#111;color:#eee;padding:2rem}code{color:#8bd}</style>
 </head><body><h1>RelayDeck daemon</h1>
-<p>WebUI assets were not found. Build <code>apps/web</code> and restart with <code>RELAYDECK_WEB_DIST=apps/web/dist</code>.</p>
+<p>WebUI assets were not found. Build <code>apps/web</code> and restart with <code>--web-dist apps/web/dist</code>.</p>
 <p>API health: <code>/healthz</code></p></body></html>"#,
     )
 }
@@ -784,5 +858,48 @@ mod tests {
                 .expect("authorization header"),
         );
         assert!(require_auth(&daemon, &headers).await.is_ok());
+    }
+
+    fn origin_headers(origin: &'static str, host: &'static str) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::ORIGIN, HeaderValue::from_static(origin));
+        headers.insert(header::HOST, HeaderValue::from_static(host));
+        headers
+    }
+
+    #[test]
+    fn origin_allowlist_accepts_configured_origin() {
+        let allowed = parse_allowed_origins(&["http://127.0.0.1:6170".to_string()]);
+        let headers = origin_headers("http://127.0.0.1:6170", "127.0.0.1:6170");
+        assert!(origin_is_allowed(&headers, &allowed));
+    }
+
+    #[test]
+    fn origin_allowlist_rejects_unknown_origin() {
+        let allowed = parse_allowed_origins(&["http://127.0.0.1:6170".to_string()]);
+        let headers = origin_headers("https://evil.example", "127.0.0.1:6170");
+        assert!(!origin_is_allowed(&headers, &allowed));
+    }
+
+    #[test]
+    fn origin_allowlist_accepts_same_origin_without_explicit_entry() {
+        let allowed = parse_allowed_origins(&[]);
+        let headers = origin_headers("http://127.0.0.1:6170", "127.0.0.1:6170");
+        assert!(origin_is_allowed(&headers, &allowed));
+    }
+
+    #[test]
+    fn origin_allowlist_accepts_requests_without_origin() {
+        let allowed = parse_allowed_origins(&[]);
+        assert!(origin_is_allowed(&HeaderMap::new(), &allowed));
+    }
+
+    #[test]
+    fn origin_allowlist_ignores_invalid_entries() {
+        let allowed = parse_allowed_origins(&[
+            "http://127.0.0.1:6170".to_string(),
+            "bad origin\n".to_string(),
+        ]);
+        assert_eq!(allowed.len(), 1);
     }
 }
