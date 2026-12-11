@@ -1,0 +1,11 @@
+.direnv/
+result
+**/target
+**/node_modules
+**/dist
+apps/relaydeck-desktop/src-tauri/gen/
+.env
+.env.*
+!.env.example
+*.log
+.DS_Store
