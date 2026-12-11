@@ -189,20 +189,21 @@ pub async fn apply_tun(enabled: bool, config: &TunConfig) -> HelperResult<Helper
         ));
     }
     validate_tun_device(&config.device)?;
-    let path = Path::new("/sys/class/net").join(&config.device);
     // mihomo owns TUN device creation and routing. The helper only verifies
     // that the kernel state matches the requested control-plane state.
     let expected = enabled;
-    let mut matched = path.exists() == expected;
+    let mut present = interface_exists(&config.device);
+    let mut matched = present == expected;
     for _ in 0..50 {
         if matched {
             break;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
-        matched = path.exists() == expected;
+        present = interface_exists(&config.device);
+        matched = present == expected;
     }
     if !matched {
-        let state = if path.exists() {
+        let state = if present {
             "still exists"
         } else {
             "was not created"
@@ -220,6 +221,19 @@ pub async fn apply_tun(enabled: bool, config: &TunConfig) -> HelperResult<Helper
         },
         false,
     ))
+}
+
+fn interface_exists(device: &str) -> bool {
+    // /proc/net/dev reflects the caller's network namespace and works inside
+    // containers and `unshare -n`, where /sys/class/net can still expose the
+    // mount-time namespace instead.
+    let Ok(devices) = std::fs::read_to_string("/proc/net/dev") else {
+        return false;
+    };
+    devices.lines().skip(2).any(|line| {
+        line.split_once(':')
+            .is_some_and(|(name, _)| name.trim() == device)
+    })
 }
 
 pub async fn apply_system_proxy(
