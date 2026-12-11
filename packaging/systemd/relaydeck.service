@@ -5,7 +5,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=%h/.local/bin/relaydeck daemon
+ExecStart=%h/.local/bin/relaydeck daemon --web-dist %h/.local/share/relaydeck/web
 Restart=on-failure
 RestartSec=3
 NoNewPrivileges=yes

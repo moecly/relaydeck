@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=RelayDeck
+Comment=RelayDeck proxy control plane
+Exec=relaydeck-desktop
+Icon=relaydeck
+Terminal=false
+Categories=Network;
