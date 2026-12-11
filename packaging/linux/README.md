@@ -12,6 +12,9 @@ systemctl --user enable --now relaydeck.service
 relaydeck web url
 ```
 
+`install.sh` also installs the desktop launcher and 128×128 icon under
+`~/.local/share/applications` and `~/.local/share/icons`.
+
 Debian package:
 
 ```bash

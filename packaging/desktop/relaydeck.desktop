@@ -6,3 +6,5 @@ Exec=relaydeck-desktop
 Icon=relaydeck
 Terminal=false
 Categories=Network;
+Keywords=proxy;clash;mihomo;
+StartupWMClass=RelayDeck

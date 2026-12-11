@@ -49,13 +49,17 @@ work="$(mktemp -d)"
 trap 'rm -rf "${work}"' EXIT
 name="relaydeck-${version}-linux-${arch}"
 stage="${work}/${name}"
-mkdir -p "${stage}/bin" "${stage}/share/relaydeck/web" "${stage}/lib/systemd/user"
+mkdir -p "${stage}/bin" "${stage}/share/relaydeck/web" "${stage}/share/applications" \
+  "${stage}/share/icons/hicolor/128x128/apps" "${stage}/lib/systemd/user"
 
 install -m 0755 target/release/relaydeck "${stage}/bin/relaydeck"
 install -m 0755 target/release/relaydeck-helper "${stage}/bin/relaydeck-helper"
 install -m 0755 target/release/relaydeck-tui "${stage}/bin/relaydeck-tui"
 install -m 0755 "${desktop}" "${stage}/bin/relaydeck-desktop"
 cp -a apps/web/dist/. "${stage}/share/relaydeck/web/"
+cp packaging/desktop/relaydeck.desktop "${stage}/share/applications/relaydeck.desktop"
+cp apps/relaydeck-desktop/src-tauri/icons/128x128.png \
+  "${stage}/share/icons/hicolor/128x128/apps/relaydeck.png"
 cp packaging/systemd/relaydeck.service "${stage}/lib/systemd/user/relaydeck.service"
 cp packaging/systemd/relaydeck-helper.service "${stage}/lib/systemd/user/relaydeck-helper.service"
 cp packaging/linux/install.sh packaging/linux/uninstall.sh packaging/linux/README.md "${stage}/"
@@ -69,7 +73,7 @@ if command -v dpkg-deb >/dev/null 2>&1; then
   debroot="${work}/deb"
   mkdir -p "${debroot}/DEBIAN" "${debroot}/usr/bin" "${debroot}/usr/share/relaydeck/web" \
     "${debroot}/usr/lib/systemd/user" "${debroot}/usr/share/applications" \
-    "${debroot}/usr/share/doc/relaydeck"
+    "${debroot}/usr/share/icons/hicolor/128x128/apps" "${debroot}/usr/share/doc/relaydeck"
   install -m 0755 target/release/relaydeck "${debroot}/usr/bin/relaydeck"
   install -m 0755 target/release/relaydeck-helper "${debroot}/usr/bin/relaydeck-helper"
   install -m 0755 target/release/relaydeck-tui "${debroot}/usr/bin/relaydeck-tui"
@@ -80,6 +84,8 @@ if command -v dpkg-deb >/dev/null 2>&1; then
   sed 's|%h/.local/bin|/usr/bin|g; s|%h/.local/share|/usr/share|g' \
     "${stage}/lib/systemd/user/relaydeck-helper.service" >"${debroot}/usr/lib/systemd/user/relaydeck-helper.service"
   cp packaging/desktop/relaydeck.desktop "${debroot}/usr/share/applications/relaydeck.desktop"
+  cp apps/relaydeck-desktop/src-tauri/icons/128x128.png \
+    "${debroot}/usr/share/icons/hicolor/128x128/apps/relaydeck.png"
   cp packaging/linux/README.md "${debroot}/usr/share/doc/relaydeck/README.md"
   cat >"${debroot}/DEBIAN/control" <<EOF
 Package: relaydeck
