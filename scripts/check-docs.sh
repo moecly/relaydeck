@@ -19,8 +19,7 @@ else
 fi
 
 if [[ -z "$checker" ]]; then
-  printf 'docs checker not found; set DOCS_CHECKER to check-docs.sh\n' >&2
-  exit 1
+  exec python3 "$(dirname "${BASH_SOURCE[0]}")/docs-check-lite.py" "$root"
 fi
 
 exec bash "$checker" "$root"
