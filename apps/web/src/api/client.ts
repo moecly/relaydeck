@@ -1,0 +1,382 @@
+import type {
+  ApiErrorBody,
+  AppConfig,
+  CoreStatus,
+  DaemonEvent,
+  DaemonStatus,
+  HelperStatus,
+  Profile,
+  ProfileContent,
+  ProfileCreateRequest,
+  ProfileUpdateRequest,
+  RenderResult,
+  Rule,
+  SubscriptionUpdateResult,
+  SystemProxyConfig,
+  TunConfig,
+  UpdateStatus,
+  WebDavConfig,
+} from "./types";
+
+export const TOKEN_KEY = "relaydeck.token";
+
+export class ApiError extends Error {
+  readonly code: ApiErrorBody["code"] | "network";
+  readonly status: number;
+  readonly details?: unknown;
+
+  constructor(
+    code: ApiErrorBody["code"] | "network",
+    message: string,
+    status = 0,
+    details?: unknown,
+  ) {
+    super(message);
+    this.name = "ApiError";
+    this.code = code;
+    this.status = status;
+    this.details = details;
+  }
+}
+
+function isTauri() {
+  return (
+    typeof window !== "undefined" &&
+    "__TAURI_INTERNALS__" in (window as unknown as Record<string, unknown>)
+  );
+}
+
+function apiBase() {
+  const configured = import.meta.env.VITE_DAEMON_URL as string | undefined;
+  if (configured) return configured.replace(/\/$/, "");
+  return isTauri() ? "http://127.0.0.1:6170" : "";
+}
+
+function sleep(ms: number, signal: AbortSignal) {
+  return new Promise<void>((resolve) => {
+    if (signal.aborted) {
+      resolve();
+      return;
+    }
+    const timer = window.setTimeout(resolve, ms);
+    signal.addEventListener(
+      "abort",
+      () => {
+        window.clearTimeout(timer);
+        resolve();
+      },
+      { once: true },
+    );
+  });
+}
+
+class ApiClient {
+  onUnauthorized: (() => void) | null = null;
+
+  getToken() {
+    return localStorage.getItem(TOKEN_KEY);
+  }
+
+  setToken(token: string) {
+    localStorage.setItem(TOKEN_KEY, token);
+  }
+
+  clearToken() {
+    localStorage.removeItem(TOKEN_KEY);
+  }
+
+  private headers(extra?: HeadersInit) {
+    const headers = new Headers(extra);
+    const token = this.getToken();
+    if (token) headers.set("Authorization", `Bearer ${token}`);
+    if (!headers.has("Content-Type")) headers.set("Content-Type", "application/json");
+    return headers;
+  }
+
+  private async request<T>(path: string, init: RequestInit = {}): Promise<T> {
+    let response: Response;
+    try {
+      response = await fetch(`${apiBase()}${path}`, {
+        ...init,
+        headers: this.headers(init.headers),
+      });
+    } catch (error) {
+      throw new ApiError(
+        "network",
+        error instanceof Error ? error.message : "daemon unreachable",
+      );
+    }
+    if (response.status === 401) {
+      this.onUnauthorized?.();
+      throw new ApiError("unauthorized", "access token is missing or invalid", 401);
+    }
+    if (!response.ok) {
+      const body = (await response.json().catch(() => null)) as ApiErrorBody | null;
+      throw new ApiError(
+        body?.code ?? "internal",
+        body?.message ?? `request failed with HTTP ${response.status}`,
+        response.status,
+        body?.details,
+      );
+    }
+    if (response.status === 204) return undefined as T;
+    const text = await response.text();
+    if (!text) return undefined as T;
+    return JSON.parse(text) as T;
+  }
+
+  status() {
+    return this.request<DaemonStatus>("/api/v1/status");
+  }
+
+  config() {
+    return this.request<AppConfig>("/api/v1/config");
+  }
+
+  updateConfig(config: AppConfig) {
+    return this.request<AppConfig>("/api/v1/config", {
+      method: "PUT",
+      body: JSON.stringify(config),
+    });
+  }
+
+  renderConfig(profileId?: string) {
+    return this.request<RenderResult>("/api/v1/config/render", {
+      method: "POST",
+      body: JSON.stringify({ profile_id: profileId ?? null, include_content: true }),
+    });
+  }
+
+  profiles() {
+    return this.request<Profile[]>("/api/v1/profiles");
+  }
+
+  createProfile(request: ProfileCreateRequest) {
+    return this.request<Profile>("/api/v1/profiles", {
+      method: "POST",
+      body: JSON.stringify(request),
+    });
+  }
+
+  deleteProfile(id: string) {
+    return this.request<void>(`/api/v1/profiles/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    });
+  }
+
+  selectProfile(id: string) {
+    return this.request<{ selected: string }>(
+      `/api/v1/profiles/${encodeURIComponent(id)}/select`,
+      { method: "POST", body: JSON.stringify({}) },
+    );
+  }
+
+  profileContent(id: string) {
+    return this.request<ProfileContent>(
+      `/api/v1/profiles/${encodeURIComponent(id)}/content`,
+    );
+  }
+
+  updateProfileContent(id: string, content: string) {
+    return this.request<ProfileContent>(
+      `/api/v1/profiles/${encodeURIComponent(id)}/content`,
+      { method: "PUT", body: JSON.stringify({ content }) },
+    );
+  }
+
+  updateProfile(request: ProfileUpdateRequest) {
+    return this.request<Profile>(
+      `/api/v1/profiles/${encodeURIComponent(request.id)}/update`,
+      { method: "PUT", body: JSON.stringify(request) },
+    );
+  }
+
+  updateSubscription(id: string) {
+    return this.request<SubscriptionUpdateResult>(
+      `/api/v1/subscriptions/${encodeURIComponent(id)}/update`,
+      { method: "POST", body: JSON.stringify({}) },
+    );
+  }
+
+  updateAllSubscriptions() {
+    return this.request<SubscriptionUpdateResult[]>("/api/v1/subscriptions/update", {
+      method: "POST",
+      body: JSON.stringify({}),
+    });
+  }
+
+  rules() {
+    return this.request<Rule[]>("/api/v1/rules");
+  }
+
+  updateRules(rules: Rule[]) {
+    return this.request<Rule[]>("/api/v1/rules", {
+      method: "PUT",
+      body: JSON.stringify({ rules }),
+    });
+  }
+
+  coreStart() {
+    return this.request<CoreStatus>("/api/v1/core/start", {
+      method: "POST",
+      body: JSON.stringify({}),
+    });
+  }
+
+  coreStop() {
+    return this.request<CoreStatus>("/api/v1/core/stop", {
+      method: "POST",
+      body: JSON.stringify({}),
+    });
+  }
+
+  coreReload() {
+    return this.request<CoreStatus>("/api/v1/core/reload", {
+      method: "POST",
+      body: JSON.stringify({}),
+    });
+  }
+
+  tun() {
+    return this.request<TunConfig>("/api/v1/tun");
+  }
+
+  updateTun(enabled: boolean, config: TunConfig) {
+    return this.request<TunConfig>("/api/v1/tun", {
+      method: "PUT",
+      body: JSON.stringify({ enabled, config }),
+    });
+  }
+
+  systemProxy() {
+    return this.request<SystemProxyConfig>("/api/v1/system-proxy");
+  }
+
+  updateSystemProxy(enabled: boolean, config: SystemProxyConfig) {
+    return this.request<SystemProxyConfig>("/api/v1/system-proxy", {
+      method: "PUT",
+      body: JSON.stringify({ enabled, config }),
+    });
+  }
+
+  webdav() {
+    return this.request<WebDavConfig>("/api/v1/webdav");
+  }
+
+  updateWebdav(config: WebDavConfig) {
+    return this.request<WebDavConfig>("/api/v1/webdav", {
+      method: "PUT",
+      body: JSON.stringify(config),
+    });
+  }
+
+  webdavBackup(dryRun = false) {
+    return this.request<Record<string, unknown>>("/api/v1/webdav/backup", {
+      method: "POST",
+      body: JSON.stringify({ dry_run: dryRun }),
+    });
+  }
+
+  webdavRestore(dryRun = false) {
+    return this.request<Record<string, unknown>>("/api/v1/webdav/restore", {
+      method: "POST",
+      body: JSON.stringify({ dry_run: dryRun }),
+    });
+  }
+
+  updateStatus() {
+    return this.request<UpdateStatus>("/api/v1/updates");
+  }
+
+  checkUpdate() {
+    return this.request<UpdateStatus>("/api/v1/updates/check", {
+      method: "POST",
+      body: JSON.stringify({}),
+    });
+  }
+
+  applyUpdate() {
+    return this.request<UpdateStatus>("/api/v1/updates/apply", {
+      method: "POST",
+      body: JSON.stringify({}),
+    });
+  }
+
+  helper() {
+    return this.request<HelperStatus>("/api/v1/helper");
+  }
+
+  async streamEvents(
+    onEvent: (event: DaemonEvent) => void,
+    signal: AbortSignal,
+    onConnection: (connected: boolean) => void,
+  ) {
+    let delay = 1000;
+    while (!signal.aborted) {
+      try {
+        const token = this.getToken();
+        const response = await fetch(`${apiBase()}/api/v1/events`, {
+          headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+          signal,
+        });
+        if (response.status === 401) {
+          this.onUnauthorized?.();
+          return;
+        }
+        if (!response.ok || !response.body) {
+          throw new Error(`SSE failed with HTTP ${response.status}`);
+        }
+        onConnection(true);
+        delay = 1000;
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        while (!signal.aborted) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          buffer = buffer.replace(/\r\n/g, "\n");
+          let index = buffer.indexOf("\n\n");
+          while (index >= 0) {
+            const chunk = buffer.slice(0, index);
+            buffer = buffer.slice(index + 2);
+            this.parseEventChunk(chunk, onEvent);
+            index = buffer.indexOf("\n\n");
+          }
+        }
+      } catch (error) {
+        if (signal.aborted) return;
+        onConnection(false);
+        if (error instanceof ApiError && error.code === "unauthorized") return;
+        await sleep(delay, signal);
+        delay = Math.min(delay * 2, 15000);
+      }
+    }
+  }
+
+  private parseEventChunk(chunk: string, onEvent: (event: DaemonEvent) => void) {
+    let kind = "message";
+    const data: string[] = [];
+    for (const line of chunk.split("\n")) {
+      if (line.startsWith("event:")) {
+        kind = line.slice(6).trim();
+      } else if (line.startsWith("data:")) {
+        data.push(line.slice(5).trimStart());
+      }
+    }
+    if (!data.length) return;
+    try {
+      const parsed = JSON.parse(data.join("\n")) as Omit<DaemonEvent, "kind">;
+      onEvent({ ...parsed, kind });
+    } catch {
+      onEvent({
+        sequence: 0,
+        kind,
+        timestamp: new Date().toISOString(),
+        payload: data.join("\n"),
+      });
+    }
+  }
+}
+
+export const api = new ApiClient();
