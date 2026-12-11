@@ -75,8 +75,8 @@ impl CoreEngine for MihomoCore {
         command.arg("-f").arg(config_path);
         command.args(&config.args);
         command.stdin(std::process::Stdio::null());
-        command.stdout(std::process::Stdio::null());
-        command.stderr(std::process::Stdio::null());
+        command.stdout(std::process::Stdio::inherit());
+        command.stderr(std::process::Stdio::inherit());
         command.kill_on_drop(true);
         match command.spawn() {
             Ok(child) => {
