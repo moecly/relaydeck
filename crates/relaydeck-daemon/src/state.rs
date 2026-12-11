@@ -8,10 +8,11 @@ use relaydeck_config::{ConfigStore, Paths, RenderInputs, render_mihomo_config};
 use relaydeck_core::{CoreEngine, create_engine};
 use relaydeck_helper::{HelperClient, HelperRequest};
 use relaydeck_protocol::{
-    ApiError, ApiResult, AppConfig, CoreKind, CoreStatus, DaemonStatus, Event, PingResult,
-    ProfileContent, ProfileCreateRequest, ProfileKind, ProfileUpdateRequest, RenderRequest,
-    RenderResult, Rule, RulesUpdateRequest, SystemProxyConfig, SystemProxyUpdateRequest, TunConfig,
-    TunUpdateRequest, UpdateState, UpdateStatus, WebRuntimeStatus,
+    ApiError, ApiResult, AppConfig, CoreKind, CoreState, CoreStatus, DaemonStatus, Event,
+    PingResult, ProfileContent, ProfileCreateRequest, ProfileKind, ProfileUpdateRequest,
+    RenderRequest, RenderResult, Rule, RulesUpdateRequest, SystemProxyConfig,
+    SystemProxyUpdateRequest, TunConfig, TunUpdateRequest, UpdateState, UpdateStatus,
+    WebRuntimeStatus,
 };
 use tokio::sync::{Mutex, RwLock, broadcast, watch};
 use uuid::Uuid;
@@ -29,6 +30,7 @@ pub struct Daemon {
     pub(crate) shutdown: watch::Sender<bool>,
     pub(crate) update_status: RwLock<UpdateStatus>,
     pub(crate) update_lock: Mutex<()>,
+    pub(crate) tun_lock: Mutex<()>,
     pub(crate) web_dist: Option<PathBuf>,
 }
 
@@ -63,6 +65,7 @@ impl Daemon {
             shutdown,
             update_status: RwLock::new(UpdateStatus::default()),
             update_lock: Mutex::new(()),
+            tun_lock: Mutex::new(()),
             web_dist,
         });
         daemon.emit(
@@ -256,6 +259,23 @@ impl Daemon {
         drop(core);
         match result {
             Ok(status) => {
+                if config.tun.enabled
+                    && let Err(error) = self
+                        .call_helper(HelperRequest::Tun {
+                            enabled: true,
+                            config: config.tun.clone(),
+                        })
+                        .await
+                {
+                    if let Err(stop_error) = self.stop_core().await {
+                        tracing::warn!(%stop_error, "failed to stop core after TUN verification failure");
+                    }
+                    self.emit(
+                        "core.start_failed",
+                        serde_json::json!({"error": error.message}),
+                    );
+                    return Err(error);
+                }
                 self.emit("core.started", serde_json::json!({"status": status}));
                 Ok(status)
             }
@@ -509,28 +529,55 @@ impl Daemon {
     }
 
     pub async fn update_tun(&self, request: TunUpdateRequest) -> ApiResult<TunConfig> {
-        let mut config = self.config.write().await;
+        let _guard = self.tun_lock.lock().await;
+        let previous = self.config.read().await.clone();
+        let mut candidate = previous.clone();
         if let Some(tun) = request.config {
-            config.tun = tun;
+            candidate.tun = tun;
         }
-        config.tun.enabled = request.enabled;
-        let tun = config.tun.clone();
-        if request.enabled {
-            self.call_helper(HelperRequest::Tun {
-                enabled: true,
-                config: tun.clone(),
-            })
-            .await?;
-        } else {
-            self.call_helper(HelperRequest::Tun {
-                enabled: false,
-                config: tun.clone(),
-            })
-            .await?;
+        candidate.tun.enabled = request.enabled;
+        let tun = candidate.tun.clone();
+        let core_was_running = self.core_status().await.state == CoreState::Running;
+        if !core_was_running {
+            self.save_config_and_replace(&candidate).await?;
+            self.emit("tun.updated", serde_json::json!({"enabled": tun.enabled}));
+            return Ok(tun);
         }
+
+        let previous_runtime = std::fs::read_to_string(&self.paths.runtime_config).ok();
+        let rendered = self.render_with_config(&candidate, None)?;
         self.store
-            .save(&config)
+            .write_runtime_config(&rendered.yaml)
             .map_err(|error| ApiError::internal(error.to_string()))?;
+        let reload_result = {
+            let mut core = self.core.lock().await;
+            core.reload(&self.paths.runtime_config, &candidate.core)
+                .await
+                .map_err(|error| {
+                    ApiError::new(relaydeck_protocol::ErrorCode::Core, error.to_string())
+                })
+        };
+        if let Err(error) = reload_result {
+            self.restore_runtime(previous_runtime.as_deref(), &previous)
+                .await;
+            return Err(error);
+        }
+        if let Err(error) = self
+            .call_helper(HelperRequest::Tun {
+                enabled: tun.enabled,
+                config: tun.clone(),
+            })
+            .await
+        {
+            self.restore_runtime(previous_runtime.as_deref(), &previous)
+                .await;
+            return Err(error);
+        }
+        if let Err(error) = self.save_config_and_replace(&candidate).await {
+            self.restore_runtime(previous_runtime.as_deref(), &previous)
+                .await;
+            return Err(error);
+        }
         self.emit("tun.updated", serde_json::json!({"enabled": tun.enabled}));
         Ok(tun)
     }
@@ -558,6 +605,38 @@ impl Daemon {
             serde_json::json!({"enabled": proxy.enabled}),
         );
         Ok(proxy)
+    }
+
+    async fn save_config_and_replace(&self, candidate: &AppConfig) -> ApiResult<()> {
+        self.store
+            .save(candidate)
+            .map_err(|error| ApiError::internal(error.to_string()))?;
+        *self.config.write().await = candidate.clone();
+        Ok(())
+    }
+
+    async fn restore_runtime(&self, previous_runtime: Option<&str>, previous: &AppConfig) {
+        let yaml = match previous_runtime {
+            Some(yaml) => yaml.to_string(),
+            None => match self.render_with_config(previous, None) {
+                Ok(rendered) => rendered.yaml,
+                Err(error) => {
+                    tracing::error!(%error, "failed to re-render previous runtime config");
+                    return;
+                }
+            },
+        };
+        if let Err(error) = self.store.write_runtime_config(&yaml) {
+            tracing::error!(%error, "failed to restore previous runtime config");
+            return;
+        }
+        let mut core = self.core.lock().await;
+        if let Err(error) = core
+            .reload(&self.paths.runtime_config, &previous.core)
+            .await
+        {
+            tracing::error!(%error, "failed to reload previous core configuration");
+        }
     }
 
     async fn call_helper(&self, request: HelperRequest) -> ApiResult<()> {
@@ -719,5 +798,23 @@ mod tests {
         assert_eq!(raw.core.api_secret, original.core.api_secret);
         assert_eq!(raw.web.token, original.web.token);
         assert_eq!(raw.webdav.password, original.webdav.password);
+    }
+
+    #[tokio::test]
+    async fn update_tun_persists_when_core_is_stopped() {
+        let (_root, daemon) = test_daemon().await;
+        let tun = daemon
+            .update_tun(TunUpdateRequest {
+                enabled: true,
+                config: None,
+            })
+            .await
+            .expect("persist TUN config");
+        assert!(tun.enabled);
+        assert!(daemon.raw_config().await.tun.enabled);
+        let saved = ConfigStore::new(daemon.paths.clone())
+            .load()
+            .expect("load saved config");
+        assert!(saved.tun.enabled);
     }
 }

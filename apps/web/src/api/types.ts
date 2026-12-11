@@ -2,6 +2,7 @@ export type CoreKind = "mihomo" | "fake";
 export type CoreState = "stopped" | "starting" | "running" | "stopping" | "failed";
 export type ProfileKind = "local" | "subscription" | "merge" | "script";
 export type SystemProxyMode = "manual" | "auto";
+export type SystemProxyBackend = "auto" | "gnome" | "kde";
 export type UpdateState =
   | "idle"
   | "checking"
@@ -65,6 +66,7 @@ export interface TunConfig {
 export interface SystemProxyConfig {
   enabled: boolean;
   mode: SystemProxyMode;
+  backend: SystemProxyBackend;
   bypass: string[];
   http_proxy: string;
   https_proxy: string;
@@ -185,6 +187,9 @@ export interface UpdateStatus {
   notes: string | null;
   last_checked: string | null;
   error: string | null;
+  staged_path: string | null;
+  backup_path: string | null;
+  restart_required: boolean;
 }
 
 export interface ProfileContent {

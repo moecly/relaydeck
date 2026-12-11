@@ -6,9 +6,13 @@
 //! capabilities.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
-use relaydeck_protocol::{SystemProxyConfig, TunConfig};
+use relaydeck_protocol::{
+    ServiceInfo, SystemProxyBackend, SystemProxyConfig, SystemProxyMode, TunConfig,
+};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use thiserror::Error;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
@@ -27,9 +31,11 @@ pub enum HelperRequest {
     },
     InstallUserService {
         binary: String,
-        config_file: String,
+        #[serde(default)]
+        home: Option<String>,
     },
     UninstallUserService,
+    ServiceStatus,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -38,6 +44,8 @@ pub struct HelperResponse {
     pub message: String,
     #[serde(default)]
     pub changed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<Value>,
 }
 
 impl HelperResponse {
@@ -46,6 +54,7 @@ impl HelperResponse {
             ok: true,
             message: message.into(),
             changed,
+            data: None,
         }
     }
 
@@ -54,6 +63,16 @@ impl HelperResponse {
             ok: false,
             message: message.into(),
             changed: false,
+            data: None,
+        }
+    }
+
+    pub fn ok_with_data(message: impl Into<String>, changed: bool, data: impl Serialize) -> Self {
+        Self {
+            ok: true,
+            message: message.into(),
+            changed,
+            data: serde_json::to_value(data).ok(),
         }
     }
 }
@@ -151,11 +170,11 @@ pub async fn dispatch(request: HelperRequest) -> HelperResponse {
         HelperRequest::SystemProxy { enabled, config } => {
             apply_system_proxy(enabled, &config).await
         }
-        HelperRequest::InstallUserService {
-            binary,
-            config_file,
-        } => install_user_service(&binary, &config_file).await,
+        HelperRequest::InstallUserService { binary, home } => {
+            install_user_service(&binary, home.as_deref()).await
+        }
         HelperRequest::UninstallUserService => uninstall_user_service().await,
+        HelperRequest::ServiceStatus => service_status().await,
     };
     match result {
         Ok(response) => response,
@@ -169,25 +188,37 @@ pub async fn apply_tun(enabled: bool, config: &TunConfig) -> HelperResult<Helper
             "TUN helper is implemented for Linux only".into(),
         ));
     }
-    let action = if enabled { "up" } else { "down" };
-    let mut commands = vec![vec![
-        "ip".to_string(),
-        "link".to_string(),
-        "set".to_string(),
-        config.device.clone(),
-        action.to_string(),
-    ]];
-    if enabled {
-        commands.push(vec![
-            "sysctl".to_string(),
-            "-w".to_string(),
-            "net.ipv4.ip_forward=1".to_string(),
-        ]);
+    validate_tun_device(&config.device)?;
+    let path = Path::new("/sys/class/net").join(&config.device);
+    // mihomo owns TUN device creation and routing. The helper only verifies
+    // that the kernel state matches the requested control-plane state.
+    let expected = enabled;
+    let mut matched = path.exists() == expected;
+    for _ in 0..50 {
+        if matched {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        matched = path.exists() == expected;
     }
-    run_commands(&commands).await?;
+    if !matched {
+        let state = if path.exists() {
+            "still exists"
+        } else {
+            "was not created"
+        };
+        return Err(HelperError::Operation(format!(
+            "TUN device {} {state}; check that mihomo created it with CAP_NET_ADMIN",
+            config.device
+        )));
+    }
     Ok(HelperResponse::ok(
-        format!("TUN device {} set {action}", config.device),
-        true,
+        if enabled {
+            format!("verified TUN device {}", config.device)
+        } else {
+            format!("verified TUN device {} removal", config.device)
+        },
+        false,
     ))
 }
 
@@ -195,52 +226,246 @@ pub async fn apply_system_proxy(
     enabled: bool,
     config: &SystemProxyConfig,
 ) -> HelperResult<HelperResponse> {
-    let commands = system_proxy_commands(enabled, config);
-    run_commands(&commands).await?;
+    let backend = resolve_system_proxy_backend(config.backend)?;
+    let plan = system_proxy_plan(enabled, config, backend);
+    run_commands(&plan.required).await?;
+    for command in &plan.optional {
+        if let Err(error) = run_command(command).await {
+            tracing::debug!(%error, "optional system proxy refresh failed");
+        }
+    }
     Ok(HelperResponse::ok(
-        if enabled {
-            "system proxy enabled"
-        } else {
-            "system proxy disabled"
+        match (backend, enabled) {
+            (SystemProxyBackend::Gnome, true) => "GNOME system proxy enabled",
+            (SystemProxyBackend::Gnome, false) => "GNOME system proxy disabled",
+            (SystemProxyBackend::Kde, true) => "KDE system proxy enabled",
+            (SystemProxyBackend::Kde, false) => "KDE system proxy disabled",
+            (SystemProxyBackend::Auto, _) => "system proxy updated",
         },
         true,
     ))
 }
 
+#[derive(Debug)]
+struct SystemProxyCommandPlan {
+    required: Vec<Vec<String>>,
+    optional: Vec<Vec<String>>,
+}
+
+fn resolve_system_proxy_backend(backend: SystemProxyBackend) -> HelperResult<SystemProxyBackend> {
+    match backend {
+        SystemProxyBackend::Gnome | SystemProxyBackend::Kde => Ok(backend),
+        SystemProxyBackend::Auto => detect_system_proxy_backend().ok_or_else(|| {
+            HelperError::Operation(
+                "no supported desktop proxy backend detected; set system_proxy.backend".to_string(),
+            )
+        }),
+    }
+}
+
+fn detect_system_proxy_backend() -> Option<SystemProxyBackend> {
+    if std::env::var_os("KDE_FULL_SESSION").is_some() {
+        return Some(SystemProxyBackend::Kde);
+    }
+    let desktop = std::env::var("XDG_CURRENT_DESKTOP")
+        .or_else(|_| std::env::var("DESKTOP_SESSION"))
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if desktop.contains("kde") || desktop.contains("plasma") {
+        Some(SystemProxyBackend::Kde)
+    } else if ["gnome", "unity", "cinnamon", "mate", "pantheon"]
+        .iter()
+        .any(|name| desktop.contains(name))
+    {
+        Some(SystemProxyBackend::Gnome)
+    } else {
+        None
+    }
+}
+
 pub fn system_proxy_commands(enabled: bool, config: &SystemProxyConfig) -> Vec<Vec<String>> {
+    let backend = match config.backend {
+        SystemProxyBackend::Auto => {
+            detect_system_proxy_backend().unwrap_or(SystemProxyBackend::Gnome)
+        }
+        backend => backend,
+    };
+    system_proxy_plan(enabled, config, backend).required
+}
+
+fn system_proxy_plan(
+    enabled: bool,
+    config: &SystemProxyConfig,
+    backend: SystemProxyBackend,
+) -> SystemProxyCommandPlan {
+    match backend {
+        SystemProxyBackend::Gnome => SystemProxyCommandPlan {
+            required: gnome_proxy_commands(enabled, config),
+            optional: Vec::new(),
+        },
+        SystemProxyBackend::Kde => kde_proxy_plan(enabled, config),
+        SystemProxyBackend::Auto => unreachable!("auto backend must be resolved first"),
+    }
+}
+
+fn gnome_proxy_commands(enabled: bool, config: &SystemProxyConfig) -> Vec<Vec<String>> {
+    if !enabled {
+        return vec![gsettings("org.gnome.system.proxy", "mode", "none")];
+    }
     let http = strip_scheme(&config.http_proxy);
     let https = strip_scheme(&config.https_proxy);
-    let mut commands = Vec::new();
-    if enabled {
-        commands.extend([
-            gsettings("org.gnome.system.proxy mode 'manual'"),
-            gsettings(&format!("org.gnome.system.proxy.http host '{}'", http.0)),
-            gsettings(&format!("org.gnome.system.proxy.http port {}", http.1)),
-            gsettings(&format!("org.gnome.system.proxy.https host '{}'", https.0)),
-            gsettings(&format!("org.gnome.system.proxy.https port {}", https.1)),
-        ]);
-        if !config.bypass.is_empty() {
-            commands.push(gsettings(&format!(
-                "org.gnome.system.proxy ignore-hosts '{}'",
-                config.bypass.join(",")
-            )));
-        }
-    } else {
-        commands.push(gsettings("org.gnome.system.proxy mode 'none'"));
+    let mode = match config.mode {
+        SystemProxyMode::Manual => "manual",
+        SystemProxyMode::Auto => "auto",
+    };
+    let mut commands = vec![
+        gsettings("org.gnome.system.proxy", "mode", mode),
+        gsettings("org.gnome.system.proxy.http", "host", &http.0),
+        gsettings("org.gnome.system.proxy.http", "port", &http.1.to_string()),
+        gsettings("org.gnome.system.proxy.https", "host", &https.0),
+        gsettings("org.gnome.system.proxy.https", "port", &https.1.to_string()),
+    ];
+    if !config.bypass.is_empty() {
+        commands.push(gsettings(
+            "org.gnome.system.proxy",
+            "ignore-hosts",
+            &gvariant_string_array(&config.bypass),
+        ));
     }
     commands
 }
 
-pub async fn install_user_service(binary: &str, config_file: &str) -> HelperResult<HelperResponse> {
-    let home = std::env::var_os("HOME")
+fn kde_proxy_plan(enabled: bool, config: &SystemProxyConfig) -> SystemProxyCommandPlan {
+    let mut required = Vec::new();
+    if enabled {
+        let http = strip_scheme(&config.http_proxy);
+        let https = strip_scheme(&config.https_proxy);
+        required.push(kwriteconfig(
+            "ProxyType",
+            match config.mode {
+                SystemProxyMode::Manual => "1",
+                SystemProxyMode::Auto => "4",
+            },
+        ));
+        required.push(kwriteconfig(
+            "httpProxy",
+            &format!("http://{}:{}", http.0, http.1),
+        ));
+        required.push(kwriteconfig(
+            "httpsProxy",
+            &format!("http://{}:{}", https.0, https.1),
+        ));
+        required.push(kwriteconfig("NoProxyFor", &config.bypass.join(",")));
+    } else {
+        required.push(kwriteconfig("ProxyType", "0"));
+    }
+    let optional = vec![vec![
+        "qdbus6".to_string(),
+        "org.kde.KIO.Scheduler".to_string(),
+        "/KIO/Scheduler".to_string(),
+        "reparseSlaveConfiguration".to_string(),
+        String::new(),
+    ]];
+    SystemProxyCommandPlan { required, optional }
+}
+
+fn gsettings(schema: &str, key: &str, value: &str) -> Vec<String> {
+    vec![
+        "gsettings".to_string(),
+        "set".to_string(),
+        schema.to_string(),
+        key.to_string(),
+        value.to_string(),
+    ]
+}
+
+fn kwriteconfig(key: &str, value: &str) -> Vec<String> {
+    vec![
+        "kwriteconfig6".to_string(),
+        "--file".to_string(),
+        "kioslaverc".to_string(),
+        "--group".to_string(),
+        "Proxy Settings".to_string(),
+        "--key".to_string(),
+        key.to_string(),
+        value.to_string(),
+    ]
+}
+
+fn gvariant_string_array(values: &[String]) -> String {
+    let contents = values
+        .iter()
+        .map(|value| {
+            let escaped = value.replace('\\', "\\\\").replace('\'', "\\'");
+            format!("'{escaped}'")
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("[{contents}]")
+}
+
+pub fn validate_tun_device(device: &str) -> HelperResult<()> {
+    if device.is_empty()
+        || device.len() > 32
+        || device == "."
+        || device == ".."
+        || !device.chars().all(|character| {
+            character.is_ascii_alphanumeric() || matches!(character, '_' | '-' | '.')
+        })
+    {
+        return Err(HelperError::Operation(format!(
+            "invalid TUN device name: {device}"
+        )));
+    }
+    Ok(())
+}
+
+fn strip_scheme(value: &str) -> (String, u16) {
+    let value = value
+        .strip_prefix("http://")
+        .or_else(|| value.strip_prefix("https://"))
+        .unwrap_or(value);
+    let (host, port) = value.rsplit_once(':').unwrap_or((value, "7890"));
+    let port = port.parse().unwrap_or(7890);
+    (host.to_string(), port)
+}
+
+async fn run_command(command: &[String]) -> HelperResult<()> {
+    let Some(program) = command.first() else {
+        return Ok(());
+    };
+    let status = tokio::process::Command::new(program)
+        .args(&command[1..])
+        .status()
+        .await
+        .map_err(|error| HelperError::Operation(format!("failed to execute {program}: {error}")))?;
+    if !status.success() {
+        return Err(HelperError::Operation(format!(
+            "command failed with {status}: {}",
+            command.join(" ")
+        )));
+    }
+    Ok(())
+}
+
+async fn run_commands(commands: &[Vec<String>]) -> HelperResult<()> {
+    for command in commands {
+        run_command(command).await?;
+    }
+    Ok(())
+}
+
+pub async fn install_user_service(
+    binary: &str,
+    home: Option<&str>,
+) -> HelperResult<HelperResponse> {
+    let home_path = std::env::var_os("HOME")
         .map(PathBuf::from)
         .ok_or_else(|| HelperError::Operation("HOME is not set".into()))?;
-    let unit_dir = home.join(".config/systemd/user");
+    let unit_dir = home_path.join(".config/systemd/user");
     std::fs::create_dir_all(&unit_dir)?;
     let unit_path = unit_dir.join("relaydeck.service");
-    let unit = format!(
-        "[Unit]\nDescription=RelayDeck proxy daemon\nAfter=network-online.target\n\n[Service]\nType=simple\nExecStart={binary} daemon --foreground --config {config_file}\nRestart=on-failure\nRestartSec=3\n\n[Install]\nWantedBy=default.target\n"
-    );
+    let unit = user_service_unit(binary, home);
     std::fs::write(&unit_path, unit)?;
     run_commands(&[
         vec![
@@ -254,6 +479,12 @@ pub async fn install_user_service(binary: &str, config_file: &str) -> HelperResu
             "enable".to_string(),
             "relaydeck.service".to_string(),
         ],
+        vec![
+            "systemctl".to_string(),
+            "--user".to_string(),
+            "restart".to_string(),
+            "relaydeck.service".to_string(),
+        ],
     ])
     .await?;
     Ok(HelperResponse::ok(
@@ -262,75 +493,84 @@ pub async fn install_user_service(binary: &str, config_file: &str) -> HelperResu
     ))
 }
 
+pub fn user_service_unit(binary: &str, home: Option<&str>) -> String {
+    let mut exec_start = quote_exec_arg(binary);
+    if let Some(home) = home {
+        exec_start.push_str(" --home ");
+        exec_start.push_str(&quote_exec_arg(home));
+    }
+    exec_start.push_str(" daemon");
+    format!(
+        "[Unit]\nDescription=RelayDeck proxy daemon\nAfter=network-online.target\nWants=network-online.target\n\n[Service]\nType=simple\nExecStart={exec_start}\nRestart=on-failure\nRestartSec=3\n\n[Install]\nWantedBy=default.target\n"
+    )
+}
+
+fn quote_exec_arg(value: &str) -> String {
+    let escaped = value
+        .replace('%', "%%")
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"");
+    format!("\"{escaped}\"")
+}
+
 pub async fn uninstall_user_service() -> HelperResult<HelperResponse> {
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .ok_or_else(|| HelperError::Operation("HOME is not set".into()))?;
     let unit_path = home.join(".config/systemd/user/relaydeck.service");
-    if unit_path.exists() {
-        std::fs::remove_file(&unit_path)?;
-    }
     let _ = run_commands(&[
+        vec![
+            "systemctl".to_string(),
+            "--user".to_string(),
+            "stop".to_string(),
+            "relaydeck.service".to_string(),
+        ],
         vec![
             "systemctl".to_string(),
             "--user".to_string(),
             "disable".to_string(),
             "relaydeck.service".to_string(),
         ],
-        vec![
-            "systemctl".to_string(),
-            "--user".to_string(),
-            "daemon-reload".to_string(),
-        ],
     ])
+    .await;
+    if unit_path.exists() {
+        std::fs::remove_file(&unit_path)?;
+    }
+    let _ = run_commands(&[vec![
+        "systemctl".to_string(),
+        "--user".to_string(),
+        "daemon-reload".to_string(),
+    ]])
     .await;
     Ok(HelperResponse::ok("removed user service", true))
 }
 
-async fn run_commands(commands: &[Vec<String>]) -> HelperResult<()> {
-    for command in commands {
-        let Some(program) = command.first() else {
-            continue;
-        };
-        let status = tokio::process::Command::new(program)
-            .args(&command[1..])
-            .status()
-            .await
-            .map_err(|error| {
-                HelperError::Operation(format!("failed to execute {program}: {error}"))
-            })?;
-        if !status.success() {
-            return Err(HelperError::Operation(format!(
-                "command failed with {status}: {}",
-                command.join(" ")
-            )));
-        }
-    }
-    Ok(())
-}
-
-fn gsettings(arguments: &str) -> Vec<String> {
-    let mut command = vec!["gsettings".to_string(), "set".to_string()];
-    command.extend(
-        arguments
-            .split_whitespace()
-            .map(|argument| argument.trim_matches('\'').to_string()),
-    );
-    command
-}
-
-fn strip_scheme(value: &str) -> (String, u16) {
-    let value = value
-        .strip_prefix("http://")
-        .or_else(|| value.strip_prefix("https://"))
-        .unwrap_or(value);
-    let mut parts = value.split(':');
-    let host = parts.next().unwrap_or("127.0.0.1").to_string();
-    let port = parts
-        .next()
-        .and_then(|value| value.parse().ok())
-        .unwrap_or(7890);
-    (host, port)
+pub async fn service_status() -> HelperResult<HelperResponse> {
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .ok_or_else(|| HelperError::Operation("HOME is not set".into()))?;
+    let unit_path = home.join(".config/systemd/user/relaydeck.service");
+    let installed = unit_path.exists();
+    let running = tokio::process::Command::new("systemctl")
+        .args(["--user", "is-active", "--quiet", "relaydeck.service"])
+        .status()
+        .await
+        .map(|status| status.success())
+        .unwrap_or(false);
+    let info = ServiceInfo {
+        installed,
+        unit_path: installed.then(|| unit_path.display().to_string()),
+        running,
+    };
+    Ok(HelperResponse::ok_with_data(
+        if installed {
+            "user service installed"
+        } else {
+            "user service not installed"
+        },
+        false,
+        info,
+    ))
 }
 
 fn set_socket_permissions(path: &Path) -> HelperResult<()> {
@@ -346,10 +586,17 @@ fn set_socket_permissions(path: &Path) -> HelperResult<()> {
 mod tests {
     use super::*;
 
+    fn gnome_config() -> SystemProxyConfig {
+        SystemProxyConfig {
+            backend: SystemProxyBackend::Gnome,
+            bypass: vec!["localhost".to_string(), "*.example.com".to_string()],
+            ..SystemProxyConfig::default()
+        }
+    }
+
     #[test]
     fn proxy_commands_include_host_and_port() {
-        let config = SystemProxyConfig::default();
-        let commands = system_proxy_commands(true, &config);
+        let commands = system_proxy_commands(true, &gnome_config());
         let rendered = commands.iter().map(|c| c.join(" ")).collect::<Vec<_>>();
         assert!(rendered.iter().any(|c| c.contains("127.0.0.1")));
         assert!(rendered.iter().any(|c| c.contains("7890")));
@@ -357,7 +604,73 @@ mod tests {
 
     #[test]
     fn disable_proxy_uses_none_mode() {
-        let commands = system_proxy_commands(false, &SystemProxyConfig::default());
+        let commands = system_proxy_commands(false, &gnome_config());
         assert!(commands.iter().any(|c| c.join(" ").contains("mode none")));
+    }
+
+    #[test]
+    fn gnome_ignore_hosts_uses_gvariant_array() {
+        let commands = system_proxy_commands(true, &gnome_config());
+        let ignore = commands
+            .iter()
+            .find(|command| command.iter().any(|argument| argument == "ignore-hosts"))
+            .expect("ignore-hosts command");
+        assert_eq!(
+            ignore.last().map(String::as_str),
+            Some("['localhost', '*.example.com']")
+        );
+    }
+
+    #[test]
+    fn kde_backend_writes_kioslaverc() {
+        let config = SystemProxyConfig {
+            backend: SystemProxyBackend::Kde,
+            ..SystemProxyConfig::default()
+        };
+        let plan = system_proxy_plan(true, &config, SystemProxyBackend::Kde);
+        let rendered = plan
+            .required
+            .iter()
+            .map(|command| command.join(" "))
+            .collect::<Vec<_>>();
+        assert!(
+            rendered
+                .iter()
+                .any(|command| command.contains("kwriteconfig6"))
+        );
+        assert!(rendered.iter().any(|command| command.contains("httpProxy")));
+        assert!(
+            rendered
+                .iter()
+                .any(|command| command.contains("ProxyType 1"))
+        );
+    }
+
+    #[test]
+    fn user_service_unit_quotes_paths_and_uses_supported_cli() {
+        let unit = user_service_unit("/opt/Relay Deck/relaydeck", Some("/home/test user"));
+        assert!(
+            unit.contains(
+                "ExecStart=\"/opt/Relay Deck/relaydeck\" --home \"/home/test user\" daemon"
+            )
+        );
+        assert!(!unit.contains("--foreground"));
+    }
+
+    #[test]
+    fn tun_device_validation_rejects_paths_and_empty_names() {
+        assert!(validate_tun_device("relaydeck0").is_ok());
+        assert!(validate_tun_device("../utun").is_err());
+        assert!(validate_tun_device("").is_err());
+        assert!(validate_tun_device("utun/1").is_err());
+    }
+
+    #[test]
+    fn proxy_address_parser_handles_scheme_and_port() {
+        assert_eq!(
+            strip_scheme("http://127.0.0.1:7899"),
+            ("127.0.0.1".to_string(), 7899)
+        );
+        assert_eq!(strip_scheme("localhost"), ("localhost".to_string(), 7890));
     }
 }

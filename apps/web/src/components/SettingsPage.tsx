@@ -181,6 +181,35 @@ export function SettingsPage({
     }
   }
 
+  async function installUpdate() {
+    setSaving("install-update");
+    try {
+      const result = await api.installUpdate();
+      await onRefresh();
+      onNotice(
+        result.restart_required ? "更新已安装，重启后生效" : `更新状态：${result.state}`,
+      );
+    } catch (error) {
+      onError(errorMessage(error));
+    } finally {
+      setSaving(null);
+    }
+  }
+
+  async function rollbackUpdate() {
+    if (!window.confirm("恢复上一次安装的备份二进制？重启后生效。")) return;
+    setSaving("rollback-update");
+    try {
+      const result = await api.rollbackUpdate();
+      await onRefresh();
+      onNotice(result.restart_required ? "已回滚，重启后生效" : `更新状态：${result.state}`);
+    } catch (error) {
+      onError(errorMessage(error));
+    } finally {
+      setSaving(null);
+    }
+  }
+
   const bypassText = proxy.bypass.join(", ");
 
   return (
@@ -298,7 +327,7 @@ export function SettingsPage({
       <div className="two-column">
         <Card
           title="TUN"
-          subtitle="需要 helper 与系统权限；P1 只验证配置链路。"
+          subtitle="mihomo 创建设备与路由，helper 校验内核状态；mihomo 需要 CAP_NET_ADMIN。"
           actions={
             <button
               className="btn btn-primary btn-small"
@@ -366,7 +395,7 @@ export function SettingsPage({
 
         <Card
           title="系统代理"
-          subtitle="当前 helper 实现以 GNOME gsettings 为主，多桌面在 P2 扩展。"
+          subtitle="支持 GNOME 与 KDE；Auto 按当前桌面环境选择后端。"
           actions={
             <button
               className="btn btn-primary btn-small"
@@ -388,6 +417,22 @@ export function SettingsPage({
             </Badge>
           </div>
           <div className="form-grid">
+            <Field label="Backend">
+              <select
+                className="input"
+                value={proxy.backend}
+                onChange={(event) =>
+                  setProxy({
+                    ...proxy,
+                    backend: event.target.value as SystemProxyConfig["backend"],
+                  })
+                }
+              >
+                <option value="auto">auto</option>
+                <option value="gnome">gnome</option>
+                <option value="kde">kde</option>
+              </select>
+            </Field>
             <Field label="Mode">
               <select
                 className="input"
@@ -414,7 +459,7 @@ export function SettingsPage({
                 onChange={(event) => setProxy({ ...proxy, https_proxy: event.target.value })}
               />
             </Field>
-            <Field label="Bypass" hint="逗号分隔；避免包含空格的条目。">
+            <Field label="Bypass" hint="逗号分隔的主机/域名列表。">
               <input
                 className="input mono"
                 value={bypassText}
@@ -522,7 +567,7 @@ export function SettingsPage({
 
       <Card
         title="自动更新"
-        subtitle="P1 只做 staged download；原子安装与回滚在 P2-04。"
+        subtitle="下载到 staged 文件后原子替换，保留 .old 备份并可回滚；需重启生效。"
         actions={
           <div className="button-row">
             <button
@@ -537,7 +582,21 @@ export function SettingsPage({
               disabled={saving === "apply-update"}
               onClick={() => void applyUpdate()}
             >
-              下载/应用
+              下载
+            </button>
+            <button
+              className="btn btn-small"
+              disabled={saving === "install-update" || !updateStatus?.staged_path}
+              onClick={() => void installUpdate()}
+            >
+              安装
+            </button>
+            <button
+              className="btn btn-small btn-danger"
+              disabled={saving === "rollback-update" || !updateStatus?.backup_path}
+              onClick={() => void rollbackUpdate()}
+            >
+              回滚
             </button>
             <button
               className="btn btn-primary btn-small"
@@ -592,7 +651,7 @@ export function SettingsPage({
           <Toggle
             checked={updates.auto_install}
             onChange={(checked) => setUpdates({ ...updates, auto_install: checked })}
-            label="自动安装（P2 前不建议）"
+            label="下载后自动安装"
           />
           {updateStatus?.notes && (
             <Field label="Notes">

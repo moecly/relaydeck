@@ -316,6 +316,20 @@ class ApiClient {
     });
   }
 
+  installUpdate() {
+    return this.request<UpdateStatus>("/api/v1/updates/install", {
+      method: "POST",
+      body: JSON.stringify({}),
+    });
+  }
+
+  rollbackUpdate() {
+    return this.request<UpdateStatus>("/api/v1/updates/rollback", {
+      method: "POST",
+      body: JSON.stringify({}),
+    });
+  }
+
   helper() {
     return this.request<HelperStatus>("/api/v1/helper");
   }

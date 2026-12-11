@@ -185,7 +185,13 @@ fn apply_tun(config: &mut Mapping, app: &AppConfig) {
     insert(&mut tun, "device", Value::String(source.device.clone()));
     insert(&mut tun, "auto-route", Value::Bool(source.auto_route));
     insert(&mut tun, "strict-route", Value::Bool(source.strict_route));
-    insert(&mut tun, "dns-hijack", Value::Bool(source.dns_hijack));
+    if source.dns_hijack {
+        insert(
+            &mut tun,
+            "dns-hijack",
+            Value::Sequence(vec![Value::String("any:53".to_string())]),
+        );
+    }
     if source.mtu > 0 {
         insert(&mut tun, "mtu", Value::from(source.mtu));
     }
@@ -444,5 +450,21 @@ mod tests {
         let error = render_from_parts(&app, &profile(), "not: [valid", "", "")
             .expect_err("malformed profile should fail");
         assert!(matches!(error, ConfigError::Invalid(_)));
+    }
+
+    #[test]
+    fn tun_render_uses_mihomo_dns_hijack_sequence() {
+        let mut app = AppConfig::default();
+        app.tun.enabled = true;
+        app.tun.device = "relaydeck0".to_string();
+        app.tun.dns_hijack = true;
+        let rendered =
+            render_from_parts(&app, &profile(), "proxies: []\n", "", "").expect("render succeeds");
+        let value: Value = serde_yaml_ng::from_str(&rendered.yaml).expect("valid yaml");
+        assert_eq!(value["tun"]["enable"], Value::Bool(true));
+        assert_eq!(
+            value["tun"]["dns-hijack"][0],
+            Value::String("any:53".into())
+        );
     }
 }

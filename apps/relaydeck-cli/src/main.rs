@@ -190,6 +190,8 @@ enum UpdateCommand {
     Status,
     Check,
     Apply,
+    Install,
+    Rollback,
 }
 
 #[derive(Debug, Args)]
@@ -201,6 +203,7 @@ struct ServiceArgs {
 #[derive(Debug, Subcommand)]
 enum ServiceCommand {
     Install,
+    Status,
     Uninstall,
 }
 
@@ -524,6 +527,8 @@ async fn handle_update(client: &Client, json: bool, args: UpdateArgs) -> anyhow:
         UpdateCommand::Status => (method::UPDATE_STATUS, "status"),
         UpdateCommand::Check => (method::UPDATE_CHECK, "check"),
         UpdateCommand::Apply => (method::UPDATE_APPLY, "apply"),
+        UpdateCommand::Install => (method::UPDATE_INSTALL, "install"),
+        UpdateCommand::Rollback => (method::UPDATE_ROLLBACK, "rollback"),
     };
     let status: UpdateStatus = client.call(method, &Value::Null).await?;
     if json {
@@ -546,14 +551,36 @@ async fn handle_service(paths: &Paths, json: bool, args: ServiceArgs) -> anyhow:
             let binary = std::env::current_exe()?;
             HelperRequest::InstallUserService {
                 binary: binary.display().to_string(),
-                config_file: paths.config_file.display().to_string(),
+                home: user_service_home(paths)?,
             }
         }
+        ServiceCommand::Status => HelperRequest::ServiceStatus,
         ServiceCommand::Uninstall => HelperRequest::UninstallUserService,
     };
     let result = client.call(&request).await?;
     print_json(json, &result)?;
     Ok(())
+}
+
+fn user_service_home(paths: &Paths) -> anyhow::Result<Option<String>> {
+    let default_config_dir = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .map(|home| home.join(".config/relaydeck"));
+    if default_config_dir.as_ref() == Some(&paths.config_dir) {
+        return Ok(None);
+    }
+    if paths.config_dir.ends_with(".config/relaydeck") {
+        let home = paths
+            .config_dir
+            .parent()
+            .and_then(|config| config.parent())
+            .ok_or_else(|| anyhow::anyhow!("cannot derive home from config directory"))?;
+        return Ok(Some(home.display().to_string()));
+    }
+    anyhow::bail!(
+        "cannot derive --home for service install from {}; use a HOME-style config path",
+        paths.config_dir.display()
+    )
 }
 
 fn print_json<T: serde::Serialize>(_json: bool, value: &T) -> anyhow::Result<()> {
@@ -593,7 +620,9 @@ fn print_status(json: bool, status: &DaemonStatus) -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::fragment_encode;
+    use super::{fragment_encode, user_service_home};
+    use relaydeck_config::Paths;
+    use std::path::PathBuf;
 
     #[test]
     fn fragment_encoding_preserves_uuid_and_escapes_specials() {
@@ -602,5 +631,19 @@ mod tests {
             "3fa85f64-5717-4562-b3fc-2c963f66afa6"
         );
         assert_eq!(fragment_encode("a b#c"), "a%20b%23c");
+    }
+
+    #[test]
+    fn service_install_derives_home_style_override() {
+        let paths = Paths::from_dirs(
+            PathBuf::from("/tmp/relaydeck-test-home/.config/relaydeck"),
+            PathBuf::from("/tmp/relaydeck-test-home/.local/share/relaydeck"),
+            PathBuf::from("/tmp/relaydeck-test-home/.local/state/relaydeck"),
+            PathBuf::from("/tmp/relaydeck-test-home/.run/relaydeck"),
+        );
+        assert_eq!(
+            user_service_home(&paths).expect("derive home"),
+            Some("/tmp/relaydeck-test-home".to_string())
+        );
     }
 }

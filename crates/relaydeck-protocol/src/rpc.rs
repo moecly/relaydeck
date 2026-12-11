@@ -44,6 +44,8 @@ pub mod method {
 
     pub const UPDATE_CHECK: &str = "update.check";
     pub const UPDATE_APPLY: &str = "update.apply";
+    pub const UPDATE_INSTALL: &str = "update.install";
+    pub const UPDATE_ROLLBACK: &str = "update.rollback";
     pub const UPDATE_STATUS: &str = "update.status";
 }
 

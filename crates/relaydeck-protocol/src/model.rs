@@ -135,6 +135,15 @@ pub enum SystemProxyMode {
     Auto,
 }
 
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SystemProxyBackend {
+    #[default]
+    Auto,
+    Gnome,
+    Kde,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CoreConfig {
     #[serde(default)]
@@ -250,6 +259,8 @@ pub struct SystemProxyConfig {
     #[serde(default)]
     pub mode: SystemProxyMode,
     #[serde(default)]
+    pub backend: SystemProxyBackend,
+    #[serde(default)]
     pub bypass: Vec<String>,
     #[serde(default)]
     pub http_proxy: String,
@@ -262,6 +273,7 @@ impl Default for SystemProxyConfig {
         Self {
             enabled: false,
             mode: SystemProxyMode::Manual,
+            backend: SystemProxyBackend::Auto,
             bypass: vec!["localhost".to_string(), "127.0.0.1".to_string()],
             http_proxy: "http://127.0.0.1:7890".to_string(),
             https_proxy: "http://127.0.0.1:7890".to_string(),
@@ -687,6 +699,12 @@ pub struct UpdateStatus {
     pub notes: Option<String>,
     pub last_checked: Option<DateTime<Utc>>,
     pub error: Option<String>,
+    #[serde(default)]
+    pub staged_path: Option<String>,
+    #[serde(default)]
+    pub backup_path: Option<String>,
+    #[serde(default)]
+    pub restart_required: bool,
 }
 
 impl Default for UpdateStatus {
@@ -701,6 +719,9 @@ impl Default for UpdateStatus {
             notes: None,
             last_checked: None,
             error: None,
+            staged_path: None,
+            backup_path: None,
+            restart_required: false,
         }
     }
 }
