@@ -1,0 +1,143 @@
+use std::path::Path;
+
+use async_trait::async_trait;
+use relaydeck_protocol::{CoreConfig, CoreKind, CoreState, CoreStatus};
+use tokio::process::{Child, Command};
+
+use crate::engine::{CoreEngine, CoreError, CoreResult};
+
+pub struct MihomoCore {
+    child: Option<Child>,
+    status: CoreStatus,
+}
+
+impl MihomoCore {
+    pub fn new() -> Self {
+        Self {
+            child: None,
+            status: CoreStatus {
+                kind: CoreKind::Mihomo,
+                message: "mihomo is stopped".to_string(),
+                ..CoreStatus::default()
+            },
+        }
+    }
+
+    fn refresh_status(&mut self) {
+        if let Some(child) = &mut self.child {
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    self.status.state = CoreState::Failed;
+                    self.status.pid = None;
+                    self.status.last_error = Some(format!("mihomo exited with {status}"));
+                    self.status.message = "mihomo exited".to_string();
+                    self.child = None;
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    self.status.last_error = Some(error.to_string());
+                }
+            }
+        }
+    }
+}
+
+impl Default for MihomoCore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[async_trait]
+impl CoreEngine for MihomoCore {
+    fn kind(&self) -> CoreKind {
+        CoreKind::Mihomo
+    }
+
+    fn status(&mut self) -> CoreStatus {
+        self.refresh_status();
+        self.status.clone()
+    }
+
+    async fn start(&mut self, config_path: &Path, config: &CoreConfig) -> CoreResult<CoreStatus> {
+        if self.child.is_some() {
+            return Ok(self.status());
+        }
+        if config.binary.trim().is_empty() {
+            return Err(CoreError::NotConfigured(
+                "core.binary is empty; install mihomo or set core.binary".into(),
+            ));
+        }
+
+        self.status.state = CoreState::Starting;
+        self.status.message = "starting mihomo".to_string();
+        let mut command = Command::new(&config.binary);
+        command.arg("-f").arg(config_path);
+        command.args(&config.args);
+        command.stdin(std::process::Stdio::null());
+        command.stdout(std::process::Stdio::null());
+        command.stderr(std::process::Stdio::null());
+        command.kill_on_drop(true);
+        match command.spawn() {
+            Ok(child) => {
+                let pid = child.id();
+                self.child = Some(child);
+                self.status = CoreStatus {
+                    state: CoreState::Running,
+                    kind: CoreKind::Mihomo,
+                    pid,
+                    version: None,
+                    message: format!("mihomo running with {}", config_path.display()),
+                    last_error: None,
+                };
+                Ok(self.status.clone())
+            }
+            Err(error) => {
+                let message = format!("failed to start mihomo: {error}");
+                self.status.state = CoreState::Failed;
+                self.status.message = message.clone();
+                self.status.last_error = Some(message.clone());
+                Err(CoreError::Process(message))
+            }
+        }
+    }
+
+    async fn stop(&mut self) -> CoreResult<CoreStatus> {
+        self.status.state = CoreState::Stopping;
+        self.status.message = "stopping mihomo".to_string();
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+        }
+        self.status = CoreStatus {
+            state: CoreState::Stopped,
+            kind: CoreKind::Mihomo,
+            pid: None,
+            version: None,
+            message: "mihomo is stopped".to_string(),
+            last_error: None,
+        };
+        Ok(self.status.clone())
+    }
+
+    async fn reload(&mut self, config_path: &Path, config: &CoreConfig) -> CoreResult<CoreStatus> {
+        // A full restart is intentionally used until the external controller
+        // health check is available. It is safer than guessing a signal name
+        // and leaves no stale process behind.
+        self.stop().await?;
+        self.start(config_path, config).await
+    }
+
+    async fn health(&mut self) -> CoreResult<bool> {
+        self.refresh_status();
+        Ok(self.status.state == CoreState::Running)
+    }
+}
+
+impl Drop for MihomoCore {
+    fn drop(&mut self) {
+        if let Some(child) = &mut self.child {
+            let _ = child.start_kill();
+        }
+    }
+}

@@ -1,0 +1,571 @@
+use std::path::PathBuf;
+
+use anyhow::Context;
+use clap::{Args, Parser, Subcommand};
+use relaydeck_client::Client;
+use relaydeck_config::{ConfigStore, Paths};
+use relaydeck_helper::{HelperClient, HelperRequest};
+use relaydeck_protocol::{
+    AppConfig, CoreStatus, DaemonStatus, ProfileCreateRequest, ProfileKind, RenderRequest,
+    RenderResult, Rule, RulesUpdateRequest, SystemProxyUpdateRequest, TunUpdateRequest,
+    UpdateStatus, WebDavBackupRequest, WebDavRestoreRequest, method,
+};
+use serde_json::Value;
+use tracing_subscriber::EnvFilter;
+
+#[derive(Debug, Parser)]
+#[command(name = "relaydeck", version, about = "RelayDeck control CLI")]
+struct Cli {
+    #[arg(long, env = "RELAYDECK_HOME", global = true)]
+    home: Option<PathBuf>,
+
+    #[arg(long, env = "RELAYDECK_SOCKET", global = true)]
+    socket: Option<PathBuf>,
+
+    #[arg(long, global = true)]
+    json: bool,
+
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Run the daemon in the foreground.
+    Daemon(DaemonArgs),
+    Ping,
+    Status,
+    Config(ConfigArgs),
+    Profile(ProfileArgs),
+    Subscription(SubscriptionArgs),
+    Rules(RulesArgs),
+    Core(CoreArgs),
+    Tun(ToggleArgs),
+    Proxy(ToggleArgs),
+    Webdav(WebdavArgs),
+    Update(UpdateArgs),
+    Helper,
+    Service(ServiceArgs),
+    Web(WebArgs),
+}
+
+#[derive(Debug, Args)]
+struct DaemonArgs {
+    #[arg(long)]
+    web_dist: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+struct ConfigArgs {
+    #[command(subcommand)]
+    command: ConfigCommand,
+}
+
+#[derive(Debug, Subcommand)]
+enum ConfigCommand {
+    Get,
+    Render {
+        #[arg(long)]
+        profile: Option<String>,
+    },
+}
+
+#[derive(Debug, Args)]
+struct ProfileArgs {
+    #[command(subcommand)]
+    command: ProfileCommand,
+}
+
+#[derive(Debug, Subcommand)]
+enum ProfileCommand {
+    List,
+    Create {
+        #[arg(long)]
+        name: String,
+        #[arg(long)]
+        url: Option<String>,
+        #[arg(long)]
+        content_file: Option<PathBuf>,
+    },
+    Select {
+        id: String,
+    },
+    Delete {
+        id: String,
+    },
+    Content {
+        id: String,
+    },
+    SetContent {
+        id: String,
+        #[arg(long)]
+        file: PathBuf,
+    },
+}
+
+#[derive(Debug, Args)]
+struct SubscriptionArgs {
+    #[command(subcommand)]
+    command: SubscriptionCommand,
+}
+
+#[derive(Debug, Subcommand)]
+enum SubscriptionCommand {
+    Update {
+        id: Option<String>,
+        #[arg(long)]
+        all: bool,
+    },
+}
+
+#[derive(Debug, Args)]
+struct RulesArgs {
+    #[command(subcommand)]
+    command: RulesCommand,
+}
+
+#[derive(Debug, Subcommand)]
+enum RulesCommand {
+    List,
+    Set {
+        #[arg(long)]
+        file: PathBuf,
+    },
+}
+
+#[derive(Debug, Args)]
+struct CoreArgs {
+    #[command(subcommand)]
+    command: CoreCommand,
+}
+
+#[derive(Debug, Subcommand)]
+enum CoreCommand {
+    Start,
+    Stop,
+    Reload,
+    Status,
+}
+
+#[derive(Debug, Args)]
+struct ToggleArgs {
+    #[command(subcommand)]
+    command: ToggleCommand,
+}
+
+#[derive(Debug, Subcommand)]
+enum ToggleCommand {
+    On,
+    Off,
+    Status,
+}
+
+#[derive(Debug, Args)]
+struct WebdavArgs {
+    #[command(subcommand)]
+    command: WebdavCommand,
+}
+
+#[derive(Debug, Subcommand)]
+enum WebdavCommand {
+    Status,
+    Backup {
+        #[arg(long)]
+        dry_run: bool,
+    },
+    Restore {
+        #[arg(long)]
+        dry_run: bool,
+    },
+}
+
+#[derive(Debug, Args)]
+struct UpdateArgs {
+    #[command(subcommand)]
+    command: UpdateCommand,
+}
+
+#[derive(Debug, Subcommand)]
+enum UpdateCommand {
+    Status,
+    Check,
+    Apply,
+}
+
+#[derive(Debug, Args)]
+struct ServiceArgs {
+    #[command(subcommand)]
+    command: ServiceCommand,
+}
+
+#[derive(Debug, Subcommand)]
+enum ServiceCommand {
+    Install,
+    Uninstall,
+}
+
+#[derive(Debug, Args)]
+struct WebArgs {
+    #[command(subcommand)]
+    command: WebCommand,
+}
+
+#[derive(Debug, Subcommand)]
+enum WebCommand {
+    Token,
+}
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("warn")),
+        )
+        .init();
+    let cli = Cli::parse();
+    let paths = Paths::discover(cli.home.as_deref())?;
+    let socket = cli.socket.unwrap_or_else(|| paths.socket_path.clone());
+    let client = Client::new(socket);
+    match cli.command {
+        Command::Daemon(args) => {
+            let web_dist = args.web_dist.or_else(|| {
+                let candidate = PathBuf::from("apps/web/dist");
+                candidate.exists().then_some(candidate)
+            });
+            relaydeck_daemon::run(relaydeck_daemon::RunOptions { paths, web_dist }).await?;
+        }
+        Command::Ping => {
+            let ping = client.ping().await?;
+            print_json(cli.json, &ping)?;
+        }
+        Command::Status => {
+            let status = client.status().await?;
+            print_status(cli.json, &status)?;
+        }
+        Command::Config(args) => match args.command {
+            ConfigCommand::Get => {
+                let config: AppConfig = client.call(method::CONFIG_GET, &Value::Null).await?;
+                print_json(cli.json, &config)?;
+            }
+            ConfigCommand::Render { profile } => {
+                let rendered: RenderResult = client
+                    .call(
+                        method::CONFIG_RENDER,
+                        &RenderRequest {
+                            profile_id: profile,
+                            include_content: true,
+                        },
+                    )
+                    .await?;
+                print_json(cli.json, &rendered)?;
+            }
+        },
+        Command::Profile(args) => handle_profile(&client, cli.json, args).await?,
+        Command::Subscription(args) => handle_subscription(&client, cli.json, args).await?,
+        Command::Rules(args) => handle_rules(&client, cli.json, args).await?,
+        Command::Core(args) => handle_core(&client, cli.json, args).await?,
+        Command::Tun(args) => handle_tun(&client, cli.json, args).await?,
+        Command::Proxy(args) => handle_proxy(&client, cli.json, args).await?,
+        Command::Webdav(args) => handle_webdav(&client, cli.json, args).await?,
+        Command::Update(args) => handle_update(&client, cli.json, args).await?,
+        Command::Helper => {
+            let helper = relaydeck_helper::HelperClient::new(&paths.helper_socket)
+                .call(&HelperRequest::Status)
+                .await
+                .map_err(|error| anyhow::anyhow!(error))?;
+            print_json(cli.json, &helper)?;
+        }
+        Command::Service(args) => handle_service(&paths, cli.json, args).await?,
+        Command::Web(args) => match args.command {
+            WebCommand::Token => {
+                let store = ConfigStore::new(paths.clone());
+                let config = store.load_or_create()?;
+                if cli.json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "token": config.web.token,
+                            "url": format!("http://{}:{}", config.web.bind, config.web.port),
+                        }))?
+                    );
+                } else {
+                    println!("URL:   http://{}:{}", config.web.bind, config.web.port);
+                    println!("Token: {}", config.web.token);
+                }
+            }
+        },
+    }
+    Ok(())
+}
+
+async fn handle_profile(client: &Client, json: bool, args: ProfileArgs) -> anyhow::Result<()> {
+    match args.command {
+        ProfileCommand::List => {
+            let profiles: Value = client.call(method::PROFILES_LIST, &Value::Null).await?;
+            print_json(json, &profiles)?;
+        }
+        ProfileCommand::Create {
+            name,
+            url,
+            content_file,
+        } => {
+            let content = content_file
+                .as_deref()
+                .map(std::fs::read_to_string)
+                .transpose()?;
+            let profile = client
+                .call::<Value, _>(
+                    method::PROFILE_CREATE,
+                    &ProfileCreateRequest {
+                        name,
+                        kind: if url.is_some() {
+                            ProfileKind::Subscription
+                        } else {
+                            ProfileKind::Local
+                        },
+                        url,
+                        content,
+                        interval_minutes: None,
+                    },
+                )
+                .await?;
+            print_json(json, &profile)?;
+        }
+        ProfileCommand::Select { id } => {
+            client
+                .call::<Value, _>(method::PROFILE_SELECT, &serde_json::json!({"id": id}))
+                .await?;
+            println!("selected {id}");
+        }
+        ProfileCommand::Delete { id } => {
+            client
+                .call::<Value, _>(method::PROFILE_DELETE, &serde_json::json!({"id": id}))
+                .await?;
+            println!("deleted {id}");
+        }
+        ProfileCommand::Content { id } => {
+            let content: Value = client
+                .call(method::PROFILE_CONTENT_GET, &serde_json::json!({"id": id}))
+                .await?;
+            print_json(json, &content)?;
+        }
+        ProfileCommand::SetContent { id, file } => {
+            let content = std::fs::read_to_string(file)?;
+            let result: Value = client
+                .call(
+                    method::PROFILE_CONTENT_UPDATE,
+                    &serde_json::json!({"id": id, "content": content}),
+                )
+                .await?;
+            print_json(json, &result)?;
+        }
+    }
+    Ok(())
+}
+
+async fn handle_subscription(
+    client: &Client,
+    json: bool,
+    args: SubscriptionArgs,
+) -> anyhow::Result<()> {
+    match args.command {
+        SubscriptionCommand::Update { id, all } => {
+            if all || id.is_none() {
+                let result: Value = client
+                    .call(method::SUBSCRIPTION_UPDATE_ALL, &Value::Null)
+                    .await?;
+                print_json(json, &result)?;
+            } else if let Some(id) = id {
+                let result: Value = client
+                    .call(method::SUBSCRIPTION_UPDATE, &serde_json::json!({"id": id}))
+                    .await?;
+                print_json(json, &result)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn handle_rules(client: &Client, json: bool, args: RulesArgs) -> anyhow::Result<()> {
+    match args.command {
+        RulesCommand::List => {
+            let rules: Value = client.call(method::RULES_GET, &Value::Null).await?;
+            print_json(json, &rules)?;
+        }
+        RulesCommand::Set { file } => {
+            let content = std::fs::read_to_string(file)?;
+            let rules: Vec<Rule> = serde_yaml_ng::from_str(&content)
+                .context("rules file must be a JSON or YAML array")?;
+            let result: Value = client
+                .call(method::RULES_UPDATE, &RulesUpdateRequest { rules })
+                .await?;
+            print_json(json, &result)?;
+        }
+    }
+    Ok(())
+}
+
+async fn handle_core(client: &Client, json: bool, args: CoreArgs) -> anyhow::Result<()> {
+    let (method, label) = match args.command {
+        CoreCommand::Start => (method::CORE_START, "start"),
+        CoreCommand::Stop => (method::CORE_STOP, "stop"),
+        CoreCommand::Reload => (method::CORE_RELOAD, "reload"),
+        CoreCommand::Status => (method::CORE_STATUS, "status"),
+    };
+    let status: CoreStatus = client.call(method, &Value::Null).await?;
+    if json {
+        print_json(true, &status)?;
+    } else {
+        println!("{label}: {:?} {}", status.state, status.message);
+    }
+    Ok(())
+}
+
+async fn handle_tun(client: &Client, json: bool, args: ToggleArgs) -> anyhow::Result<()> {
+    match args.command {
+        ToggleCommand::Status => {
+            let status: Value = client.call(method::TUN_GET, &Value::Null).await?;
+            print_json(json, &status)?;
+        }
+        ToggleCommand::On => {
+            let status: Value = client
+                .call(
+                    method::TUN_UPDATE,
+                    &TunUpdateRequest {
+                        enabled: true,
+                        config: None,
+                    },
+                )
+                .await?;
+            print_json(json, &status)?;
+        }
+        ToggleCommand::Off => {
+            let status: Value = client
+                .call(
+                    method::TUN_UPDATE,
+                    &TunUpdateRequest {
+                        enabled: false,
+                        config: None,
+                    },
+                )
+                .await?;
+            print_json(json, &status)?;
+        }
+    }
+    Ok(())
+}
+
+async fn handle_proxy(client: &Client, json: bool, args: ToggleArgs) -> anyhow::Result<()> {
+    match args.command {
+        ToggleCommand::Status => {
+            let status: Value = client.call(method::SYSTEM_PROXY_GET, &Value::Null).await?;
+            print_json(json, &status)?;
+        }
+        ToggleCommand::On => {
+            let status: Value = client
+                .call(
+                    method::SYSTEM_PROXY_UPDATE,
+                    &SystemProxyUpdateRequest {
+                        enabled: true,
+                        config: None,
+                    },
+                )
+                .await?;
+            print_json(json, &status)?;
+        }
+        ToggleCommand::Off => {
+            let status: Value = client
+                .call(
+                    method::SYSTEM_PROXY_UPDATE,
+                    &SystemProxyUpdateRequest {
+                        enabled: false,
+                        config: None,
+                    },
+                )
+                .await?;
+            print_json(json, &status)?;
+        }
+    }
+    Ok(())
+}
+
+async fn handle_webdav(client: &Client, json: bool, args: WebdavArgs) -> anyhow::Result<()> {
+    match args.command {
+        WebdavCommand::Status => {
+            let status: Value = client.call(method::WEBDAV_GET, &Value::Null).await?;
+            print_json(json, &status)?;
+        }
+        WebdavCommand::Backup { dry_run } => {
+            let result: Value = client
+                .call(method::WEBDAV_BACKUP, &WebDavBackupRequest { dry_run })
+                .await?;
+            print_json(json, &result)?;
+        }
+        WebdavCommand::Restore { dry_run } => {
+            let result: Value = client
+                .call(method::WEBDAV_RESTORE, &WebDavRestoreRequest { dry_run })
+                .await?;
+            print_json(json, &result)?;
+        }
+    }
+    Ok(())
+}
+
+async fn handle_update(client: &Client, json: bool, args: UpdateArgs) -> anyhow::Result<()> {
+    let (method, label) = match args.command {
+        UpdateCommand::Status => (method::UPDATE_STATUS, "status"),
+        UpdateCommand::Check => (method::UPDATE_CHECK, "check"),
+        UpdateCommand::Apply => (method::UPDATE_APPLY, "apply"),
+    };
+    let status: UpdateStatus = client.call(method, &Value::Null).await?;
+    if json {
+        print_json(true, &status)?;
+    } else {
+        println!(
+            "{label}: {:?} current={} available={}",
+            status.state,
+            status.current_version,
+            status.available_version.unwrap_or_else(|| "-".to_string())
+        );
+    }
+    Ok(())
+}
+
+async fn handle_service(paths: &Paths, json: bool, args: ServiceArgs) -> anyhow::Result<()> {
+    let client = HelperClient::new(&paths.helper_socket);
+    let request = match args.command {
+        ServiceCommand::Install => {
+            let binary = std::env::current_exe()?;
+            HelperRequest::InstallUserService {
+                binary: binary.display().to_string(),
+                config_file: paths.config_file.display().to_string(),
+            }
+        }
+        ServiceCommand::Uninstall => HelperRequest::UninstallUserService,
+    };
+    let result = client.call(&request).await?;
+    print_json(json, &result)?;
+    Ok(())
+}
+
+fn print_json<T: serde::Serialize>(_json: bool, value: &T) -> anyhow::Result<()> {
+    println!("{}", serde_json::to_string_pretty(value)?);
+    Ok(())
+}
+
+fn print_status(json: bool, status: &DaemonStatus) -> anyhow::Result<()> {
+    if json {
+        return print_json(true, status);
+    }
+    println!("RelayDeck {} (pid {})", status.daemon_version, status.pid);
+    println!("uptime: {}s", status.uptime_secs);
+    println!("core:   {:?} {}", status.core.state, status.core.message);
+    println!("socket: {}", status.socket_path);
+    println!("web:    {} {}", status.web.url, status.web.enabled);
+    println!(
+        "profiles: {} active={}",
+        status.profile_count,
+        status.active_profile.as_deref().unwrap_or("-")
+    );
+    Ok(())
+}

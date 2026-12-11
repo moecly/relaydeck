@@ -1,0 +1,36 @@
+//! RelayDeck daemon: the only process that owns proxy state.
+
+pub mod server;
+pub mod state;
+pub mod subscriptions;
+pub mod updates;
+pub mod webdav;
+
+use std::path::PathBuf;
+
+use relaydeck_config::Paths;
+
+pub use state::Daemon;
+
+#[derive(Debug, Clone)]
+pub struct RunOptions {
+    pub paths: Paths,
+    pub web_dist: Option<PathBuf>,
+}
+
+pub async fn run(options: RunOptions) -> anyhow::Result<()> {
+    let daemon = Daemon::load(options.paths, options.web_dist).await?;
+    daemon.start_auto().await;
+    tokio::spawn(daemon.clone().run_scheduler());
+    let shutdown = tokio::signal::ctrl_c();
+    let daemon_for_signal = daemon.clone();
+    tokio::select! {
+        result = daemon.run_servers() => result?,
+        _ = shutdown => {
+            tracing::info!("shutdown signal received");
+            daemon_for_signal.request_shutdown();
+        }
+    }
+    daemon.shutdown().await;
+    Ok(())
+}

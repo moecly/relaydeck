@@ -1,0 +1,788 @@
+use std::convert::Infallible;
+use std::sync::Arc;
+
+use axum::extract::{Path, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::Html;
+use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
+use axum::routing::{delete, get, post, put};
+use axum::{Json, Router};
+use relaydeck_protocol::{
+    ApiError, ApiResult, AppConfig, ErrorCode, ProfileCreateRequest, ProfileUpdateRequest,
+    RenderRequest, RpcRequest, RpcResponse, RulesUpdateRequest, SystemProxyUpdateRequest,
+    TunConfig, TunUpdateRequest, WebDavConfig, method,
+};
+use serde::Deserialize;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{TcpListener, UnixListener, UnixStream};
+use tokio::sync::watch;
+use tokio_stream::StreamExt;
+use tokio_stream::wrappers::BroadcastStream;
+use tower_http::cors::{Any, CorsLayer};
+use tower_http::services::{ServeDir, ServeFile};
+
+use crate::Daemon;
+
+#[derive(Debug, Deserialize)]
+struct IdParams {
+    id: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct ContentParams {
+    id: String,
+    content: String,
+}
+
+pub async fn serve_unix(
+    daemon: Arc<Daemon>,
+    mut shutdown: watch::Receiver<bool>,
+) -> anyhow::Result<()> {
+    let socket_path = daemon.paths.socket_path.clone();
+    if socket_path.exists() {
+        std::fs::remove_file(&socket_path)?;
+    }
+    if let Some(parent) = socket_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let listener = UnixListener::bind(&socket_path)?;
+    set_socket_permissions(&socket_path)?;
+    tracing::info!(path = %socket_path.display(), "relaydeckd Unix socket listening");
+    loop {
+        tokio::select! {
+            _ = shutdown.changed() => {
+                if *shutdown.borrow() {
+                    break;
+                }
+            }
+            accepted = listener.accept() => {
+                let (stream, _) = accepted?;
+                let daemon = daemon.clone();
+                tokio::spawn(async move {
+                    if let Err(error) = handle_unix_connection(daemon, stream).await {
+                        tracing::warn!(%error, "RPC connection failed");
+                    }
+                });
+            }
+        }
+    }
+    let _ = std::fs::remove_file(&socket_path);
+    Ok(())
+}
+
+async fn handle_unix_connection(daemon: Arc<Daemon>, stream: UnixStream) -> anyhow::Result<()> {
+    let (read_half, mut write_half) = stream.into_split();
+    let mut reader = BufReader::new(read_half);
+    let mut line = String::new();
+    let bytes = reader.read_line(&mut line).await?;
+    if bytes == 0 {
+        return Ok(());
+    }
+    if bytes > 2 * 1024 * 1024 {
+        let response = RpcResponse::failure(0, ApiError::bad_request("request exceeds 2 MiB"));
+        write_half
+            .write_all(format!("{}\n", serde_json::to_string(&response)?).as_bytes())
+            .await?;
+        return Ok(());
+    }
+    let response = match serde_json::from_str::<RpcRequest>(&line) {
+        Ok(request) => handle_rpc(daemon, request).await,
+        Err(error) => RpcResponse::failure(
+            0,
+            ApiError::bad_request(format!("invalid RPC envelope: {error}")),
+        ),
+    };
+    let mut payload = serde_json::to_vec(&response)?;
+    payload.push(b'\n');
+    write_half.write_all(&payload).await?;
+    write_half.flush().await?;
+    Ok(())
+}
+
+pub async fn serve_http(
+    daemon: Arc<Daemon>,
+    mut shutdown: watch::Receiver<bool>,
+) -> anyhow::Result<()> {
+    let (enabled, bind, port, dist) = {
+        let config = daemon.config.read().await;
+        (
+            config.web.enabled,
+            config.web.bind.clone(),
+            config.web.port,
+            daemon.web_dist.clone(),
+        )
+    };
+    if !enabled {
+        let _ = shutdown.changed().await;
+        return Ok(());
+    }
+    let listener = TcpListener::bind(format!("{bind}:{port}")).await?;
+    tracing::info!(address = %listener.local_addr()?, "relaydeckd WebUI listening");
+
+    let cors = CorsLayer::new()
+        .allow_origin(Any)
+        .allow_methods(Any)
+        .allow_headers(Any);
+    let api = api_router();
+    let mut app = Router::new()
+        .nest("/api/v1", api)
+        .route("/healthz", get(health))
+        .with_state(daemon)
+        .layer(cors);
+    if let Some(dist) = dist {
+        if dist.join("index.html").exists() {
+            app = app.fallback_service(
+                ServeDir::new(&dist).fallback(ServeFile::new(dist.join("index.html"))),
+            );
+        } else {
+            app = app.fallback(placeholder_ui);
+        }
+    } else {
+        app = app.fallback(placeholder_ui);
+    }
+
+    axum::serve(listener, app)
+        .with_graceful_shutdown(async move {
+            let _ = shutdown.changed().await;
+        })
+        .await?;
+    Ok(())
+}
+
+fn api_router() -> Router<Arc<Daemon>> {
+    Router::new()
+        .route("/status", get(http_status))
+        .route("/config", get(http_config).put(http_update_config))
+        .route("/config/render", post(http_render))
+        .route("/profiles", get(http_profiles).post(http_create_profile))
+        .route("/profiles/{id}", delete(http_delete_profile))
+        .route("/profiles/{id}/select", post(http_select_profile))
+        .route(
+            "/profiles/{id}/content",
+            get(http_profile_content).put(http_update_profile_content),
+        )
+        .route("/profiles/{id}/update", put(http_update_profile))
+        .route("/subscriptions/{id}/update", post(http_update_subscription))
+        .route("/subscriptions/update", post(http_update_all_subscriptions))
+        .route("/rules", get(http_rules).put(http_update_rules))
+        .route("/core/start", post(http_core_start))
+        .route("/core/stop", post(http_core_stop))
+        .route("/core/reload", post(http_core_reload))
+        .route("/core/status", get(http_core_status))
+        .route("/tun", get(http_tun).put(http_update_tun))
+        .route(
+            "/system-proxy",
+            get(http_system_proxy).put(http_update_system_proxy),
+        )
+        .route("/webdav", get(http_webdav).put(http_update_webdav))
+        .route("/webdav/backup", post(http_webdav_backup))
+        .route("/webdav/restore", post(http_webdav_restore))
+        .route("/updates", get(http_update_status))
+        .route("/updates/check", post(http_update_check))
+        .route("/updates/apply", post(http_update_apply))
+        .route("/helper", get(http_helper_status))
+        .route("/events", get(http_events))
+}
+
+async fn handle_rpc(daemon: Arc<Daemon>, request: RpcRequest) -> RpcResponse {
+    let id = request.id;
+    match dispatch_rpc(&daemon, request).await {
+        Ok(value) => RpcResponse::success(id, value),
+        Err(error) => RpcResponse::failure(id, error),
+    }
+}
+
+async fn dispatch_rpc(daemon: &Arc<Daemon>, request: RpcRequest) -> ApiResult<serde_json::Value> {
+    match request.method.as_str() {
+        method::PING => to_value(daemon.ping().await),
+        method::STATUS => to_value(daemon.status().await),
+        method::SHUTDOWN => {
+            daemon.request_shutdown();
+            Ok(serde_json::json!({"ok": true}))
+        }
+        method::EVENTS => Ok(serde_json::json!({"events": []})),
+        method::CONFIG_GET => to_value(daemon.config_redacted().await),
+        method::CONFIG_UPDATE => {
+            let config = request.decode_params::<AppConfig>()?;
+            to_value(daemon.update_config(config).await?)
+        }
+        method::CONFIG_RENDER => {
+            let render = request.decode_params::<RenderRequest>()?;
+            to_value(daemon.render(render).await?)
+        }
+        method::PROFILES_LIST => to_value(daemon.list_profiles().await),
+        method::PROFILE_CREATE => {
+            let create = request.decode_params::<ProfileCreateRequest>()?;
+            to_value(daemon.create_profile(create).await?)
+        }
+        method::PROFILE_UPDATE => {
+            let update = request.decode_params::<ProfileUpdateRequest>()?;
+            to_value(daemon.update_profile(update).await?)
+        }
+        method::PROFILE_DELETE => {
+            let params = request.decode_params::<IdParams>()?;
+            daemon.delete_profile(&params.id).await?;
+            Ok(serde_json::json!({"deleted": params.id}))
+        }
+        method::PROFILE_SELECT => {
+            let params = request.decode_params::<IdParams>()?;
+            daemon.select_profile(&params.id).await?;
+            Ok(serde_json::json!({"selected": params.id}))
+        }
+        method::PROFILE_CONTENT_GET => {
+            let params = request.decode_params::<IdParams>()?;
+            to_value(daemon.profile_content(&params.id).await?)
+        }
+        method::PROFILE_CONTENT_UPDATE => {
+            let params = request.decode_params::<ContentParams>()?;
+            to_value(
+                daemon
+                    .update_profile_content(&params.id, params.content)
+                    .await?,
+            )
+        }
+        method::SUBSCRIPTION_UPDATE => {
+            let params = request.decode_params::<IdParams>()?;
+            to_value(daemon.update_subscription(&params.id).await?)
+        }
+        method::SUBSCRIPTION_UPDATE_ALL => to_value(daemon.update_all_subscriptions().await?),
+        method::RULES_GET => to_value(daemon.get_rules().await),
+        method::RULES_UPDATE => {
+            let update = request.decode_params::<RulesUpdateRequest>()?;
+            to_value(daemon.update_rules(update).await?)
+        }
+        method::CORE_START => to_value(daemon.start_core().await?),
+        method::CORE_STOP => to_value(daemon.stop_core().await?),
+        method::CORE_RELOAD => to_value(daemon.reload_core().await?),
+        method::CORE_STATUS => to_value(daemon.core_status().await),
+        method::TUN_GET => to_value(daemon.raw_config().await.tun),
+        method::TUN_UPDATE => {
+            let update = request.decode_params::<TunUpdateRequest>()?;
+            to_value(daemon.update_tun(update).await?)
+        }
+        method::SYSTEM_PROXY_GET => to_value(daemon.raw_config().await.system_proxy),
+        method::SYSTEM_PROXY_UPDATE => {
+            let update = request.decode_params::<SystemProxyUpdateRequest>()?;
+            to_value(daemon.update_system_proxy(update).await?)
+        }
+        method::WEBDAV_GET => to_value(daemon.config_redacted().await.webdav),
+        method::WEBDAV_UPDATE => {
+            let update = request.decode_params::<WebDavConfig>()?;
+            to_value(daemon.update_webdav(update).await?)
+        }
+        method::WEBDAV_BACKUP => {
+            let request = request.decode_params::<relaydeck_protocol::WebDavBackupRequest>()?;
+            to_value(daemon.webdav_backup(request).await?)
+        }
+        method::WEBDAV_RESTORE => {
+            let request = request.decode_params::<relaydeck_protocol::WebDavRestoreRequest>()?;
+            to_value(daemon.webdav_restore(request).await?)
+        }
+        method::UPDATE_CHECK => to_value(daemon.check_for_update().await?),
+        method::UPDATE_APPLY => to_value(daemon.apply_update().await?),
+        method::UPDATE_STATUS => to_value(daemon.update_status().await),
+        _ => Err(ApiError::not_found(format!("method {}", request.method))),
+    }
+}
+
+fn to_value<T: serde::Serialize>(value: T) -> ApiResult<serde_json::Value> {
+    serde_json::to_value(value).map_err(|error| ApiError::internal(error.to_string()))
+}
+
+async fn require_auth(daemon: &Daemon, headers: &HeaderMap) -> ApiResult<()> {
+    let token = daemon.config.read().await.web.token.clone();
+    if token.is_empty() {
+        return Ok(());
+    }
+    let expected = format!("Bearer {token}");
+    if headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        == Some(expected.as_str())
+    {
+        Ok(())
+    } else {
+        Err(ApiError::unauthorized())
+    }
+}
+
+fn error_response(error: ApiError) -> (StatusCode, Json<ApiError>) {
+    let status = match error.code {
+        ErrorCode::BadRequest => StatusCode::BAD_REQUEST,
+        ErrorCode::Unauthorized => StatusCode::UNAUTHORIZED,
+        ErrorCode::Forbidden => StatusCode::FORBIDDEN,
+        ErrorCode::NotFound => StatusCode::NOT_FOUND,
+        ErrorCode::Conflict => StatusCode::CONFLICT,
+        ErrorCode::Unavailable | ErrorCode::Core | ErrorCode::Privileged => {
+            StatusCode::SERVICE_UNAVAILABLE
+        }
+        ErrorCode::Internal | ErrorCode::Update => StatusCode::INTERNAL_SERVER_ERROR,
+    };
+    (status, Json(error))
+}
+
+async fn health() -> &'static str {
+    "ok\n"
+}
+
+async fn placeholder_ui() -> Html<&'static str> {
+    Html(
+        r#"<!doctype html><html><head><meta charset="utf-8"><title>RelayDeck</title>
+<style>body{font:14px system-ui;background:#111;color:#eee;padding:2rem}code{color:#8bd}</style>
+</head><body><h1>RelayDeck daemon</h1>
+<p>WebUI assets were not found. Build <code>apps/web</code> and restart with <code>RELAYDECK_WEB_DIST=apps/web/dist</code>.</p>
+<p>API health: <code>/healthz</code></p></body></html>"#,
+    )
+}
+
+async fn http_status(
+    State(daemon): State<Arc<Daemon>>,
+    headers: HeaderMap,
+) -> Result<Json<relaydeck_protocol::DaemonStatus>, (StatusCode, Json<ApiError>)> {
+    require_auth(&daemon, &headers)
+        .await
+        .map_err(error_response)?;
+    Ok(Json(daemon.status().await))
+}
+
+async fn http_config(
+    State(daemon): State<Arc<Daemon>>,
+    headers: HeaderMap,
+) -> Result<Json<AppConfig>, (StatusCode, Json<ApiError>)> {
+    require_auth(&daemon, &headers)
+        .await
+        .map_err(error_response)?;
+    Ok(Json(daemon.config_redacted().await))
+}
+
+async fn http_update_config(
+    State(daemon): State<Arc<Daemon>>,
+    headers: HeaderMap,
+    Json(config): Json<AppConfig>,
+) -> Result<Json<AppConfig>, (StatusCode, Json<ApiError>)> {
+    require_auth(&daemon, &headers)
+        .await
+        .map_err(error_response)?;
+    Ok(Json(
+        daemon.update_config(config).await.map_err(error_response)?,
+    ))
+}
+
+async fn http_render(
+    State(daemon): State<Arc<Daemon>>,
+    headers: HeaderMap,
+    Json(request): Json<RenderRequest>,
+) -> Result<Json<relaydeck_protocol::RenderResult>, (StatusCode, Json<ApiError>)> {
+    require_auth(&daemon, &headers)
+        .await
+        .map_err(error_response)?;
+    Ok(Json(daemon.render(request).await.map_err(error_response)?))
+}
+
+async fn http_profiles(
+    State(daemon): State<Arc<Daemon>>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<relaydeck_protocol::Profile>>, (StatusCode, Json<ApiError>)> {
+    require_auth(&daemon, &headers)
+        .await
+        .map_err(error_response)?;
+    Ok(Json(daemon.list_profiles().await))
+}
+
+async fn http_create_profile(
+    State(daemon): State<Arc<Daemon>>,
+    headers: HeaderMap,
+    Json(request): Json<ProfileCreateRequest>,
+) -> Result<Json<relaydeck_protocol::Profile>, (StatusCode, Json<ApiError>)> {
+    require_auth(&daemon, &headers)
+        .await
+        .map_err(error_response)?;
+    Ok(Json(
+        daemon
+            .create_profile(request)
+            .await
+            .map_err(error_response)?,
+    ))
+}
+
+async fn http_update_profile(
+    State(daemon): State<Arc<Daemon>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(mut request): Json<ProfileUpdateRequest>,
+) -> Result<Json<relaydeck_protocol::Profile>, (StatusCode, Json<ApiError>)> {
+    require_auth(&daemon, &headers)
+        .await
+        .map_err(error_response)?;
+    request.id = id;
+    Ok(Json(
+        daemon
+            .update_profile(request)
+            .await
+            .map_err(error_response)?,
+    ))
+}
+
+async fn http_delete_profile(
+    State(daemon): State<Arc<Daemon>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ApiError>)> {
+    require_auth(&daemon, &headers)
+        .await
+        .map_err(error_response)?;
+    daemon.delete_profile(&id).await.map_err(error_response)?;
+    Ok(Json(serde_json::json!({"deleted": id})))
+}
+
+async fn http_select_profile(
+    State(daemon): State<Arc<Daemon>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ApiError>)> {
+    require_auth(&daemon, &headers)
+        .await
+        .map_err(error_response)?;
+    daemon.select_profile(&id).await.map_err(error_response)?;
+    Ok(Json(serde_json::json!({"selected": id})))
+}
+
+async fn http_profile_content(
+    State(daemon): State<Arc<Daemon>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Result<Json<relaydeck_protocol::ProfileContent>, (StatusCode, Json<ApiError>)> {
+    require_auth(&daemon, &headers)
+        .await
+        .map_err(error_response)?;
+    Ok(Json(
+        daemon.profile_content(&id).await.map_err(error_response)?,
+    ))
+}
+
+async fn http_update_profile_content(
+    State(daemon): State<Arc<Daemon>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(content): Json<ContentParams>,
+) -> Result<Json<relaydeck_protocol::ProfileContent>, (StatusCode, Json<ApiError>)> {
+    require_auth(&daemon, &headers)
+        .await
+        .map_err(error_response)?;
+    Ok(Json(
+        daemon
+            .update_profile_content(&id, content.content)
+            .await
+            .map_err(error_response)?,
+    ))
+}
+
+async fn http_update_subscription(
+    State(daemon): State<Arc<Daemon>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Result<Json<relaydeck_protocol::SubscriptionUpdateResult>, (StatusCode, Json<ApiError>)> {
+    require_auth(&daemon, &headers)
+        .await
+        .map_err(error_response)?;
+    Ok(Json(
+        daemon
+            .update_subscription(&id)
+            .await
+            .map_err(error_response)?,
+    ))
+}
+
+async fn http_update_all_subscriptions(
+    State(daemon): State<Arc<Daemon>>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<relaydeck_protocol::SubscriptionUpdateResult>>, (StatusCode, Json<ApiError>)> {
+    require_auth(&daemon, &headers)
+        .await
+        .map_err(error_response)?;
+    Ok(Json(
+        daemon
+            .update_all_subscriptions()
+            .await
+            .map_err(error_response)?,
+    ))
+}
+
+async fn http_rules(
+    State(daemon): State<Arc<Daemon>>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<relaydeck_protocol::Rule>>, (StatusCode, Json<ApiError>)> {
+    require_auth(&daemon, &headers)
+        .await
+        .map_err(error_response)?;
+    Ok(Json(daemon.get_rules().await))
+}
+
+async fn http_update_rules(
+    State(daemon): State<Arc<Daemon>>,
+    headers: HeaderMap,
+    Json(request): Json<RulesUpdateRequest>,
+) -> Result<Json<Vec<relaydeck_protocol::Rule>>, (StatusCode, Json<ApiError>)> {
+    require_auth(&daemon, &headers)
+        .await
+        .map_err(error_response)?;
+    Ok(Json(
+        daemon.update_rules(request).await.map_err(error_response)?,
+    ))
+}
+
+async fn http_core_start(
+    State(daemon): State<Arc<Daemon>>,
+    headers: HeaderMap,
+) -> Result<Json<relaydeck_protocol::CoreStatus>, (StatusCode, Json<ApiError>)> {
+    require_auth(&daemon, &headers)
+        .await
+        .map_err(error_response)?;
+    Ok(Json(daemon.start_core().await.map_err(error_response)?))
+}
+
+async fn http_core_stop(
+    State(daemon): State<Arc<Daemon>>,
+    headers: HeaderMap,
+) -> Result<Json<relaydeck_protocol::CoreStatus>, (StatusCode, Json<ApiError>)> {
+    require_auth(&daemon, &headers)
+        .await
+        .map_err(error_response)?;
+    Ok(Json(daemon.stop_core().await.map_err(error_response)?))
+}
+
+async fn http_core_reload(
+    State(daemon): State<Arc<Daemon>>,
+    headers: HeaderMap,
+) -> Result<Json<relaydeck_protocol::CoreStatus>, (StatusCode, Json<ApiError>)> {
+    require_auth(&daemon, &headers)
+        .await
+        .map_err(error_response)?;
+    Ok(Json(daemon.reload_core().await.map_err(error_response)?))
+}
+
+async fn http_core_status(
+    State(daemon): State<Arc<Daemon>>,
+    headers: HeaderMap,
+) -> Result<Json<relaydeck_protocol::CoreStatus>, (StatusCode, Json<ApiError>)> {
+    require_auth(&daemon, &headers)
+        .await
+        .map_err(error_response)?;
+    Ok(Json(daemon.core_status().await))
+}
+
+async fn http_tun(
+    State(daemon): State<Arc<Daemon>>,
+    headers: HeaderMap,
+) -> Result<Json<TunConfig>, (StatusCode, Json<ApiError>)> {
+    require_auth(&daemon, &headers)
+        .await
+        .map_err(error_response)?;
+    Ok(Json(daemon.raw_config().await.tun))
+}
+
+async fn http_update_tun(
+    State(daemon): State<Arc<Daemon>>,
+    headers: HeaderMap,
+    Json(request): Json<TunUpdateRequest>,
+) -> Result<Json<TunConfig>, (StatusCode, Json<ApiError>)> {
+    require_auth(&daemon, &headers)
+        .await
+        .map_err(error_response)?;
+    Ok(Json(
+        daemon.update_tun(request).await.map_err(error_response)?,
+    ))
+}
+
+async fn http_system_proxy(
+    State(daemon): State<Arc<Daemon>>,
+    headers: HeaderMap,
+) -> Result<Json<relaydeck_protocol::SystemProxyConfig>, (StatusCode, Json<ApiError>)> {
+    require_auth(&daemon, &headers)
+        .await
+        .map_err(error_response)?;
+    Ok(Json(daemon.raw_config().await.system_proxy))
+}
+
+async fn http_update_system_proxy(
+    State(daemon): State<Arc<Daemon>>,
+    headers: HeaderMap,
+    Json(request): Json<SystemProxyUpdateRequest>,
+) -> Result<Json<relaydeck_protocol::SystemProxyConfig>, (StatusCode, Json<ApiError>)> {
+    require_auth(&daemon, &headers)
+        .await
+        .map_err(error_response)?;
+    Ok(Json(
+        daemon
+            .update_system_proxy(request)
+            .await
+            .map_err(error_response)?,
+    ))
+}
+
+async fn http_webdav(
+    State(daemon): State<Arc<Daemon>>,
+    headers: HeaderMap,
+) -> Result<Json<WebDavConfig>, (StatusCode, Json<ApiError>)> {
+    require_auth(&daemon, &headers)
+        .await
+        .map_err(error_response)?;
+    Ok(Json(daemon.config_redacted().await.webdav))
+}
+
+async fn http_update_webdav(
+    State(daemon): State<Arc<Daemon>>,
+    headers: HeaderMap,
+    Json(request): Json<WebDavConfig>,
+) -> Result<Json<WebDavConfig>, (StatusCode, Json<ApiError>)> {
+    require_auth(&daemon, &headers)
+        .await
+        .map_err(error_response)?;
+    Ok(Json(
+        daemon
+            .update_webdav(request)
+            .await
+            .map_err(error_response)?,
+    ))
+}
+
+async fn http_webdav_backup(
+    State(daemon): State<Arc<Daemon>>,
+    headers: HeaderMap,
+    Json(request): Json<relaydeck_protocol::WebDavBackupRequest>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ApiError>)> {
+    require_auth(&daemon, &headers)
+        .await
+        .map_err(error_response)?;
+    Ok(Json(
+        daemon
+            .webdav_backup(request)
+            .await
+            .map_err(error_response)?,
+    ))
+}
+
+async fn http_webdav_restore(
+    State(daemon): State<Arc<Daemon>>,
+    headers: HeaderMap,
+    Json(request): Json<relaydeck_protocol::WebDavRestoreRequest>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ApiError>)> {
+    require_auth(&daemon, &headers)
+        .await
+        .map_err(error_response)?;
+    Ok(Json(
+        daemon
+            .webdav_restore(request)
+            .await
+            .map_err(error_response)?,
+    ))
+}
+
+async fn http_update_status(
+    State(daemon): State<Arc<Daemon>>,
+    headers: HeaderMap,
+) -> Result<Json<relaydeck_protocol::UpdateStatus>, (StatusCode, Json<ApiError>)> {
+    require_auth(&daemon, &headers)
+        .await
+        .map_err(error_response)?;
+    Ok(Json(daemon.update_status().await))
+}
+
+async fn http_update_check(
+    State(daemon): State<Arc<Daemon>>,
+    headers: HeaderMap,
+) -> Result<Json<relaydeck_protocol::UpdateStatus>, (StatusCode, Json<ApiError>)> {
+    require_auth(&daemon, &headers)
+        .await
+        .map_err(error_response)?;
+    Ok(Json(
+        daemon.check_for_update().await.map_err(error_response)?,
+    ))
+}
+
+async fn http_update_apply(
+    State(daemon): State<Arc<Daemon>>,
+    headers: HeaderMap,
+) -> Result<Json<relaydeck_protocol::UpdateStatus>, (StatusCode, Json<ApiError>)> {
+    require_auth(&daemon, &headers)
+        .await
+        .map_err(error_response)?;
+    Ok(Json(daemon.apply_update().await.map_err(error_response)?))
+}
+
+async fn http_helper_status(
+    State(daemon): State<Arc<Daemon>>,
+    headers: HeaderMap,
+) -> Result<Json<relaydeck_protocol::HelperStatus>, (StatusCode, Json<ApiError>)> {
+    require_auth(&daemon, &headers)
+        .await
+        .map_err(error_response)?;
+    Ok(Json(daemon.helper_status().await))
+}
+
+async fn http_events(
+    State(daemon): State<Arc<Daemon>>,
+    headers: HeaderMap,
+) -> Result<
+    Sse<impl tokio_stream::Stream<Item = Result<SseEvent, Infallible>>>,
+    (StatusCode, Json<ApiError>),
+> {
+    require_auth(&daemon, &headers)
+        .await
+        .map_err(error_response)?;
+    let stream = BroadcastStream::new(daemon.subscribe_events()).filter_map(|event| {
+        let event = event.ok()?;
+        let data = serde_json::to_string(&event).unwrap_or_else(|_| "{}".to_string());
+        Some(Ok(SseEvent::default().event(event.kind).data(data)))
+    });
+    Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
+}
+
+fn set_socket_permissions(path: &std::path::Path) -> anyhow::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use relaydeck_config::Paths;
+    use tempfile::TempDir;
+
+    async fn test_daemon() -> (TempDir, Arc<Daemon>) {
+        let root = tempfile::tempdir().expect("temp dir");
+        let paths = Paths::from_dirs(
+            root.path().join("config"),
+            root.path().join("data"),
+            root.path().join("state"),
+            root.path().join("run"),
+        );
+        let daemon = Daemon::load(paths, None).await.expect("load daemon");
+        (root, daemon)
+    }
+
+    #[tokio::test]
+    async fn require_auth_rejects_missing_token() {
+        let (_root, daemon) = test_daemon().await;
+        let headers = HeaderMap::new();
+        assert!(require_auth(&daemon, &headers).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn require_auth_accepts_bearer_token() {
+        let (_root, daemon) = test_daemon().await;
+        let token = daemon.raw_config().await.web.token;
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            axum::http::header::AUTHORIZATION,
+            format!("Bearer {token}")
+                .parse()
+                .expect("authorization header"),
+        );
+        assert!(require_auth(&daemon, &headers).await.is_ok());
+    }
+}

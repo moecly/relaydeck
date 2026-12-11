@@ -1,0 +1,41 @@
+use std::path::Path;
+
+use async_trait::async_trait;
+use relaydeck_protocol::{CoreConfig, CoreKind, CoreStatus};
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum CoreError {
+    #[error("core is not configured: {0}")]
+    NotConfigured(String),
+    #[error("core process failed: {0}")]
+    Process(String),
+    #[error("core operation is not supported: {0}")]
+    Unsupported(String),
+    #[error("core I/O error: {0}")]
+    Io(#[from] std::io::Error),
+}
+
+pub type CoreResult<T> = std::result::Result<T, CoreError>;
+
+#[async_trait]
+pub trait CoreEngine: Send {
+    fn kind(&self) -> CoreKind;
+
+    fn status(&mut self) -> CoreStatus;
+
+    async fn start(&mut self, config_path: &Path, config: &CoreConfig) -> CoreResult<CoreStatus>;
+
+    async fn stop(&mut self) -> CoreResult<CoreStatus>;
+
+    async fn reload(&mut self, config_path: &Path, config: &CoreConfig) -> CoreResult<CoreStatus>;
+
+    async fn health(&mut self) -> CoreResult<bool>;
+}
+
+pub fn create_engine(kind: CoreKind) -> Box<dyn CoreEngine> {
+    match kind {
+        CoreKind::Mihomo => Box::new(crate::MihomoCore::new()),
+        CoreKind::Fake => Box::new(crate::FakeCore::new()),
+    }
+}
