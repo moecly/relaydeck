@@ -1,0 +1,171 @@
+#!/usr/bin/env python3
+"""Verify rendered configs against a real mihomo binary and fake daemon home."""
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+from pathlib import Path
+
+
+def find_mihomo(explicit: str | None) -> str:
+    if explicit:
+        return explicit
+    candidates = sorted(Path("/nix/store").glob("*-mihomo-*/bin/mihomo"), reverse=True)
+    for candidate in candidates:
+        if candidate.is_file():
+            return str(candidate)
+    if shutil.which("mihomo"):
+        return shutil.which("mihomo") or ""
+    raise RuntimeError("mihomo not found; pass --mihomo")
+
+
+def wait_http(url: str, timeout: float = 20.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            with urllib.request.urlopen(url, timeout=1) as response:
+                response.read()
+                return
+        except Exception:
+            time.sleep(0.1)
+    raise RuntimeError(f"timed out waiting for {url}")
+
+
+def api(url: str, token: str, method: str = "GET", body=None):
+    payload = None
+    headers = {"Authorization": f"Bearer {token}"}
+    if body is not None:
+        payload = json.dumps(body).encode()
+        headers["Content-Type"] = "application/json"
+    request = urllib.request.Request(url, data=payload, method=method, headers=headers)
+    with urllib.request.urlopen(request, timeout=10) as response:
+        return json.loads(response.read())
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--daemon", default="target/debug/relaydeck")
+    parser.add_argument("--mihomo", default=None)
+    parser.add_argument("--port", type=int, default=6170)
+    parser.add_argument("--keep-home", action="store_true")
+    args = parser.parse_args()
+
+    home = Path(tempfile.mkdtemp(prefix="relaydeck-core-smoke-"))
+    daemon_log = open(home / "daemon.log", "wb")
+    daemon = None
+    checks = []
+    try:
+        daemon = subprocess.Popen(
+            [args.daemon, "--home", str(home), "daemon"],
+            stdout=daemon_log,
+            stderr=daemon_log,
+        )
+        wait_http(f"http://127.0.0.1:{args.port}/healthz")
+        token = next(
+            line.split(": ", 1)[1]
+            for line in subprocess.run(
+                [args.daemon, "--home", str(home), "web", "token"],
+                check=True,
+                text=True,
+                capture_output=True,
+            ).stdout.splitlines()
+            if line.startswith("Token:")
+        )
+        config_url = f"http://127.0.0.1:{args.port}/api/v1/config"
+        config = api(config_url, token)
+        config["core"].update(
+            {
+                "kind": "mihomo",
+                "binary": find_mihomo(args.mihomo),
+                "api_port": 29090,
+                "auto_start": False,
+            }
+        )
+        config["network"]["mixed_port"] = 27890
+        config = api(config_url, token, "PUT", config)
+        checks.append(("config-mihomo", config["core"]["kind"] == "mihomo"))
+
+        core_start = api(
+            f"http://127.0.0.1:{args.port}/api/v1/core/start",
+            token,
+            "POST",
+            {},
+        )
+        checks.append(("core-start", core_start["state"] == "running"))
+        time.sleep(1)
+        core_status = api(
+            f"http://127.0.0.1:{args.port}/api/v1/core/status",
+            token,
+        )
+        checks.append(("core-alive", core_status["state"] == "running"))
+
+        rendered = api(
+            f"http://127.0.0.1:{args.port}/api/v1/config/render",
+            token,
+            "POST",
+            {"profile_id": None, "include_content": True},
+        )
+        runtime = home / "runtime.yaml"
+        runtime.write_text(rendered["yaml"])
+        mihomo = find_mihomo(args.mihomo)
+        test = subprocess.run(
+            [mihomo, "-t", "-f", str(runtime)],
+            text=True,
+            capture_output=True,
+            timeout=30,
+        )
+        checks.append(("mihomo-config-test", test.returncode == 0))
+        if test.returncode != 0:
+            print(test.stdout)
+            print(test.stderr, file=sys.stderr)
+
+        core_reload = api(
+            f"http://127.0.0.1:{args.port}/api/v1/core/reload",
+            token,
+            "POST",
+            {},
+        )
+        checks.append(("core-reload", core_reload["state"] == "running"))
+        core_stop = api(
+            f"http://127.0.0.1:{args.port}/api/v1/core/stop",
+            token,
+            "POST",
+            {},
+        )
+        checks.append(("core-stop", core_stop["state"] == "stopped"))
+
+        for name, ok in checks:
+            print(f"{name}={'ok' if ok else 'FAIL'}")
+        failed = [name for name, ok in checks if not ok]
+        if failed:
+            raise SystemExit(f"failed checks: {', '.join(failed)}")
+    finally:
+        if daemon:
+            daemon.terminate()
+            try:
+                daemon.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                daemon.kill()
+        daemon_log.close()
+        if env_keep_home(args):
+            print(f"home={home}")
+        else:
+            shutil.rmtree(home, ignore_errors=True)
+
+
+def env_keep_home(args) -> bool:
+    return bool(getattr(args, "keep_home", False))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as error:
+        print(f"core smoke failed: {error}", file=sys.stderr)
+        raise
