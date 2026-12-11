@@ -254,6 +254,8 @@ fn api_router() -> Router<Arc<Daemon>> {
         .route("/updates", get(http_update_status))
         .route("/updates/check", post(http_update_check))
         .route("/updates/apply", post(http_update_apply))
+        .route("/updates/install", post(http_update_install))
+        .route("/updates/rollback", post(http_update_rollback))
         .route("/helper", get(http_helper_status))
         .route("/events", get(http_events))
 }
@@ -354,6 +356,8 @@ async fn dispatch_rpc(daemon: &Arc<Daemon>, request: RpcRequest) -> ApiResult<se
         }
         method::UPDATE_CHECK => to_value(daemon.check_for_update().await?),
         method::UPDATE_APPLY => to_value(daemon.apply_update().await?),
+        method::UPDATE_INSTALL => to_value(daemon.install_staged_update().await?),
+        method::UPDATE_ROLLBACK => to_value(daemon.rollback_update().await?),
         method::UPDATE_STATUS => to_value(daemon.update_status().await),
         _ => Err(ApiError::not_found(format!("method {}", request.method))),
     }
@@ -782,6 +786,33 @@ async fn http_update_apply(
         .await
         .map_err(error_response)?;
     Ok(Json(daemon.apply_update().await.map_err(error_response)?))
+}
+
+async fn http_update_install(
+    State(daemon): State<Arc<Daemon>>,
+    headers: HeaderMap,
+) -> Result<Json<relaydeck_protocol::UpdateStatus>, (StatusCode, Json<ApiError>)> {
+    require_auth(&daemon, &headers)
+        .await
+        .map_err(error_response)?;
+    Ok(Json(
+        daemon
+            .install_staged_update()
+            .await
+            .map_err(error_response)?,
+    ))
+}
+
+async fn http_update_rollback(
+    State(daemon): State<Arc<Daemon>>,
+    headers: HeaderMap,
+) -> Result<Json<relaydeck_protocol::UpdateStatus>, (StatusCode, Json<ApiError>)> {
+    require_auth(&daemon, &headers)
+        .await
+        .map_err(error_response)?;
+    Ok(Json(
+        daemon.rollback_update().await.map_err(error_response)?,
+    ))
 }
 
 async fn http_helper_status(

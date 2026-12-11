@@ -1,11 +1,17 @@
-use std::path::Path;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use chrono::Utc;
 use relaydeck_protocol::{ApiError, ApiResult, UpdateManifest, UpdateState, UpdateStatus};
 use sha2::{Digest, Sha256};
+use tokio_stream::StreamExt;
+use uuid::Uuid;
 
 use crate::Daemon;
+
+const MAX_UPDATE_BYTES: usize = 512 * 1024 * 1024;
 
 impl Daemon {
     pub async fn check_for_update(&self) -> ApiResult<UpdateStatus> {
@@ -19,37 +25,45 @@ impl Daemon {
             status.state = UpdateState::Checking;
             status.error = None;
             status.last_checked = Some(Utc::now());
+            status.staged_path = None;
+            status.backup_path = None;
+            status.restart_required = false;
         }
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(30))
             .user_agent(format!("relaydeck/{}", relaydeck_protocol::DAEMON_VERSION))
             .build()
             .map_err(|error| ApiError::internal(error.to_string()))?;
-        let response = client
-            .get(&config.updates.manifest_url)
-            .send()
-            .await
-            .map_err(|error| {
-                ApiError::new(
+        let response = match client.get(&config.updates.manifest_url).send().await {
+            Ok(response) => response,
+            Err(error) => {
+                let message = format!("update manifest request failed: {error}");
+                self.fail_update(&message).await;
+                return Err(ApiError::new(
                     relaydeck_protocol::ErrorCode::Update,
-                    format!("update manifest request failed: {error}"),
-                )
-            })?;
+                    message,
+                ));
+            }
+        };
         if !response.status().is_success() {
-            let mut status = self.update_status.write().await;
-            status.state = UpdateState::Failed;
-            status.error = Some(format!("manifest returned HTTP {}", response.status()));
+            let message = format!("manifest returned HTTP {}", response.status());
+            self.fail_update(&message).await;
             return Err(ApiError::new(
                 relaydeck_protocol::ErrorCode::Update,
-                status.error.clone().unwrap_or_default(),
+                message,
             ));
         }
-        let manifest: UpdateManifest = response.json().await.map_err(|error| {
-            ApiError::new(
-                relaydeck_protocol::ErrorCode::Update,
-                format!("invalid update manifest: {error}"),
-            )
-        })?;
+        let manifest: UpdateManifest = match response.json().await {
+            Ok(manifest) => manifest,
+            Err(error) => {
+                let message = format!("invalid update manifest: {error}");
+                self.fail_update(&message).await;
+                return Err(ApiError::new(
+                    relaydeck_protocol::ErrorCode::Update,
+                    message,
+                ));
+            }
+        };
         let current = env!("CARGO_PKG_VERSION");
         let mut status = self.update_status.write().await;
         status.current_version = current.to_string();
@@ -67,6 +81,7 @@ impl Daemon {
             status.available_version = None;
             status.download_url = None;
             status.sha256 = None;
+            status.notes = None;
         }
         let result = status.clone();
         drop(status);
@@ -85,22 +100,34 @@ impl Daemon {
             .clone()
             .ok_or_else(|| ApiError::bad_request("no update has been checked or available"))?;
         let expected_sha = status.sha256.clone();
+        let version = status
+            .available_version
+            .clone()
+            .unwrap_or_else(|| "unknown".to_string());
         {
             let mut current = self.update_status.write().await;
             current.state = UpdateState::Downloading;
             current.error = None;
+            current.staged_path = None;
+            current.backup_path = None;
+            current.restart_required = false;
         }
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(300))
             .user_agent(format!("relaydeck/{}", relaydeck_protocol::DAEMON_VERSION))
             .build()
             .map_err(|error| ApiError::internal(error.to_string()))?;
-        let response = client.get(&download_url).send().await.map_err(|error| {
-            ApiError::new(
-                relaydeck_protocol::ErrorCode::Update,
-                format!("update download failed: {error}"),
-            )
-        })?;
+        let response = match client.get(&download_url).send().await {
+            Ok(response) => response,
+            Err(error) => {
+                let message = format!("update download failed: {error}");
+                self.fail_update(&message).await;
+                return Err(ApiError::new(
+                    relaydeck_protocol::ErrorCode::Update,
+                    message,
+                ));
+            }
+        };
         if !response.status().is_success() {
             let message = format!("update download returned HTTP {}", response.status());
             self.fail_update(&message).await;
@@ -109,14 +136,29 @@ impl Daemon {
                 message,
             ));
         }
-        let bytes = response.bytes().await.map_err(|error| {
-            ApiError::new(
-                relaydeck_protocol::ErrorCode::Update,
-                format!("update body failed: {error}"),
-            )
-        })?;
-        if bytes.len() > 512 * 1024 * 1024 {
-            return Err(ApiError::bad_request("update binary exceeds 512 MiB"));
+        let mut stream = response.bytes_stream();
+        let mut bytes = Vec::new();
+        while let Some(chunk) = stream.next().await {
+            let chunk = match chunk {
+                Ok(chunk) => chunk,
+                Err(error) => {
+                    let message = format!("update body failed: {error}");
+                    self.fail_update(&message).await;
+                    return Err(ApiError::new(
+                        relaydeck_protocol::ErrorCode::Update,
+                        message,
+                    ));
+                }
+            };
+            if bytes.len().saturating_add(chunk.len()) > MAX_UPDATE_BYTES {
+                let message = "update binary exceeds 512 MiB".to_string();
+                self.fail_update(&message).await;
+                return Err(ApiError::new(
+                    relaydeck_protocol::ErrorCode::Update,
+                    message,
+                ));
+            }
+            bytes.extend_from_slice(&chunk);
         }
         if let Some(expected) = &expected_sha
             && !expected.is_empty()
@@ -130,15 +172,24 @@ impl Daemon {
             ));
         }
         let updates_dir = self.paths.data_dir.join("updates");
-        std::fs::create_dir_all(&updates_dir)
-            .map_err(|error| ApiError::internal(error.to_string()))?;
-        let version = status.available_version.as_deref().unwrap_or("unknown");
-        let path = updates_dir.join(format!("relaydeck-{version}"));
-        std::fs::write(&path, &bytes).map_err(|error| ApiError::internal(error.to_string()))?;
+        if let Err(error) = fs::create_dir_all(&updates_dir) {
+            self.fail_update(&error.to_string()).await;
+            return Err(ApiError::internal(error.to_string()));
+        }
+        let path = updates_dir.join(format!("relaydeck-{}", safe_version(&version)));
+        if let Err(error) = write_staged_update(&path, &bytes) {
+            let message = format!("failed to stage update: {error}");
+            self.fail_update(&message).await;
+            return Err(ApiError::internal(message));
+        }
         {
             let mut current = self.update_status.write().await;
             current.state = UpdateState::Ready;
             current.error = None;
+            current.staged_path = Some(path.display().to_string());
+            current.backup_path = None;
+            current.restart_required = false;
+            current.notes = Some(format!("staged at {}", path.display()));
         }
         self.emit(
             "update.ready",
@@ -146,39 +197,206 @@ impl Daemon {
         );
         let auto_install = self.config.read().await.updates.auto_install;
         if auto_install {
-            self.install_downloaded(&path)?;
-            let mut current = self.update_status.write().await;
-            current.state = UpdateState::Ready;
-            current.notes = Some(format!("installed {}; restart required", path.display()));
+            self.install_staged_locked().await
+        } else {
+            Ok(self.update_status.read().await.clone())
         }
-        Ok(self.update_status.read().await.clone())
     }
 
-    fn install_downloaded(&self, path: &Path) -> ApiResult<()> {
+    pub async fn install_staged_update(&self) -> ApiResult<UpdateStatus> {
+        let _guard = self.update_lock.lock().await;
+        self.install_staged_locked().await
+    }
+
+    async fn install_staged_locked(&self) -> ApiResult<UpdateStatus> {
+        let staged_path = self
+            .update_status
+            .read()
+            .await
+            .staged_path
+            .clone()
+            .ok_or_else(|| ApiError::bad_request("no staged update is available"))?;
+        let staged = PathBuf::from(&staged_path);
+        if !staged.is_file() {
+            return Err(ApiError::bad_request(format!(
+                "staged update does not exist: {staged_path}"
+            )));
+        }
         let target = std::env::current_exe().map_err(|error| {
             ApiError::internal(format!("cannot resolve current executable: {error}"))
         })?;
-        let backup = target.with_extension("old");
-        if target.exists() {
-            std::fs::copy(&target, &backup).map_err(|error| {
-                ApiError::internal(format!("backup executable failed: {error}"))
-            })?;
-        }
-        std::fs::copy(path, &target)
-            .map_err(|error| ApiError::internal(format!("install update failed: {error}")))?;
-        #[cfg(unix)]
+        let backup = match atomic_install_binary(&staged, &target) {
+            Ok(backup) => backup,
+            Err(error) => {
+                let message = format!("atomic update install failed: {error}");
+                self.fail_update(&message).await;
+                return Err(ApiError::internal(message));
+            }
+        };
         {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755))
-                .map_err(|error| ApiError::internal(error.to_string()))?;
+            let mut current = self.update_status.write().await;
+            current.state = UpdateState::Ready;
+            current.error = None;
+            current.backup_path = Some(backup.display().to_string());
+            current.restart_required = true;
+            current.notes = Some(format!(
+                "installed to {}; restart required; backup at {}",
+                target.display(),
+                backup.display()
+            ));
         }
-        Ok(())
+        self.emit(
+            "update.installed",
+            serde_json::json!({
+                "target": target.display().to_string(),
+                "backup": backup.display().to_string(),
+                "restart_required": true
+            }),
+        );
+        Ok(self.update_status.read().await.clone())
+    }
+
+    pub async fn rollback_update(&self) -> ApiResult<UpdateStatus> {
+        let _guard = self.update_lock.lock().await;
+        let target = std::env::current_exe().map_err(|error| {
+            ApiError::internal(format!("cannot resolve current executable: {error}"))
+        })?;
+        let backup = self
+            .update_status
+            .read()
+            .await
+            .backup_path
+            .clone()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| target.with_extension("old"));
+        if !backup.is_file() {
+            return Err(ApiError::bad_request(format!(
+                "update backup does not exist: {}",
+                backup.display()
+            )));
+        }
+        if let Err(error) = restore_backup(&backup, &target) {
+            let message = format!("update rollback failed: {error}");
+            self.fail_update(&message).await;
+            return Err(ApiError::internal(message));
+        }
+        {
+            let mut current = self.update_status.write().await;
+            current.state = UpdateState::Ready;
+            current.error = None;
+            current.restart_required = true;
+            current.notes = Some(format!(
+                "rolled back to {}; restart required",
+                backup.display()
+            ));
+        }
+        self.emit(
+            "update.rolled_back",
+            serde_json::json!({"backup": backup.display().to_string(), "restart_required": true}),
+        );
+        Ok(self.update_status.read().await.clone())
     }
 
     async fn fail_update(&self, message: &str) {
         let mut status = self.update_status.write().await;
         status.state = UpdateState::Failed;
         status.error = Some(message.to_string());
+    }
+}
+
+fn safe_version(version: &str) -> String {
+    let sanitized = version
+        .chars()
+        .take(64)
+        .map(|character| {
+            if character.is_ascii_alphanumeric() || matches!(character, '.' | '-' | '_') {
+                character
+            } else {
+                '_'
+            }
+        })
+        .collect::<String>();
+    if sanitized.is_empty() || sanitized == "." || sanitized == ".." {
+        "unknown".to_string()
+    } else {
+        sanitized
+    }
+}
+
+fn write_staged_update(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| io::Error::other("staged update path has no parent"))?;
+    fs::create_dir_all(parent)?;
+    let temp = stage_bytes(path, bytes, 0o755)?;
+    if let Err(error) = fs::rename(&temp, path) {
+        let _ = fs::remove_file(&temp);
+        return Err(error);
+    }
+    sync_parent(parent);
+    Ok(())
+}
+
+fn atomic_install_binary(source: &Path, target: &Path) -> io::Result<PathBuf> {
+    let backup = target.with_extension("old");
+    if target.exists() {
+        let backup_temp = stage_bytes(&backup, &fs::read(target)?, 0o755)?;
+        if let Err(error) = fs::rename(&backup_temp, &backup) {
+            let _ = fs::remove_file(&backup_temp);
+            return Err(error);
+        }
+    }
+    let new_temp = stage_bytes(target, &fs::read(source)?, 0o755)?;
+    if let Err(error) = fs::rename(&new_temp, target) {
+        let _ = fs::remove_file(&new_temp);
+        return Err(error);
+    }
+    if let Some(parent) = target.parent() {
+        sync_parent(parent);
+    }
+    Ok(backup)
+}
+
+fn restore_backup(backup: &Path, target: &Path) -> io::Result<()> {
+    let temp = stage_bytes(target, &fs::read(backup)?, 0o755)?;
+    if let Err(error) = fs::rename(&temp, target) {
+        let _ = fs::remove_file(&temp);
+        return Err(error);
+    }
+    if let Some(parent) = target.parent() {
+        sync_parent(parent);
+    }
+    Ok(())
+}
+
+fn stage_bytes(destination: &Path, bytes: &[u8], mode: u32) -> io::Result<PathBuf> {
+    let parent = destination
+        .parent()
+        .ok_or_else(|| io::Error::other("destination has no parent"))?;
+    let name = destination
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("relaydeck");
+    let temp = parent.join(format!(".{name}.{}.tmp", Uuid::new_v4()));
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&temp, fs::Permissions::from_mode(mode))?;
+    }
+    Ok(temp)
+}
+
+fn sync_parent(parent: &Path) {
+    if let Ok(directory) = File::open(parent)
+        && let Err(error) = directory.sync_all()
+    {
+        tracing::warn!(%error, path = %parent.display(), "failed to fsync directory");
     }
 }
 
@@ -190,6 +408,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tempfile::TempDir;
 
     #[test]
     fn sha256_matches_known_value() {
@@ -197,5 +416,45 @@ mod tests {
             sha256_hex(b"abc"),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
+    }
+
+    #[test]
+    fn atomic_install_replaces_target_and_keeps_backup() {
+        let root = TempDir::new().expect("temp dir");
+        let target = root.path().join("relaydeck");
+        let source = root.path().join("staged");
+        fs::write(&target, b"old").expect("target");
+        fs::write(&source, b"new").expect("source");
+        let backup = atomic_install_binary(&source, &target).expect("install");
+        assert_eq!(fs::read(&target).expect("target"), b"new");
+        assert_eq!(fs::read(&backup).expect("backup"), b"old");
+    }
+
+    #[test]
+    fn failed_install_keeps_current_binary() {
+        let root = TempDir::new().expect("temp dir");
+        let target = root.path().join("relaydeck");
+        fs::write(&target, b"old").expect("target");
+        assert!(atomic_install_binary(&root.path().join("missing"), &target).is_err());
+        assert_eq!(fs::read(&target).expect("target"), b"old");
+    }
+
+    #[test]
+    fn rollback_restores_backup_without_deleting_it() {
+        let root = TempDir::new().expect("temp dir");
+        let target = root.path().join("relaydeck");
+        let backup = target.with_extension("old");
+        fs::write(&target, b"new").expect("target");
+        fs::write(&backup, b"old").expect("backup");
+        restore_backup(&backup, &target).expect("rollback");
+        assert_eq!(fs::read(&target).expect("target"), b"old");
+        assert_eq!(fs::read(&backup).expect("backup"), b"old");
+    }
+
+    #[test]
+    fn version_is_sanitized_before_use_in_path() {
+        assert_eq!(safe_version("../../evil"), ".._.._evil");
+        assert_eq!(safe_version(".."), "unknown");
+        assert_eq!(safe_version("v1.2.3"), "v1.2.3");
     }
 }
