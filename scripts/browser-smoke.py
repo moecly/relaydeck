@@ -580,7 +580,7 @@ def main():
         checks.append(("settings-save", status["network"]["mixed_port"] == mixed_port))
 
         responsive_states = []
-        for width in (768, 1024, 1440):
+        for width in (768, 900, 1024, 1180, 1440):
             marionette.set_window_rect(width, 900)
             time.sleep(0.25)
             for label, title in (("overview", "运行概览"), ("settings", "运行设置")):
@@ -606,7 +606,7 @@ def main():
                     [width],
                 )
                 responsive_states.append({"page": label, **state})
-                if screenshot_dir and width == 768:
+                if screenshot_dir and width in (768, 900):
                     marionette.screenshot(
                         screenshot_dir / f"{label}-{width}.png"
                     )
@@ -655,7 +655,12 @@ def main():
                 [width],
             )
             time.sleep(0.2)
-            for label, title in (("overview", "运行概览"), ("settings", "运行设置")):
+            for label, nav_text, title in (
+                ("overview", "概览", "运行概览"),
+                ("profiles", "Profiles", "Profile 与订阅"),
+                ("rules", "规则", "规则编辑"),
+                ("settings", "设置", "运行设置"),
+            ):
                 marionette.wait_script(
                     """
                     const frame = document.getElementById("responsive-preview");
@@ -669,7 +674,7 @@ def main():
                     button.click();
                     return true;
                     """,
-                    ["概览" if label == "overview" else "设置"],
+                    [nav_text],
                 )
                 marionette.wait_script(
                     """
@@ -705,7 +710,9 @@ def main():
                     [width],
                 )
                 narrow_states.append({"page": label, **state})
-                if screenshot_dir and (width, label) in ((320, "overview"), (390, "settings")):
+                if screenshot_dir and (
+                    width == 320 or (width == 390 and label == "settings")
+                ):
                     marionette.screenshot(
                         screenshot_dir / f"{label}-{width}-preview.png"
                     )
@@ -724,10 +731,70 @@ def main():
             )
         checks.append(("narrow-viewport-matrix", narrow_ok))
 
+        marionette.script(
+            """
+            const frame = document.getElementById("responsive-preview");
+            frame.style.width = "320px";
+            """
+        )
+        time.sleep(0.2)
+        marionette.wait_script(
+            """
+            const frame = document.getElementById("responsive-preview");
+            const button = Array.from(
+              frame?.contentDocument?.querySelectorAll(".sidebar-actions .btn") ?? []
+            ).find((candidate) => candidate.getAttribute("aria-label") === "断开 token");
+            if (!button || button.disabled) return false;
+            button.click();
+            return true;
+            """
+        )
+        marionette.wait_script(
+            """
+            const frame = document.getElementById("responsive-preview");
+            return Boolean(
+              frame?.contentDocument?.body?.innerText.includes("连接控制面")
+            );
+            """
+        )
+        narrow_login_state = marionette.script(
+            """
+            const frame = document.getElementById("responsive-preview");
+            const doc = frame.contentDocument;
+            const win = frame.contentWindow;
+            const input = doc.querySelector("input[type=password]");
+            const theme = doc.querySelector(".theme-toggle");
+            return {
+              requested: 320,
+              actual: win.innerWidth,
+              overflow: Math.max(
+                doc.documentElement.scrollWidth,
+                doc.body.scrollWidth
+              ) > win.innerWidth + 1,
+              inputVisible: Boolean(input) && input.getClientRects().length > 0,
+              themeVisible: Boolean(theme) && theme.getClientRects().length > 0,
+              headings: doc.querySelectorAll("h1").length,
+            };
+            """
+        )
+        narrow_login_ok = (
+            abs(narrow_login_state["actual"] - 320) <= 1
+            and not narrow_login_state["overflow"]
+            and narrow_login_state["inputVisible"]
+            and narrow_login_state["themeVisible"]
+            and narrow_login_state["headings"] == 1
+        )
+        if not narrow_login_ok:
+            print(
+                f"narrow login debug: {json.dumps(narrow_login_state, ensure_ascii=False)}",
+                file=sys.stderr,
+            )
+        checks.append(("narrow-login", narrow_login_ok))
+        if screenshot_dir:
+            marionette.screenshot(screenshot_dir / "login-320-preview.png")
+
         marionette.set_window_rect(1440, 900)
         marionette.navigate(f"http://127.0.0.1:{args.port}/")
-        marionette.wait_text("运行概览")
-        marionette.click_text("断开 token", exact=True)
         marionette.wait_text("连接控制面")
         if screenshot_dir:
             marionette.screenshot(screenshot_dir / "login-desktop.png")
