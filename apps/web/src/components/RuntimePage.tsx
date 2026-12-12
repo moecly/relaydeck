@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { api, ApiError } from "../api/client";
 import type {
   AppConfig,
   RuntimeConnections,
+  RuntimeHealth,
   RuntimeLogEntry,
   RuntimeProxies,
   RuntimeTraffic,
@@ -44,6 +45,7 @@ export function RuntimePage({
 }) {
   const [proxies, setProxies] = useState<RuntimeProxies | null>(null);
   const [connections, setConnections] = useState<RuntimeConnections | null>(null);
+  const [health, setHealth] = useState<RuntimeHealth | null>(null);
   const [traffic, setTraffic] = useState<RuntimeTraffic>({ up: 0, down: 0 });
   const [logs, setLogs] = useState<RuntimeLogEntry[]>([]);
   const [level, setLevel] = useState("info");
@@ -53,16 +55,18 @@ export function RuntimePage({
   const [trafficLive, setTrafficLive] = useState(false);
   const [logsLive, setLogsLive] = useState(false);
 
-  const unavailable = useMemo(
-    () =>
-      error?.includes("unavailable") ||
-      error?.includes("fake") ||
-      error?.includes("external-controller"),
-    [error],
-  );
+  const unavailable = health !== null && !health.ready;
 
   const load = useCallback(async () => {
     try {
+      const nextHealth = await api.runtimeHealth();
+      setHealth(nextHealth);
+      if (!nextHealth.ready) {
+        setProxies(null);
+        setConnections(null);
+        setError(nextHealth.error ?? "external-controller is not ready");
+        return;
+      }
       const [nextProxies, nextConnections] = await Promise.all([
         api.runtimeProxies(),
         api.runtimeConnections(),
@@ -196,6 +200,9 @@ export function RuntimePage({
           <Badge tone={logsLive ? "green" : "yellow"}>
             logs {logsLive ? "live" : "offline"}
           </Badge>
+          <Badge tone={health?.ready ? "green" : "red"}>
+            controller {health?.ready ? "ready" : "offline"}
+          </Badge>
           <button className="btn" onClick={() => void load()}>
             刷新
           </button>
@@ -237,9 +244,13 @@ export function RuntimePage({
         <Card className="stat-card">
           <span className="stat-label">Core</span>
           <strong className="stat-value">
-            {proxies?.version ? `mihomo ${proxies.version}` : "mihomo"}
+            {health?.version ?? proxies?.version
+              ? `mihomo ${health?.version ?? proxies?.version}`
+              : "mihomo"}
           </strong>
-          <span className="muted">{visibleGroups.length} groups</span>
+          <span className="muted">
+            {health?.mode ?? mode} · {visibleGroups.length} groups
+          </span>
         </Card>
       </div>
 

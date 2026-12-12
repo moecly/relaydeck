@@ -1,6 +1,7 @@
 import type {
   ApiErrorBody,
   AppConfig,
+  ConfigUpdateResult,
   CoreStatus,
   DaemonEvent,
   DaemonStatus,
@@ -13,6 +14,7 @@ import type {
   Rule,
   RuntimeCloseResult,
   RuntimeConnections,
+  RuntimeHealth,
   RuntimeLogEntry,
   RuntimeMode,
   RuntimeProxies,
@@ -156,7 +158,7 @@ class ApiClient {
   }
 
   updateConfig(config: AppConfig) {
-    return this.request<AppConfig>("/api/v1/config", {
+    return this.request<ConfigUpdateResult>("/api/v1/config", {
       method: "PUT",
       body: JSON.stringify(config),
     });
@@ -261,6 +263,10 @@ class ApiClient {
 
   runtimeVersion() {
     return this.request<RuntimeVersion>("/api/v1/runtime/version");
+  }
+
+  runtimeHealth() {
+    return this.request<RuntimeHealth>("/api/v1/runtime/health");
   }
 
   runtimeProxies() {

@@ -32,10 +32,14 @@ export function ProfilesPage({
   const [name, setName] = useState("");
   const [kind, setKind] = useState<ProfileKind>("local");
   const [url, setUrl] = useState("");
+  const [intervalMinutes, setIntervalMinutes] = useState(60);
   const [content, setContent] = useState("proxies: []\n");
   const [busy, setBusy] = useState<string | null>(null);
   const [editing, setEditing] = useState<Profile | null>(null);
   const [editContent, setEditContent] = useState("");
+  const [editUrl, setEditUrl] = useState("");
+  const [editInterval, setEditInterval] = useState(60);
+  const [editAutoUpdate, setEditAutoUpdate] = useState(true);
 
   async function createProfile(event: React.FormEvent) {
     event.preventDefault();
@@ -46,10 +50,12 @@ export function ProfilesPage({
         kind,
         url: kind === "subscription" ? url.trim() : undefined,
         content: kind === "local" ? content : undefined,
+        interval_minutes: kind === "subscription" ? intervalMinutes : undefined,
       });
       setCreateOpen(false);
       setName("");
       setUrl("");
+      setIntervalMinutes(60);
       setContent("proxies: []\n");
       await onRefresh();
       onNotice("profile 已创建");
@@ -123,6 +129,9 @@ export function ProfilesPage({
       const result = await api.profileContent(profile.id);
       setEditing(profile);
       setEditContent(result.content);
+      setEditUrl(profile.url ?? "");
+      setEditInterval(profile.interval_minutes);
+      setEditAutoUpdate(profile.auto_update);
     } catch (error) {
       onError(errorMessage(error));
     } finally {
@@ -134,10 +143,22 @@ export function ProfilesPage({
     if (!editing) return;
     setBusy(editing.id);
     try {
+      if (editing.kind === "subscription") {
+        await api.updateProfile({
+          id: editing.id,
+          url: editUrl.trim(),
+          interval_minutes: editInterval,
+          auto_update: editAutoUpdate,
+        });
+      }
       await api.updateProfileContent(editing.id, editContent);
       setEditing(null);
       await onRefresh();
-      onNotice("profile 内容已保存");
+      onNotice(
+        editing.kind === "subscription"
+          ? "profile 内容与订阅设置已保存"
+          : "profile 内容已保存",
+      );
     } catch (error) {
       onError(errorMessage(error));
     } finally {
@@ -262,15 +283,28 @@ export function ProfilesPage({
                 </select>
               </Field>
               {kind === "subscription" ? (
-                <Field label="订阅 URL">
-                  <input
-                    className="input mono"
-                    value={url}
-                    onChange={(event) => setUrl(event.target.value)}
-                    placeholder="https://example.com/sub.yaml"
-                    required
-                  />
-                </Field>
+                <>
+                  <Field label="订阅 URL">
+                    <input
+                      className="input mono"
+                      value={url}
+                      onChange={(event) => setUrl(event.target.value)}
+                      placeholder="https://example.com/sub.yaml"
+                      required
+                    />
+                  </Field>
+                  <Field label="更新间隔（分钟）" hint="按分钟保存；后端调度按到期时间更新。">
+                    <input
+                      className="input mono"
+                      type="number"
+                      min={1}
+                      value={intervalMinutes}
+                      onChange={(event) =>
+                        setIntervalMinutes(Math.max(1, Number(event.target.value)))
+                      }
+                    />
+                  </Field>
+                </>
               ) : (
                 <Field label="初始 YAML">
                   <textarea
@@ -307,6 +341,40 @@ export function ProfilesPage({
                 关闭
               </button>
             </div>
+            {editing.kind === "subscription" && (
+              <div className="form-grid">
+                <Field label="订阅 URL">
+                  <input
+                    className="input mono"
+                    value={editUrl}
+                    onChange={(event) => setEditUrl(event.target.value)}
+                  />
+                </Field>
+                <div className="two-column">
+                  <Field label="更新间隔（分钟）">
+                    <input
+                      className="input mono"
+                      type="number"
+                      min={1}
+                      value={editInterval}
+                      onChange={(event) =>
+                        setEditInterval(Math.max(1, Number(event.target.value)))
+                      }
+                    />
+                  </Field>
+                  <Field label="自动更新">
+                    <select
+                      className="input"
+                      value={editAutoUpdate ? "on" : "off"}
+                      onChange={(event) => setEditAutoUpdate(event.target.value === "on")}
+                    >
+                      <option value="on">on</option>
+                      <option value="off">off</option>
+                    </select>
+                  </Field>
+                </div>
+              </div>
+            )}
             <textarea
               className="input textarea mono editor"
               value={editContent}

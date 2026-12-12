@@ -14,6 +14,7 @@ import type {
   TunConfig,
   UpdateConfig,
   UpdateStatus,
+  WebConfig,
   WebDavConfig,
 } from "../api/types";
 import { Badge, Card, Field, Toggle } from "./ui";
@@ -50,6 +51,7 @@ export function SettingsPage({
   const [network, setNetwork] = useState<NetworkConfig>(config.network);
   const [tun, setTun] = useState<TunConfig>(config.tun);
   const [proxy, setProxy] = useState<SystemProxyConfig>(config.system_proxy);
+  const [web, setWeb] = useState<WebConfig>(config.web);
   const [webdav, setWebdav] = useState<WebDavConfig>(config.webdav);
   const [updates, setUpdates] = useState<UpdateConfig>(config.updates);
   const [saving, setSaving] = useState<string | null>(null);
@@ -60,6 +62,7 @@ export function SettingsPage({
     network: config.network,
     tun: config.tun,
     system_proxy: config.system_proxy,
+    web: config.web,
     webdav: config.webdav,
     updates: config.updates,
   });
@@ -72,6 +75,7 @@ export function SettingsPage({
     setNetwork(config.network);
     setTun(config.tun);
     setProxy(config.system_proxy);
+    setWeb(config.web);
     setWebdav(config.webdav);
     setUpdates(config.updates);
   }, [config, configKey]);
@@ -79,9 +83,15 @@ export function SettingsPage({
   async function saveConfig(key: string, next: AppConfig) {
     setSaving(key);
     try {
-      await api.updateConfig(next);
+      const result = await api.updateConfig(next);
       await onRefresh();
-      onNotice("配置已保存");
+      const applied = result.applied.length
+        ? `；已应用 ${result.applied.join(", ")}`
+        : "";
+      const restart = result.restart_required.length
+        ? `；需重启 daemon：${result.restart_required.join(", ")}`
+        : "";
+      onNotice(`配置已保存${applied}${restart}`);
     } catch (error) {
       onError(errorMessage(error));
     } finally {
@@ -130,6 +140,10 @@ export function SettingsPage({
     } finally {
       setSaving(null);
     }
+  }
+
+  async function saveWeb() {
+    await saveConfig("web", { ...config, web });
   }
 
   async function saveUpdates() {
@@ -340,10 +354,78 @@ export function SettingsPage({
             label="父 Selector 自动跟随"
           />
           <Toggle
+            checked={core.validate_config}
+            onChange={(checked) => setCore({ ...core, validate_config: checked })}
+            label="重载前执行 mihomo -t"
+          />
+          <Toggle
             checked={network.allow_lan}
             onChange={(checked) => setNetwork({ ...network, allow_lan: checked })}
             label="允许局域网连接"
           />
+        </div>
+      </Card>
+
+      <Card
+        title="WebUI"
+        subtitle="bind/port 修改需要重启 daemon；token 与 allowed origins 立即生效。"
+        actions={
+          <button
+            className="btn btn-primary btn-small"
+            disabled={saving === "web"}
+            onClick={() => void saveWeb()}
+          >
+            {saving === "web" ? "保存中…" : "保存"}
+          </button>
+        }
+      >
+        <div className="form-grid three">
+          <Field label="Bind">
+            <input
+              className="input mono"
+              value={web.bind}
+              onChange={(event) => setWeb({ ...web, bind: event.target.value })}
+            />
+          </Field>
+          <Field label="Port">
+            <input
+              className="input mono"
+              type="number"
+              value={web.port}
+              onChange={(event) => setWeb({ ...web, port: Number(event.target.value) })}
+            />
+          </Field>
+          <Toggle
+            checked={web.enabled}
+            onChange={(checked) => setWeb({ ...web, enabled: checked })}
+            label="启用 HTTP 控制面"
+          />
+          <Field label="Token" hint="***redacted*** 表示保留已保存 token。">
+            <input
+              className="input mono"
+              type="password"
+              value={web.token}
+              onChange={(event) => setWeb({ ...web, token: event.target.value })}
+            />
+          </Field>
+          <Field
+            label="Allowed origins"
+            hint="逗号分隔；用于浏览器 Origin allowlist。"
+          >
+            <input
+              className="input mono"
+              value={web.allowed_origins.join(", ")}
+              onChange={(event) =>
+                setWeb({
+                  ...web,
+                  allowed_origins: event.target.value
+                    .split(",")
+                    .map((item) => item.trim())
+                    .filter(Boolean),
+                })
+              }
+            />
+          </Field>
         </div>
       </Card>
 
@@ -644,6 +726,19 @@ export function SettingsPage({
               onChange={(event) => setWebdav({ ...webdav, password: event.target.value })}
             />
           </Field>
+          <Field
+            label="Backup passphrase"
+            hint="必填；WebDAV 备份使用 PBKDF2 + CHACHA20_POLY1305 加密。"
+          >
+            <input
+              className="input"
+              type="password"
+              value={webdav.backup_passphrase}
+              onChange={(event) =>
+                setWebdav({ ...webdav, backup_passphrase: event.target.value })
+              }
+            />
+          </Field>
           <Toggle
             checked={webdav.auto_backup}
             onChange={(checked) => setWebdav({ ...webdav, auto_backup: checked })}
@@ -775,6 +870,16 @@ export function SettingsPage({
             onChange={(checked) => setUpdates({ ...updates, auto_restart: checked })}
             label="安装后重启 user service"
           />
+          <Field
+            label="Manifest public key"
+            hint="Ed25519 公钥 hex；非空时强制校验 manifest.signature。"
+          >
+            <input
+              className="input mono"
+              value={updates.public_key}
+              onChange={(event) => setUpdates({ ...updates, public_key: event.target.value })}
+            />
+          </Field>
           {updateStatus?.notes && (
             <Field label="Notes">
               <span className="muted">{updateStatus.notes}</span>

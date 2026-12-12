@@ -6,10 +6,11 @@ use relaydeck_client::Client;
 use relaydeck_config::{ConfigStore, Paths};
 use relaydeck_helper::{HelperClient, HelperRequest};
 use relaydeck_protocol::{
-    AppConfig, CoreStatus, DaemonStatus, ProfileCreateRequest, ProfileKind, RenderRequest,
-    RenderResult, Rule, RulesUpdateRequest, RuntimeCloseResult, RuntimeConnections, RuntimeMode,
-    RuntimeProxies, RuntimeSelectRequest, RuntimeSelectionResult, SystemProxyUpdateRequest,
-    TunUpdateRequest, UpdateStatus, WebDavBackupRequest, WebDavRestoreRequest, method,
+    AppConfig, ConfigUpdateResult, CoreStatus, DaemonStatus, ProfileCreateRequest, ProfileKind,
+    ProfileUpdateRequest, RenderRequest, RenderResult, Rule, RulesUpdateRequest,
+    RuntimeCloseResult, RuntimeConnections, RuntimeHealth, RuntimeMode, RuntimeProxies,
+    RuntimeSelectRequest, RuntimeSelectionResult, SystemProxyUpdateRequest, TunUpdateRequest,
+    UpdateStatus, WebDavBackupRequest, WebDavRestoreRequest, method,
 };
 use serde_json::Value;
 use tracing_subscriber::EnvFilter;
@@ -70,6 +71,24 @@ enum ConfigCommand {
         #[arg(long)]
         profile: Option<String>,
     },
+    Set {
+        #[arg(long)]
+        mixed_port: Option<u16>,
+        #[arg(long)]
+        socks_port: Option<u16>,
+        #[arg(long)]
+        http_port: Option<u16>,
+        #[arg(long)]
+        allow_lan: Option<bool>,
+        #[arg(long)]
+        mode: Option<String>,
+        #[arg(long)]
+        log_level: Option<String>,
+        #[arg(long)]
+        ipv6: Option<bool>,
+        #[arg(long)]
+        unified_delay: Option<bool>,
+    },
 }
 
 #[derive(Debug, Args)]
@@ -88,6 +107,8 @@ enum ProfileCommand {
         url: Option<String>,
         #[arg(long)]
         content_file: Option<PathBuf>,
+        #[arg(long)]
+        interval: Option<u64>,
     },
     Select {
         id: String,
@@ -102,6 +123,17 @@ enum ProfileCommand {
         id: String,
         #[arg(long)]
         file: PathBuf,
+    },
+    Update {
+        id: String,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long)]
+        url: Option<String>,
+        #[arg(long)]
+        interval: Option<u64>,
+        #[arg(long)]
+        auto_update: Option<bool>,
     },
 }
 
@@ -149,6 +181,7 @@ struct RuntimeArgs {
 
 #[derive(Debug, Subcommand)]
 enum RuntimeCommand {
+    Health,
     Version,
     Proxies,
     Select {
@@ -289,6 +322,72 @@ async fn main() -> anyhow::Result<()> {
                     .await?;
                 print_json(cli.json, &rendered)?;
             }
+            ConfigCommand::Set {
+                mixed_port,
+                socks_port,
+                http_port,
+                allow_lan,
+                mode,
+                log_level,
+                ipv6,
+                unified_delay,
+            } => {
+                if mixed_port.is_none()
+                    && socks_port.is_none()
+                    && http_port.is_none()
+                    && allow_lan.is_none()
+                    && mode.is_none()
+                    && log_level.is_none()
+                    && ipv6.is_none()
+                    && unified_delay.is_none()
+                {
+                    anyhow::bail!("config set requires at least one field flag");
+                }
+                let mut config: AppConfig = client.call(method::CONFIG_GET, &Value::Null).await?;
+                if let Some(value) = mixed_port {
+                    config.network.mixed_port = value;
+                }
+                if let Some(value) = socks_port {
+                    config.network.socks_port = value;
+                }
+                if let Some(value) = http_port {
+                    config.network.http_port = value;
+                }
+                if let Some(value) = allow_lan {
+                    config.network.allow_lan = value;
+                }
+                if let Some(value) = mode {
+                    config.network.mode = value;
+                }
+                if let Some(value) = log_level {
+                    config.network.log_level = value;
+                }
+                if let Some(value) = ipv6 {
+                    config.network.ipv6 = value;
+                }
+                if let Some(value) = unified_delay {
+                    config.network.unified_delay = value;
+                }
+                let result: ConfigUpdateResult =
+                    client.call(method::CONFIG_UPDATE, &config).await?;
+                if cli.json {
+                    print_json(true, &result)?;
+                } else {
+                    println!(
+                        "configuration saved; applied: {}; restart required: {}",
+                        if result.applied.is_empty() {
+                            "-".to_string()
+                        } else {
+                            result.applied.join(", ")
+                        },
+                        if result.restart_required.is_empty() {
+                            "-".to_string()
+                        } else {
+                            result.restart_required.join(", ")
+                        }
+                    );
+                }
+            }
         },
         Command::Profile(args) => handle_profile(&client, cli.json, args).await?,
         Command::Subscription(args) => handle_subscription(&client, cli.json, args).await?,
@@ -346,6 +445,7 @@ async fn handle_profile(client: &Client, json: bool, args: ProfileArgs) -> anyho
             name,
             url,
             content_file,
+            interval,
         } => {
             let content = content_file
                 .as_deref()
@@ -363,7 +463,7 @@ async fn handle_profile(client: &Client, json: bool, args: ProfileArgs) -> anyho
                         },
                         url,
                         content,
-                        interval_minutes: None,
+                        interval_minutes: interval,
                     },
                 )
                 .await?;
@@ -396,6 +496,30 @@ async fn handle_profile(client: &Client, json: bool, args: ProfileArgs) -> anyho
                 )
                 .await?;
             print_json(json, &result)?;
+        }
+        ProfileCommand::Update {
+            id,
+            name,
+            url,
+            interval,
+            auto_update,
+        } => {
+            if name.is_none() && url.is_none() && interval.is_none() && auto_update.is_none() {
+                anyhow::bail!("profile update requires at least one field flag");
+            }
+            let profile: Value = client
+                .call(
+                    method::PROFILE_UPDATE,
+                    &ProfileUpdateRequest {
+                        id,
+                        name,
+                        url,
+                        interval_minutes: interval,
+                        auto_update,
+                    },
+                )
+                .await?;
+            print_json(json, &profile)?;
         }
     }
     Ok(())
@@ -461,6 +585,23 @@ async fn handle_core(client: &Client, json: bool, args: CoreArgs) -> anyhow::Res
 
 async fn handle_runtime(client: &Client, json: bool, args: RuntimeArgs) -> anyhow::Result<()> {
     match args.command {
+        RuntimeCommand::Health => {
+            let health: RuntimeHealth = client.call(method::RUNTIME_HEALTH, &Value::Null).await?;
+            if json {
+                print_json(true, &health)?;
+            } else if health.ready {
+                println!(
+                    "controller ready: mode={} version={}",
+                    health.mode.as_deref().unwrap_or("-"),
+                    health.version.as_deref().unwrap_or("-")
+                );
+            } else {
+                println!(
+                    "controller unavailable: {}",
+                    health.error.as_deref().unwrap_or("unknown error")
+                );
+            }
+        }
         RuntimeCommand::Version => {
             let version: Value = client.call(method::RUNTIME_VERSION, &Value::Null).await?;
             print_json(json, &version)?;

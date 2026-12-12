@@ -40,6 +40,7 @@ export interface CoreConfig {
   auto_restart: boolean;
   auto_close_connection: boolean;
   auto_switch_selector_group: boolean;
+  validate_config: boolean;
   args: string[];
 }
 
@@ -99,6 +100,8 @@ export interface WebDavConfig {
   auto_backup_interval_hours: number;
   auto_backup_on_change: boolean;
   auto_backup_keep: number;
+  backup_passphrase: string;
+  backup_kdf_iterations: number;
 }
 
 export interface UpdateConfig {
@@ -108,6 +111,7 @@ export interface UpdateConfig {
   auto_check: boolean;
   auto_install: boolean;
   auto_restart: boolean;
+  public_key: string;
 }
 
 export interface Rule {
@@ -180,6 +184,40 @@ export interface DaemonStatus {
   profile_count: number;
   active_profile: string | null;
   last_error: string | null;
+  last_apply: ApplyReport | null;
+}
+
+export type ConfigEffectKind =
+  | "immediate"
+  | "core_reload"
+  | "core_restart"
+  | "daemon_restart";
+
+export interface ConfigEffect {
+  field: string;
+  effect: ConfigEffectKind;
+}
+
+export interface ConfigUpdateResult {
+  config: AppConfig;
+  effects: ConfigEffect[];
+  applied: string[];
+  restart_required: string[];
+}
+
+export interface ApplyReport {
+  operation: string;
+  effects: ConfigEffect[];
+  applied: string[];
+  restart_required: string[];
+  at: string;
+}
+
+export interface RuntimeHealth {
+  ready: boolean;
+  version: string | null;
+  mode: string | null;
+  error: string | null;
 }
 
 export interface HelperStatus {
