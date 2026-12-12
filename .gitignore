@@ -3,6 +3,7 @@ result
 **/target
 **/node_modules
 **/dist
+**/__pycache__/
 apps/relaydeck-desktop/src-tauri/gen/
 .env
 .env.*

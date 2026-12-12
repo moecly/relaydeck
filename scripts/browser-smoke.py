@@ -7,6 +7,7 @@ Python packages.
 """
 
 import argparse
+import http.server
 import json
 import os
 import shutil
@@ -14,8 +15,10 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -146,6 +149,54 @@ class Marionette:
             [selector, value],
         )
 
+    def set_label_value(self, label_text: str, value: str):
+        return self.wait_script(
+            """
+            const labelText = arguments[0];
+            const value = arguments[1];
+            const labels = Array.from(document.querySelectorAll("label.field"));
+            const label = labels.find((candidate) => {
+              const span = candidate.querySelector(".field-label");
+              return span && span.textContent.trim() === labelText;
+            });
+            if (!label) return false;
+            const element = label.querySelector("input, select, textarea");
+            if (!element) return false;
+            const prototype =
+              element.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype :
+              element.tagName === "SELECT" ? HTMLSelectElement.prototype :
+              HTMLInputElement.prototype;
+            const setter = Object.getOwnPropertyDescriptor(prototype, "value").set;
+            setter.call(element, value);
+            element.dispatchEvent(new Event("input", { bubbles: true }));
+            element.dispatchEvent(new Event("change", { bubbles: true }));
+            return true;
+            """,
+            [label_text, value],
+        )
+
+    def click_card_button(self, card_title: str, button_text: str):
+        return self.wait_script(
+            """
+            const cardTitle = arguments[0];
+            const buttonText = arguments[1];
+            const card = Array.from(document.querySelectorAll(".card")).find(
+              (candidate) => {
+                const heading = candidate.querySelector("h2");
+                return heading && heading.textContent.trim() === cardTitle;
+              }
+            );
+            if (!card) return false;
+            const button = Array.from(card.querySelectorAll("button")).find(
+              (candidate) => candidate.textContent.trim() === buttonText
+            );
+            if (!button) return false;
+            button.click();
+            return true;
+            """,
+            [card_title, button_text],
+        )
+
     def close(self):
         try:
             self.send("WebDriver:DeleteSession", {})
@@ -186,6 +237,156 @@ def json_api(url: str, token: str, method: str = "GET", body=None):
         return json.loads(response.read())
 
 
+class FakeController:
+    """Small mihomo external-controller fixture for runtime WebUI checks."""
+
+    def __init__(self) -> None:
+        self.secret = "browser-smoke-secret"
+        self.mode = "rule"
+        self.selection = "node-a"
+        self.connections = [
+            {
+                "id": "conn-1",
+                "metadata": {
+                    "network": "tcp",
+                    "type": "HTTP",
+                    "sourceIp": "127.0.0.1",
+                    "destinationIp": "203.0.113.10",
+                    "sourcePort": "50000",
+                    "destinationPort": "443",
+                    "host": "example.org",
+                    "dnsMode": "normal",
+                    "processPath": "",
+                },
+                "upload": 512,
+                "download": 1024,
+                "start": "2026-12-12T00:00:00Z",
+                "chains": ["node-a"],
+                "rule": "DOMAIN-SUFFIX",
+                "rulePayload": "example.org",
+            }
+        ]
+        controller = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *_args):
+                pass
+
+            def send_json(self, status: int, payload) -> None:
+                body = json.dumps(payload).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def authorized(self) -> bool:
+                return (
+                    self.headers.get("Authorization")
+                    == f"Bearer {controller.secret}"
+                )
+
+            def read_json(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                return json.loads(self.rfile.read(length) or b"{}")
+
+            def do_GET(self):
+                if not self.authorized():
+                    return self.send_json(401, {"message": "unauthorized"})
+                path = urllib.parse.urlparse(self.path).path
+                if path == "/version":
+                    return self.send_json(200, {"version": "v1.19.0", "meta": True})
+                if path == "/configs":
+                    return self.send_json(200, {"mode": controller.mode})
+                if path == "/proxies":
+                    return self.send_json(
+                        200,
+                        {
+                            "proxies": {
+                                "Proxy": {
+                                    "name": "Proxy",
+                                    "type": "Selector",
+                                    "now": controller.selection,
+                                    "all": ["node-a", "node-b"],
+                                },
+                                "node-a": {
+                                    "name": "node-a",
+                                    "type": "Shadowsocks",
+                                    "history": [{"time": "", "delay": 42}],
+                                },
+                                "node-b": {
+                                    "name": "node-b",
+                                    "type": "Shadowsocks",
+                                    "history": [{"time": "", "delay": 88}],
+                                },
+                                "GLOBAL": {
+                                    "name": "GLOBAL",
+                                    "type": "Selector",
+                                    "now": "Proxy",
+                                    "all": ["Proxy", "DIRECT"],
+                                },
+                            }
+                        },
+                    )
+                if path == "/connections":
+                    return self.send_json(
+                        200,
+                        {
+                            "downloadTotal": 1024,
+                            "uploadTotal": 512,
+                            "memory": 0,
+                            "connections": controller.connections,
+                        },
+                    )
+                return self.send_json(404, {"message": "not found"})
+
+            def do_PATCH(self):
+                if not self.authorized():
+                    return self.send_json(401, {"message": "unauthorized"})
+                if urllib.parse.urlparse(self.path).path == "/configs":
+                    controller.mode = self.read_json().get("mode", controller.mode)
+                    return self.send_json(204, {})
+                return self.send_json(404, {"message": "not found"})
+
+            def do_PUT(self):
+                if not self.authorized():
+                    return self.send_json(401, {"message": "unauthorized"})
+                path = urllib.parse.urlparse(self.path).path
+                if path == "/proxies/Proxy":
+                    controller.selection = self.read_json().get(
+                        "name", controller.selection
+                    )
+                    return self.send_json(204, {})
+                return self.send_json(404, {"message": "not found"})
+
+            def do_DELETE(self):
+                if not self.authorized():
+                    return self.send_json(401, {"message": "unauthorized"})
+                path = urllib.parse.urlparse(self.path).path
+                if path == "/connections/conn-1":
+                    controller.connections = [
+                        connection
+                        for connection in controller.connections
+                        if connection["id"] != "conn-1"
+                    ]
+                    return self.send_json(204, {})
+                if path == "/connections":
+                    controller.connections = []
+                    return self.send_json(204, {})
+                return self.send_json(404, {"message": "not found"})
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.port = self.server.server_address[1]
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+
+    def start(self) -> None:
+        self.thread.start()
+
+    def stop(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+
+
 def find_firefox(explicit: str | None):
     candidates = [
         explicit,
@@ -221,6 +422,16 @@ def main():
     profile = Path(tempfile.mkdtemp(prefix="relaydeck-firefox-"))
     if not home.exists():
         home.mkdir(parents=True)
+    config_path = home / ".config/relaydeck/config.yaml"
+    if not config_path.exists() and args.port != 6170:
+        config_path.parent.mkdir(parents=True, exist_ok=True)
+        config_path.write_text(
+            f"web:\n"
+            f"  port: {args.port}\n"
+            f"  allowed_origins:\n"
+            f"    - http://127.0.0.1:{args.port}\n"
+            f"    - http://localhost:{args.port}\n"
+        )
     (profile / "user.js").write_text(
         f'user_pref("marionette.port", {args.marionette_port});\n'
         'user_pref("browser.shell.checkDefaultBrowser", false);\n'
@@ -232,8 +443,10 @@ def main():
     daemon = None
     firefox = None
     marionette = None
+    controller = FakeController()
     checks = []
     try:
+        controller.start()
         daemon = subprocess.Popen(
             [
                 args.daemon,
@@ -312,6 +525,39 @@ def main():
         marionette.wait_text("stopped")
         checks.append(("core-lifecycle", True))
 
+        marionette.click_text("运行")
+        marionette.wait_text("运行时代理数据不可用")
+        checks.append(("runtime-fake-unavailable", True))
+        marionette.click_text("概览")
+
+        config = json_api(config_url, token)
+        config["core"]["kind"] = "mihomo"
+        config["core"]["api_host"] = "127.0.0.1"
+        config["core"]["api_port"] = controller.port
+        config["core"]["api_secret"] = controller.secret
+        config["core"]["auto_close_connection"] = False
+        config["network"]["external_controller"] = True
+        json_api(config_url, token, "PUT", config)
+
+        marionette.click_text("运行")
+        marionette.wait_text("运行时工作台")
+        marionette.wait_text("CONTROLLER READY")
+        marionette.wait_text("example.org")
+        marionette.click_text("node-b")
+        marionette.wait_text("Proxy → node-b")
+        marionette.click_text("global", exact=True)
+        marionette.wait_text("运行模式：global")
+        marionette.click_text("关闭", exact=True)
+        marionette.wait_text("没有活动连接")
+        checks.append(
+            (
+                "runtime-page",
+                controller.selection == "node-b"
+                and controller.mode == "global"
+                and controller.connections == [],
+            )
+        )
+
         marionette.click_text("Profiles")
         marionette.wait_text("Profile 与订阅")
         marionette.click_text("新建 profile", exact=True)
@@ -334,6 +580,47 @@ def main():
         )
         marionette.wait_text("已选择 browser-smoke")
         checks.append(("profile-create-select", True))
+
+        marionette.click_text("新建 profile", exact=True)
+        marionette.wait_text("初始 YAML")
+        marionette.set_label_value("名称", "browser-sub")
+        marionette.set_label_value("类型", "subscription")
+        marionette.wait_text("更新间隔（分钟）")
+        marionette.set_label_value("订阅 URL", "https://example.com/sub.yaml")
+        marionette.set_label_value("更新间隔（分钟）", "45")
+        marionette.click_text("创建", exact=True)
+        marionette.wait_text("browser-sub")
+        marionette.wait_text("profile 已创建")
+        marionette.wait_script(
+            """
+            const row = Array.from(document.querySelectorAll(".profile-row"))
+              .find((candidate) => candidate.textContent.includes("browser-sub"));
+            if (!row) return false;
+            const button = Array.from(row.querySelectorAll("button"))
+              .find((candidate) => candidate.textContent.trim() === "内容");
+            if (!button) return false;
+            button.click();
+            return true;
+            """
+        )
+        marionette.wait_text("保存内容")
+        marionette.set_label_value("订阅 URL", "https://example.com/edited.yaml")
+        marionette.set_label_value("更新间隔（分钟）", "30")
+        marionette.set_label_value("自动更新", "off")
+        marionette.click_text("保存内容", exact=True)
+        marionette.wait_text("profile 内容与订阅设置已保存")
+        config = json_api(config_url, token)
+        subscription = next(
+            profile for profile in config["profiles"] if profile["name"] == "browser-sub"
+        )
+        checks.append(
+            (
+                "profile-subscription-edit",
+                subscription["url"] == "https://example.com/edited.yaml"
+                and subscription["interval_minutes"] == 30
+                and subscription["auto_update"] is False,
+            )
+        )
 
         marionette.click_text("规则")
         marionette.wait_text("规则编辑")
@@ -365,6 +652,18 @@ def main():
         status = json_api(config_url, token)
         checks.append(("settings-save", status["network"]["mixed_port"] == 17891))
 
+        previous_web_port = status["web"]["port"]
+        marionette.set_label_value("Port", str(previous_web_port + 1))
+        marionette.click_card_button("WebUI", "保存")
+        marionette.wait_text("需重启 daemon：web.port")
+        status = json_api(config_url, token)
+        checks.append(
+            (
+                "config-restart-hint",
+                status["web"]["port"] == previous_web_port + 1,
+            )
+        )
+
         marionette.click_text("概览")
         marionette.wait_text("运行概览")
         marionette.click_text("断开 token", exact=True)
@@ -394,6 +693,7 @@ def main():
                 daemon.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 daemon.kill()
+        controller.stop()
         daemon_log.close()
         firefox_log.close()
         shutil.rmtree(profile, ignore_errors=True)
