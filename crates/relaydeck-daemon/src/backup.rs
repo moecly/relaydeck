@@ -29,7 +29,8 @@ impl Daemon {
             return Duration::from_secs(60);
         }
         let interval = backup_interval(&config.webdav);
-        let requested = self.backup_due.swap(false, Ordering::Relaxed);
+        let requested =
+            self.backup_due.swap(false, Ordering::Relaxed) && config.webdav.auto_backup_on_change;
         let due = {
             let mut last = self.last_auto_backup.lock().await;
             let now = Instant::now();
@@ -255,6 +256,32 @@ mod tests {
                 .map(|files| files.is_empty())
                 .unwrap_or(true)
         );
+    }
+
+    #[tokio::test]
+    async fn config_change_backup_requires_on_change_opt_in() {
+        let (_root, daemon) = test_daemon().await;
+        let mut config = daemon.raw_config().await;
+        config.webdav.auto_backup = true;
+        config.webdav.auto_backup_on_change = false;
+        config.webdav.url.clear();
+        daemon.update_config(config).await.expect("update config");
+        *daemon.last_auto_backup.lock().await = Some(Instant::now());
+        daemon.request_backup();
+        daemon.auto_backup_tick().await;
+        let directory = daemon.paths.data_dir.join(BACKUP_DIR);
+        assert!(
+            snapshot_files(&directory)
+                .map(|files| files.is_empty())
+                .unwrap_or(true)
+        );
+
+        let mut config = daemon.raw_config().await;
+        config.webdav.auto_backup_on_change = true;
+        daemon.update_config(config).await.expect("update config");
+        daemon.request_backup();
+        daemon.auto_backup_tick().await;
+        assert_eq!(snapshot_files(&directory).expect("list snapshots").len(), 1);
     }
 
     #[test]

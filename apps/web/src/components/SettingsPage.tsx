@@ -533,6 +533,13 @@ export function SettingsPage({
               onChange={(checked) => setProxy({ ...proxy, guard_enabled: checked })}
               label="周期重放系统代理"
             />
+            <Toggle
+              checked={proxy.use_default_bypass}
+              onChange={(checked) =>
+                setProxy({ ...proxy, use_default_bypass: checked })
+              }
+              label="追加默认绕过（localhost / 127.0.0.1 / ::1）"
+            />
             <Field label="Guard interval" hint="最小 10 秒，默认 30 秒。">
               <input
                 className="input mono"

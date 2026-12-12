@@ -732,7 +732,7 @@ impl Daemon {
         }
         self.call_helper(HelperRequest::SystemProxy {
             enabled: proxy.enabled,
-            config: proxy.clone(),
+            config: effective_proxy_config(proxy),
             pac_url,
         })
         .await
@@ -980,6 +980,23 @@ impl Daemon {
 
 const CORE_RESTART_DELAY: Duration = Duration::from_secs(3);
 const MAX_CORE_RESTARTS: u32 = 5;
+const DEFAULT_PROXY_BYPASS: &[&str] = &["localhost", "127.0.0.1", "::1"];
+
+fn effective_proxy_config(proxy: &SystemProxyConfig) -> SystemProxyConfig {
+    let mut effective = proxy.clone();
+    if effective.use_default_bypass {
+        for entry in DEFAULT_PROXY_BYPASS {
+            if !effective
+                .bypass
+                .iter()
+                .any(|existing| existing.eq_ignore_ascii_case(entry))
+            {
+                effective.bypass.push((*entry).to_string());
+            }
+        }
+    }
+    effective
+}
 
 fn slugify(value: &str) -> String {
     let mut slug = String::new();
@@ -1081,6 +1098,30 @@ mod tests {
         assert_eq!(core_relevant(&base), core_relevant(&candidate));
         candidate.network.mixed_port = 7899;
         assert_ne!(core_relevant(&base), core_relevant(&candidate));
+    }
+
+    #[test]
+    fn default_bypass_is_merged_without_duplicates() {
+        let mut proxy = SystemProxyConfig {
+            bypass: vec!["localhost".to_string(), "example.test".to_string()],
+            ..SystemProxyConfig::default()
+        };
+        let effective = effective_proxy_config(&proxy);
+        assert!(effective.bypass.iter().any(|entry| entry == "127.0.0.1"));
+        assert!(effective.bypass.iter().any(|entry| entry == "::1"));
+        assert_eq!(
+            effective
+                .bypass
+                .iter()
+                .filter(|entry| entry.as_str() == "localhost")
+                .count(),
+            1
+        );
+        assert!(effective.bypass.iter().any(|entry| entry == "example.test"));
+
+        proxy.use_default_bypass = false;
+        let effective = effective_proxy_config(&proxy);
+        assert_eq!(effective.bypass, proxy.bypass);
     }
 
     #[tokio::test]
