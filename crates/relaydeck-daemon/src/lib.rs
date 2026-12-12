@@ -1,5 +1,7 @@
 //! RelayDeck daemon: the only process that owns proxy state.
 
+pub mod backup;
+pub(crate) mod package_update;
 pub mod runtime;
 pub mod server;
 pub mod state;
@@ -21,6 +23,7 @@ pub struct RunOptions {
 
 pub async fn run(options: RunOptions) -> anyhow::Result<()> {
     let daemon = Daemon::load(options.paths, options.web_dist).await?;
+    daemon.start_pac_server().await?;
     daemon.start_auto().await;
     tokio::spawn(daemon.clone().run_scheduler());
     let shutdown = tokio::signal::ctrl_c();

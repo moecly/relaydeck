@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
@@ -10,7 +10,7 @@ use relaydeck_helper::{HelperClient, HelperRequest};
 use relaydeck_protocol::{
     ApiError, ApiResult, AppConfig, CoreKind, CoreState, CoreStatus, DaemonStatus, Event,
     PingResult, ProfileContent, ProfileCreateRequest, ProfileKind, ProfileUpdateRequest,
-    RenderRequest, RenderResult, Rule, RulesUpdateRequest, SystemProxyConfig,
+    RenderRequest, RenderResult, Rule, RulesUpdateRequest, SystemProxyConfig, SystemProxyMode,
     SystemProxyUpdateRequest, TunConfig, TunUpdateRequest, UpdateState, UpdateStatus,
     WebRuntimeStatus,
 };
@@ -31,7 +31,20 @@ pub struct Daemon {
     pub(crate) update_status: RwLock<UpdateStatus>,
     pub(crate) update_lock: Mutex<()>,
     pub(crate) tun_lock: Mutex<()>,
+    pub(crate) restart_state: Mutex<RestartState>,
+    pub(crate) backup_due: AtomicBool,
+    pub(crate) last_auto_backup: Mutex<Option<Instant>>,
+    pub(crate) pac_url: RwLock<Option<String>>,
+    pub(crate) guard_lock: Mutex<()>,
     pub(crate) web_dist: Option<PathBuf>,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct RestartState {
+    pub(crate) failures: u32,
+    pub(crate) next_attempt: Option<Instant>,
+    pub(crate) started_at: Option<Instant>,
+    pub(crate) last_error: Option<String>,
 }
 
 impl Daemon {
@@ -66,6 +79,11 @@ impl Daemon {
             update_status: RwLock::new(UpdateStatus::default()),
             update_lock: Mutex::new(()),
             tun_lock: Mutex::new(()),
+            restart_state: Mutex::new(RestartState::default()),
+            backup_due: AtomicBool::new(false),
+            last_auto_backup: Mutex::new(None),
+            pac_url: RwLock::new(None),
+            guard_lock: Mutex::new(()),
             web_dist,
         });
         daemon.emit(
@@ -76,9 +94,9 @@ impl Daemon {
     }
 
     pub async fn start_auto(&self) {
-        let auto_start = {
+        let (auto_start, proxy) = {
             let config = self.config.read().await;
-            config.core.auto_start
+            (config.core.auto_start, config.system_proxy.clone())
         };
         if auto_start && let Err(error) = self.start_core().await {
             tracing::warn!(%error, "automatic core start failed");
@@ -87,6 +105,36 @@ impl Daemon {
                 serde_json::json!({"error": error.message}),
             );
         }
+        if proxy.enabled
+            && let Err(error) = self.apply_system_proxy_config(&proxy).await
+        {
+            tracing::warn!(%error, "failed to reapply system proxy on startup");
+            self.emit(
+                "system_proxy.reapply_failed",
+                serde_json::json!({"error": error.message}),
+            );
+        }
+    }
+
+    pub async fn start_pac_server(self: &Arc<Self>) -> anyhow::Result<()> {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+        let address = listener.local_addr()?;
+        let url = format!("http://127.0.0.1:{}/pac", address.port());
+        *self.pac_url.write().await = Some(url.clone());
+        let app = server::pac_router(self.clone());
+        let mut shutdown = self.shutdown_receiver();
+        tokio::spawn(async move {
+            let result = axum::serve(listener, app)
+                .with_graceful_shutdown(async move {
+                    while !*shutdown.borrow() && shutdown.changed().await.is_ok() {}
+                })
+                .await;
+            if let Err(error) = result {
+                tracing::warn!(%error, "PAC server failed");
+            }
+        });
+        self.emit("system_proxy.pac_ready", serde_json::json!({"url": url}));
+        Ok(())
     }
 
     pub fn request_shutdown(&self) {
@@ -170,15 +218,23 @@ impl Daemon {
             .save(&incoming)
             .map_err(|error| ApiError::internal(error.to_string()))?;
         let core_changed = current.core.kind != incoming.core.kind;
+        let apply_needed = core_relevant(&current) != core_relevant(&incoming);
         *current = incoming.clone();
         drop(current);
         if core_changed {
             self.replace_engine(incoming.core.kind).await;
+        } else if apply_needed && let Err(error) = self.apply_runtime_config().await {
+            self.emit(
+                "config.apply_failed",
+                serde_json::json!({"error": error.message}),
+            );
+            return Err(error);
         }
         self.emit(
             "config.updated",
             serde_json::json!({"version": incoming.version}),
         );
+        self.request_backup();
         Ok(incoming.redacted())
     }
 
@@ -259,6 +315,10 @@ impl Daemon {
         drop(core);
         match result {
             Ok(status) => {
+                {
+                    let mut restart = self.restart_state.lock().await;
+                    *restart = RestartState::default();
+                }
                 if config.tun.enabled
                     && let Err(error) = self
                         .call_helper(HelperRequest::Tun {
@@ -323,6 +383,46 @@ impl Daemon {
         self.replay_proxy_selections().await;
         self.emit("core.reloaded", serde_json::json!({"status": status}));
         Ok(status)
+    }
+
+    pub(crate) async fn apply_runtime_config(&self) -> ApiResult<()> {
+        if self.core_status().await.state != CoreState::Running {
+            return Ok(());
+        }
+        let config = self.raw_config().await;
+        let rendered = self
+            .render(RenderRequest {
+                profile_id: None,
+                include_content: false,
+            })
+            .await?;
+        self.store
+            .write_runtime_config(&rendered.yaml)
+            .map_err(|error| ApiError::internal(error.to_string()))?;
+        match self.runtime_client(&config) {
+            Ok(client) => match client
+                .reload_config(&self.paths.runtime_config.display().to_string())
+                .await
+            {
+                Ok(()) => {
+                    self.replay_proxy_selections().await;
+                    self.emit("config.applied", serde_json::json!({"mode": "reload"}));
+                    return Ok(());
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "mihomo rejected runtime config; restarting core");
+                }
+            },
+            Err(error) => {
+                tracing::debug!(%error, "runtime controller unavailable; restarting core");
+            }
+        }
+        let status = self.reload_core().await?;
+        self.emit(
+            "config.applied",
+            serde_json::json!({"mode": "restart", "status": status}),
+        );
+        Ok(())
     }
 
     pub async fn core_status(&self) -> CoreStatus {
@@ -452,6 +552,9 @@ impl Daemon {
         self.store
             .save(&config)
             .map_err(|error| ApiError::internal(error.to_string()))?;
+        drop(config);
+        self.apply_runtime_config().await?;
+        self.request_backup();
         self.emit("profile.selected", serde_json::json!({"id": id}));
         Ok(())
     }
@@ -499,6 +602,8 @@ impl Daemon {
             .write_profile(file, &content)
             .map_err(|error| ApiError::internal(error.to_string()))?;
         drop(config);
+        self.apply_runtime_config().await?;
+        self.request_backup();
         self.emit("profile.content_updated", serde_json::json!({"id": id}));
         Ok(ProfileContent {
             id: id.to_string(),
@@ -523,6 +628,9 @@ impl Daemon {
         self.store
             .save(&config)
             .map_err(|error| ApiError::internal(error.to_string()))?;
+        drop(config);
+        self.apply_runtime_config().await?;
+        self.request_backup();
         self.emit(
             "rules.updated",
             serde_json::json!({"count": request.rules.len()}),
@@ -581,6 +689,7 @@ impl Daemon {
             return Err(error);
         }
         self.emit("tun.updated", serde_json::json!({"enabled": tun.enabled}));
+        self.request_backup();
         Ok(tun)
     }
 
@@ -588,25 +697,45 @@ impl Daemon {
         &self,
         request: SystemProxyUpdateRequest,
     ) -> ApiResult<SystemProxyConfig> {
-        let mut config = self.config.write().await;
+        let mut candidate = self.raw_config().await;
         if let Some(proxy) = request.config {
-            config.system_proxy = proxy;
+            candidate.system_proxy = proxy;
         }
-        config.system_proxy.enabled = request.enabled;
-        let proxy = config.system_proxy.clone();
-        self.call_helper(HelperRequest::SystemProxy {
-            enabled: request.enabled,
-            config: proxy.clone(),
-        })
-        .await?;
+        candidate.system_proxy.enabled = request.enabled;
+        let proxy = candidate.system_proxy.clone();
+        self.apply_system_proxy_config(&proxy).await?;
+        let mut config = self.config.write().await;
+        config.system_proxy = proxy.clone();
         self.store
             .save(&config)
             .map_err(|error| ApiError::internal(error.to_string()))?;
+        drop(config);
         self.emit(
             "system_proxy.updated",
             serde_json::json!({"enabled": proxy.enabled}),
         );
+        self.request_backup();
         Ok(proxy)
+    }
+
+    async fn apply_system_proxy_config(&self, proxy: &SystemProxyConfig) -> ApiResult<()> {
+        let pac_url = if proxy.enabled && proxy.mode == SystemProxyMode::Auto {
+            self.pac_url.read().await.clone()
+        } else {
+            None
+        };
+        if proxy.enabled && proxy.mode == SystemProxyMode::Auto && pac_url.is_none() {
+            return Err(ApiError::new(
+                relaydeck_protocol::ErrorCode::Unavailable,
+                "PAC server is not running",
+            ));
+        }
+        self.call_helper(HelperRequest::SystemProxy {
+            enabled: proxy.enabled,
+            config: proxy.clone(),
+            pac_url,
+        })
+        .await
     }
 
     async fn save_config_and_replace(&self, candidate: &AppConfig) -> ApiResult<()> {
@@ -641,7 +770,7 @@ impl Daemon {
         }
     }
 
-    async fn call_helper(&self, request: HelperRequest) -> ApiResult<()> {
+    pub(crate) async fn call_helper(&self, request: HelperRequest) -> ApiResult<()> {
         let client = HelperClient::new(&self.paths.helper_socket);
         match client.call(&request).await {
             Ok(response) if response.ok => Ok(()),
@@ -727,20 +856,130 @@ impl Daemon {
     }
 
     pub async fn run_scheduler(self: Arc<Self>) {
-        let mut interval = tokio::time::interval(Duration::from_secs(60));
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut next_subscription = Instant::now() + Duration::from_secs(60);
+        let mut next_watchdog = Instant::now() + Duration::from_secs(2);
+        let mut next_update_check = Instant::now() + Duration::from_secs(10);
+        let mut next_backup = Instant::now();
+        let mut next_guard = Instant::now();
         loop {
-            interval.tick().await;
+            tokio::time::sleep(Duration::from_secs(1)).await;
             if *self.shutdown_receiver().borrow() {
                 break;
             }
-            let result = self.update_due_subscriptions().await;
-            if let Err(error) = result {
-                tracing::warn!(%error, "scheduled subscription update failed");
+            let now = Instant::now();
+            if now >= next_watchdog {
+                self.watchdog_tick().await;
+                next_watchdog = now + Duration::from_secs(2);
+            }
+            if now >= next_subscription {
+                if let Err(error) = self.update_due_subscriptions().await {
+                    tracing::warn!(%error, "scheduled subscription update failed");
+                }
+                next_subscription = now + Duration::from_secs(60);
+            }
+            if now >= next_update_check {
+                let updates = self.raw_config().await.updates;
+                if updates.enabled && updates.auto_check {
+                    if let Err(error) = self.check_for_update().await {
+                        tracing::warn!(%error, "automatic update check failed");
+                        self.emit(
+                            "update.check_failed",
+                            serde_json::json!({"error": error.message}),
+                        );
+                    }
+                    next_update_check = now + Duration::from_secs(24 * 60 * 60);
+                } else {
+                    next_update_check = now + Duration::from_secs(10);
+                }
+            }
+            if now >= next_backup {
+                next_backup = now + self.auto_backup_tick().await;
+            }
+            if now >= next_guard {
+                next_guard = now + self.proxy_guard_tick().await;
             }
         }
     }
+
+    async fn watchdog_tick(&self) {
+        let config = self.raw_config().await;
+        if !config.core.auto_restart {
+            return;
+        }
+        let status = self.core_status().await;
+        if status.state == CoreState::Running {
+            let mut restart = self.restart_state.lock().await;
+            if restart.failures > 0 {
+                restart.failures = 0;
+                restart.next_attempt = None;
+                restart.last_error = None;
+            }
+            return;
+        }
+        if status.state != CoreState::Failed {
+            return;
+        }
+        let mut restart = self.restart_state.lock().await;
+        if restart.failures >= MAX_CORE_RESTARTS {
+            return;
+        }
+        if restart
+            .next_attempt
+            .is_some_and(|next| Instant::now() < next)
+        {
+            return;
+        }
+        restart.failures += 1;
+        restart.started_at = Some(Instant::now());
+        restart.next_attempt = None;
+        restart.last_error = status.last_error.clone();
+        let attempt = restart.failures;
+        drop(restart);
+        self.emit(
+            "core.restarting",
+            serde_json::json!({"attempt": attempt, "error": status.last_error}),
+        );
+        if let Err(error) = self.start_core().await {
+            let mut restart = self.restart_state.lock().await;
+            restart.next_attempt = Some(Instant::now() + CORE_RESTART_DELAY);
+            restart.last_error = Some(error.message.clone());
+            let exhausted = restart.failures >= MAX_CORE_RESTARTS;
+            drop(restart);
+            self.emit(
+                "core.restart_failed",
+                serde_json::json!({"attempt": attempt, "error": error.message}),
+            );
+            if exhausted {
+                self.emit(
+                    "core.restart_exhausted",
+                    serde_json::json!({"attempts": attempt}),
+                );
+            }
+        }
+    }
+
+    pub(crate) async fn proxy_guard_tick(&self) -> Duration {
+        let proxy = self.raw_config().await.system_proxy;
+        if !proxy.enabled || !proxy.guard_enabled {
+            return Duration::from_secs(15);
+        }
+        let interval = Duration::from_secs(proxy.guard_interval_secs.clamp(10, 3600));
+        let Ok(_guard) = self.guard_lock.try_lock() else {
+            return Duration::from_secs(1);
+        };
+        if let Err(error) = self.apply_system_proxy_config(&proxy).await {
+            tracing::warn!(%error, "system proxy guard failed");
+            self.emit(
+                "system_proxy.guard_failed",
+                serde_json::json!({"error": error.message}),
+            );
+        }
+        interval
+    }
 }
+
+const CORE_RESTART_DELAY: Duration = Duration::from_secs(3);
+const MAX_CORE_RESTARTS: u32 = 5;
 
 fn slugify(value: &str) -> String {
     let mut slug = String::new();
@@ -757,6 +996,17 @@ fn slugify(value: &str) -> String {
     } else {
         slug.to_string()
     }
+}
+
+fn core_relevant(config: &AppConfig) -> serde_json::Value {
+    serde_json::json!({
+        "core": config.core,
+        "network": config.network,
+        "tun": config.tun,
+        "rules": config.rules,
+        "profiles": config.profiles,
+        "active_profile": config.active_profile,
+    })
 }
 
 pub(crate) fn update_state_label(state: UpdateState) -> &'static str {
@@ -818,5 +1068,76 @@ mod tests {
             .load()
             .expect("load saved config");
         assert!(saved.tun.enabled);
+    }
+
+    #[tokio::test]
+    async fn core_relevant_ignores_non_core_config_changes() {
+        let (_root, daemon) = test_daemon().await;
+        let base = daemon.raw_config().await;
+        let mut candidate = base.clone();
+        candidate.webdav.url = "https://dav.example/backup".to_string();
+        candidate.system_proxy.enabled = true;
+        candidate.updates.auto_check = false;
+        assert_eq!(core_relevant(&base), core_relevant(&candidate));
+        candidate.network.mixed_port = 7899;
+        assert_ne!(core_relevant(&base), core_relevant(&candidate));
+    }
+
+    #[tokio::test]
+    async fn pac_endpoint_serves_the_generated_script() {
+        let (_root, daemon) = test_daemon().await;
+        let mut config = daemon.raw_config().await;
+        config.network.mixed_port = 7899;
+        config.system_proxy.pac_content =
+            "function FindProxyForURL(url, host) { return \"PROXY 127.0.0.1:%mixed-port%\"; }\n"
+                .to_string();
+        daemon.update_config(config).await.expect("update config");
+        let response = server::pac_response(&daemon.raw_config().await);
+        assert!(response.status().is_success());
+        assert_eq!(
+            response
+                .headers()
+                .get(axum::http::header::CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok()),
+            Some("application/x-ns-proxy-autoconfig")
+        );
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("PAC body");
+        let body = String::from_utf8(body.to_vec()).expect("UTF-8 PAC body");
+        assert!(body.contains("127.0.0.1:7899"));
+        assert!(!body.contains("%mixed-port%"));
+    }
+
+    #[tokio::test]
+    async fn pac_server_binds_loopback_when_networking_is_available() {
+        let (_root, daemon) = test_daemon().await;
+        if let Err(error) = daemon.start_pac_server().await {
+            if error.to_string().contains("Operation not permitted") {
+                eprintln!("skipping PAC bind smoke: sandbox denies sockets");
+                return;
+            }
+            panic!("start PAC server: {error}");
+        }
+        let url = daemon.pac_url.read().await.clone().expect("PAC URL");
+        let response = reqwest::Client::new()
+            .get(&url)
+            .send()
+            .await
+            .expect("PAC response");
+        assert!(response.status().is_success());
+        assert!(url.starts_with("http://127.0.0.1:"));
+    }
+
+    #[tokio::test]
+    async fn proxy_guard_respects_minimum_interval_and_disabled_state() {
+        let (_root, daemon) = test_daemon().await;
+        assert_eq!(daemon.proxy_guard_tick().await, Duration::from_secs(15));
+        let mut config = daemon.raw_config().await;
+        config.system_proxy.enabled = true;
+        config.system_proxy.guard_enabled = true;
+        config.system_proxy.guard_interval_secs = 1;
+        daemon.update_config(config).await.expect("update config");
+        assert_eq!(daemon.proxy_guard_tick().await, Duration::from_secs(10));
     }
 }

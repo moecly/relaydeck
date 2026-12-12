@@ -28,6 +28,8 @@ pub enum HelperRequest {
     SystemProxy {
         enabled: bool,
         config: SystemProxyConfig,
+        #[serde(default)]
+        pac_url: Option<String>,
     },
     InstallUserService {
         binary: String,
@@ -36,6 +38,7 @@ pub enum HelperRequest {
     },
     UninstallUserService,
     ServiceStatus,
+    RestartUserService,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -167,14 +170,17 @@ pub async fn dispatch(request: HelperRequest) -> HelperResponse {
             false,
         )),
         HelperRequest::Tun { enabled, config } => apply_tun(enabled, &config).await,
-        HelperRequest::SystemProxy { enabled, config } => {
-            apply_system_proxy(enabled, &config).await
-        }
+        HelperRequest::SystemProxy {
+            enabled,
+            config,
+            pac_url,
+        } => apply_system_proxy(enabled, &config, pac_url.as_deref()).await,
         HelperRequest::InstallUserService { binary, home } => {
             install_user_service(&binary, home.as_deref()).await
         }
         HelperRequest::UninstallUserService => uninstall_user_service().await,
         HelperRequest::ServiceStatus => service_status().await,
+        HelperRequest::RestartUserService => restart_user_service().await,
     };
     match result {
         Ok(response) => response,
@@ -239,9 +245,10 @@ fn interface_exists(device: &str) -> bool {
 pub async fn apply_system_proxy(
     enabled: bool,
     config: &SystemProxyConfig,
+    pac_url: Option<&str>,
 ) -> HelperResult<HelperResponse> {
     let backend = resolve_system_proxy_backend(config.backend)?;
-    let plan = system_proxy_plan(enabled, config, backend);
+    let plan = system_proxy_plan(enabled, config, backend, pac_url)?;
     run_commands(&plan.required).await?;
     for command in &plan.optional {
         if let Err(error) = run_command(command).await {
@@ -297,48 +304,71 @@ fn detect_system_proxy_backend() -> Option<SystemProxyBackend> {
     }
 }
 
-pub fn system_proxy_commands(enabled: bool, config: &SystemProxyConfig) -> Vec<Vec<String>> {
+pub fn system_proxy_commands(
+    enabled: bool,
+    config: &SystemProxyConfig,
+    pac_url: Option<&str>,
+) -> HelperResult<Vec<Vec<String>>> {
     let backend = match config.backend {
         SystemProxyBackend::Auto => {
             detect_system_proxy_backend().unwrap_or(SystemProxyBackend::Gnome)
         }
         backend => backend,
     };
-    system_proxy_plan(enabled, config, backend).required
+    Ok(system_proxy_plan(enabled, config, backend, pac_url)?.required)
 }
 
 fn system_proxy_plan(
     enabled: bool,
     config: &SystemProxyConfig,
     backend: SystemProxyBackend,
-) -> SystemProxyCommandPlan {
+    pac_url: Option<&str>,
+) -> HelperResult<SystemProxyCommandPlan> {
     match backend {
-        SystemProxyBackend::Gnome => SystemProxyCommandPlan {
-            required: gnome_proxy_commands(enabled, config),
+        SystemProxyBackend::Gnome => Ok(SystemProxyCommandPlan {
+            required: gnome_proxy_commands(enabled, config, pac_url)?,
             optional: Vec::new(),
-        },
-        SystemProxyBackend::Kde => kde_proxy_plan(enabled, config),
+        }),
+        SystemProxyBackend::Kde => kde_proxy_plan(enabled, config, pac_url),
         SystemProxyBackend::Auto => unreachable!("auto backend must be resolved first"),
     }
 }
 
-fn gnome_proxy_commands(enabled: bool, config: &SystemProxyConfig) -> Vec<Vec<String>> {
+fn gnome_proxy_commands(
+    enabled: bool,
+    config: &SystemProxyConfig,
+    pac_url: Option<&str>,
+) -> HelperResult<Vec<Vec<String>>> {
     if !enabled {
-        return vec![gsettings("org.gnome.system.proxy", "mode", "none")];
+        return Ok(vec![
+            gsettings("org.gnome.system.proxy", "mode", "none"),
+            gsettings("org.gnome.system.proxy", "autoconfig-url", ""),
+        ]);
     }
-    let http = strip_scheme(&config.http_proxy);
-    let https = strip_scheme(&config.https_proxy);
-    let mode = match config.mode {
-        SystemProxyMode::Manual => "manual",
-        SystemProxyMode::Auto => "auto",
+    let mut commands = match config.mode {
+        SystemProxyMode::Manual => {
+            let http = strip_scheme(&config.http_proxy);
+            let https = strip_scheme(&config.https_proxy);
+            vec![
+                gsettings("org.gnome.system.proxy", "mode", "manual"),
+                gsettings("org.gnome.system.proxy.http", "host", &http.0),
+                gsettings("org.gnome.system.proxy.http", "port", &http.1.to_string()),
+                gsettings("org.gnome.system.proxy.https", "host", &https.0),
+                gsettings("org.gnome.system.proxy.https", "port", &https.1.to_string()),
+            ]
+        }
+        SystemProxyMode::Auto => {
+            let pac_url = pac_url
+                .filter(|url| !url.trim().is_empty())
+                .ok_or_else(|| {
+                    HelperError::Operation("PAC URL is required for automatic system proxy".into())
+                })?;
+            vec![
+                gsettings("org.gnome.system.proxy", "mode", "auto"),
+                gsettings("org.gnome.system.proxy", "autoconfig-url", pac_url),
+            ]
+        }
     };
-    let mut commands = vec![
-        gsettings("org.gnome.system.proxy", "mode", mode),
-        gsettings("org.gnome.system.proxy.http", "host", &http.0),
-        gsettings("org.gnome.system.proxy.http", "port", &http.1.to_string()),
-        gsettings("org.gnome.system.proxy.https", "host", &https.0),
-        gsettings("org.gnome.system.proxy.https", "port", &https.1.to_string()),
-    ];
     if !config.bypass.is_empty() {
         commands.push(gsettings(
             "org.gnome.system.proxy",
@@ -346,29 +376,42 @@ fn gnome_proxy_commands(enabled: bool, config: &SystemProxyConfig) -> Vec<Vec<St
             &gvariant_string_array(&config.bypass),
         ));
     }
-    commands
+    Ok(commands)
 }
 
-fn kde_proxy_plan(enabled: bool, config: &SystemProxyConfig) -> SystemProxyCommandPlan {
+fn kde_proxy_plan(
+    enabled: bool,
+    config: &SystemProxyConfig,
+    pac_url: Option<&str>,
+) -> HelperResult<SystemProxyCommandPlan> {
     let mut required = Vec::new();
     if enabled {
-        let http = strip_scheme(&config.http_proxy);
-        let https = strip_scheme(&config.https_proxy);
-        required.push(kwriteconfig(
-            "ProxyType",
-            match config.mode {
-                SystemProxyMode::Manual => "1",
-                SystemProxyMode::Auto => "4",
-            },
-        ));
-        required.push(kwriteconfig(
-            "httpProxy",
-            &format!("http://{}:{}", http.0, http.1),
-        ));
-        required.push(kwriteconfig(
-            "httpsProxy",
-            &format!("http://{}:{}", https.0, https.1),
-        ));
+        match config.mode {
+            SystemProxyMode::Manual => {
+                let http = strip_scheme(&config.http_proxy);
+                let https = strip_scheme(&config.https_proxy);
+                required.push(kwriteconfig("ProxyType", "1"));
+                required.push(kwriteconfig(
+                    "httpProxy",
+                    &format!("http://{}:{}", http.0, http.1),
+                ));
+                required.push(kwriteconfig(
+                    "httpsProxy",
+                    &format!("http://{}:{}", https.0, https.1),
+                ));
+            }
+            SystemProxyMode::Auto => {
+                let pac_url = pac_url
+                    .filter(|url| !url.trim().is_empty())
+                    .ok_or_else(|| {
+                        HelperError::Operation(
+                            "PAC URL is required for automatic system proxy".into(),
+                        )
+                    })?;
+                required.push(kwriteconfig("ProxyType", "2"));
+                required.push(kwriteconfig("Proxy Config Script", pac_url));
+            }
+        }
         required.push(kwriteconfig("NoProxyFor", &config.bypass.join(",")));
     } else {
         required.push(kwriteconfig("ProxyType", "0"));
@@ -380,7 +423,7 @@ fn kde_proxy_plan(enabled: bool, config: &SystemProxyConfig) -> SystemProxyComma
         "reparseSlaveConfiguration".to_string(),
         String::new(),
     ]];
-    SystemProxyCommandPlan { required, optional }
+    Ok(SystemProxyCommandPlan { required, optional })
 }
 
 fn gsettings(schema: &str, key: &str, value: &str) -> Vec<String> {
@@ -559,6 +602,17 @@ pub async fn uninstall_user_service() -> HelperResult<HelperResponse> {
     Ok(HelperResponse::ok("removed user service", true))
 }
 
+pub async fn restart_user_service() -> HelperResult<HelperResponse> {
+    run_commands(&[vec![
+        "systemctl".to_string(),
+        "--user".to_string(),
+        "restart".to_string(),
+        "relaydeck.service".to_string(),
+    ]])
+    .await?;
+    Ok(HelperResponse::ok("restarted relaydeck.service", true))
+}
+
 pub async fn service_status() -> HelperResult<HelperResponse> {
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
@@ -610,7 +664,7 @@ mod tests {
 
     #[test]
     fn proxy_commands_include_host_and_port() {
-        let commands = system_proxy_commands(true, &gnome_config());
+        let commands = system_proxy_commands(true, &gnome_config(), None).expect("proxy commands");
         let rendered = commands.iter().map(|c| c.join(" ")).collect::<Vec<_>>();
         assert!(rendered.iter().any(|c| c.contains("127.0.0.1")));
         assert!(rendered.iter().any(|c| c.contains("7890")));
@@ -618,13 +672,13 @@ mod tests {
 
     #[test]
     fn disable_proxy_uses_none_mode() {
-        let commands = system_proxy_commands(false, &gnome_config());
+        let commands = system_proxy_commands(false, &gnome_config(), None).expect("proxy commands");
         assert!(commands.iter().any(|c| c.join(" ").contains("mode none")));
     }
 
     #[test]
     fn gnome_ignore_hosts_uses_gvariant_array() {
-        let commands = system_proxy_commands(true, &gnome_config());
+        let commands = system_proxy_commands(true, &gnome_config(), None).expect("proxy commands");
         let ignore = commands
             .iter()
             .find(|command| command.iter().any(|argument| argument == "ignore-hosts"))
@@ -641,7 +695,8 @@ mod tests {
             backend: SystemProxyBackend::Kde,
             ..SystemProxyConfig::default()
         };
-        let plan = system_proxy_plan(true, &config, SystemProxyBackend::Kde);
+        let plan =
+            system_proxy_plan(true, &config, SystemProxyBackend::Kde, None).expect("proxy plan");
         let rendered = plan
             .required
             .iter()
@@ -658,6 +713,62 @@ mod tests {
                 .iter()
                 .any(|command| command.contains("ProxyType 1"))
         );
+    }
+
+    #[test]
+    fn gnome_auto_proxy_uses_autoconfig_url() {
+        let config = SystemProxyConfig {
+            mode: SystemProxyMode::Auto,
+            ..gnome_config()
+        };
+        let commands = system_proxy_commands(true, &config, Some("http://127.0.0.1:3210/pac"))
+            .expect("proxy commands");
+        let rendered = commands.iter().map(|c| c.join(" ")).collect::<Vec<_>>();
+        assert!(rendered.iter().any(|c| c.ends_with("mode auto")));
+        assert!(
+            rendered
+                .iter()
+                .any(|c| c.ends_with("autoconfig-url http://127.0.0.1:3210/pac"))
+        );
+    }
+
+    #[test]
+    fn kde_auto_proxy_uses_proxy_type_two_and_script_url() {
+        let config = SystemProxyConfig {
+            mode: SystemProxyMode::Auto,
+            backend: SystemProxyBackend::Kde,
+            ..SystemProxyConfig::default()
+        };
+        let plan = system_proxy_plan(
+            true,
+            &config,
+            SystemProxyBackend::Kde,
+            Some("http://127.0.0.1:3210/pac"),
+        )
+        .expect("proxy plan");
+        let rendered = plan
+            .required
+            .iter()
+            .map(|command| command.join(" "))
+            .collect::<Vec<_>>();
+        assert!(
+            rendered
+                .iter()
+                .any(|command| command.ends_with("ProxyType 2"))
+        );
+        assert!(rendered.iter().any(|command| {
+            command.contains("Proxy Config Script")
+                && command.ends_with("http://127.0.0.1:3210/pac")
+        }));
+    }
+
+    #[test]
+    fn automatic_proxy_requires_pac_url() {
+        let config = SystemProxyConfig {
+            mode: SystemProxyMode::Auto,
+            ..gnome_config()
+        };
+        assert!(system_proxy_commands(true, &config, None).is_err());
     }
 
     #[test]

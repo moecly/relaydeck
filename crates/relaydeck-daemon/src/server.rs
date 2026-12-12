@@ -284,6 +284,37 @@ fn api_router() -> Router<Arc<Daemon>> {
         .route("/events", get(http_events))
 }
 
+pub fn pac_router(daemon: Arc<Daemon>) -> Router {
+    Router::new()
+        .route("/pac", get(http_pac))
+        .with_state(daemon)
+}
+
+async fn http_pac(State(daemon): State<Arc<Daemon>>) -> impl IntoResponse {
+    let config = daemon.raw_config().await;
+    pac_response(&config)
+}
+
+pub(crate) fn pac_response(config: &AppConfig) -> Response {
+    let mixed_port = config.network.mixed_port.to_string();
+    let socks_port = config.network.socks_port.to_string();
+    let http_port = config.network.http_port.to_string();
+    let body = config
+        .system_proxy
+        .pac_content
+        .replace("%mixed-port%", &mixed_port)
+        .replace("%socks-port%", &socks_port)
+        .replace("%http-port%", &http_port);
+    (
+        [(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/x-ns-proxy-autoconfig"),
+        )],
+        body,
+    )
+        .into_response()
+}
+
 async fn handle_rpc(daemon: Arc<Daemon>, request: RpcRequest) -> RpcResponse {
     let id = request.id;
     match dispatch_rpc(&daemon, request).await {

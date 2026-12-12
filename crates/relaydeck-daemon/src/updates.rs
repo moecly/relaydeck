@@ -4,12 +4,16 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use chrono::Utc;
+use relaydeck_helper::HelperRequest;
 use relaydeck_protocol::{ApiError, ApiResult, UpdateManifest, UpdateState, UpdateStatus};
 use sha2::{Digest, Sha256};
 use tokio_stream::StreamExt;
 use uuid::Uuid;
 
 use crate::Daemon;
+use crate::package_update::{
+    has_manifest, install_package, rollback_package, stage_package, user_prefix,
+};
 
 const MAX_UPDATE_BYTES: usize = 512 * 1024 * 1024;
 
@@ -65,21 +69,55 @@ impl Daemon {
             }
         };
         let current = env!("CARGO_PKG_VERSION");
+        if !channel_matches(&manifest.channel, &config.updates.channel) {
+            let message = format!(
+                "update manifest channel '{}' does not match configured channel '{}'",
+                manifest.channel, config.updates.channel
+            );
+            self.fail_update(&message).await;
+            self.emit(
+                "update.check_failed",
+                serde_json::json!({"error": message, "channel": manifest.channel}),
+            );
+            return Err(ApiError::new(
+                relaydeck_protocol::ErrorCode::Update,
+                message,
+            ));
+        }
+        let package_kind = if manifest.package_kind.is_empty() {
+            "binary".to_string()
+        } else {
+            manifest.package_kind.clone()
+        };
+        let (download_url, sha256) = if package_kind.eq_ignore_ascii_case("tar.gz") {
+            let download_url = if manifest.package_url.is_empty() {
+                manifest.download_url.clone()
+            } else {
+                manifest.package_url.clone()
+            };
+            (download_url, manifest.package_sha256.clone())
+        } else if manifest.download_url.is_empty() {
+            (manifest.package_url.clone(), manifest.sha256.clone())
+        } else {
+            (manifest.download_url.clone(), manifest.sha256.clone())
+        };
         let mut status = self.update_status.write().await;
         status.current_version = current.to_string();
         status.channel = config.updates.channel.clone();
         status.last_checked = Some(Utc::now());
         status.error = None;
-        if manifest.version != current {
+        if version_is_newer(&manifest.version, current) {
             status.state = UpdateState::Available;
-            status.available_version = Some(manifest.version);
-            status.download_url = Some(manifest.download_url);
-            status.sha256 = Some(manifest.sha256);
-            status.notes = Some(manifest.notes);
+            status.available_version = Some(manifest.version.clone());
+            status.download_url = Some(download_url.clone());
+            status.package_kind = package_kind.clone();
+            status.sha256 = Some(sha256.clone());
+            status.notes = Some(manifest.notes.clone());
         } else {
             status.state = UpdateState::UpToDate;
             status.available_version = None;
             status.download_url = None;
+            status.package_kind = package_kind;
             status.sha256 = None;
             status.notes = None;
         }
@@ -176,6 +214,68 @@ impl Daemon {
             self.fail_update(&error.to_string()).await;
             return Err(ApiError::internal(error.to_string()));
         }
+        if status.package_kind.eq_ignore_ascii_case("tar.gz") {
+            if expected_sha.as_deref().unwrap_or("").is_empty() {
+                let message =
+                    "full update packages require package_sha256 in the manifest".to_string();
+                self.fail_update(&message).await;
+                return Err(ApiError::new(
+                    relaydeck_protocol::ErrorCode::Update,
+                    message,
+                ));
+            }
+            let archive_path =
+                updates_dir.join(format!("relaydeck-{}.tar.gz", safe_version(&version)));
+            if let Err(error) = write_staged_file(&archive_path, &bytes, 0o600) {
+                let message = format!("failed to stage update package: {error}");
+                self.fail_update(&message).await;
+                return Err(ApiError::internal(message));
+            }
+            let staging = updates_dir.join(format!(
+                "staging-{}-{}",
+                safe_version(&version),
+                &Uuid::new_v4().to_string()[..8]
+            ));
+            let package_root = match stage_package(&archive_path, &staging) {
+                Ok(root) => root,
+                Err(error) => {
+                    let _ = fs::remove_file(&archive_path);
+                    let _ = fs::remove_dir_all(&staging);
+                    let message = format!("failed to extract update package: {error}");
+                    self.fail_update(&message).await;
+                    return Err(ApiError::new(
+                        relaydeck_protocol::ErrorCode::Update,
+                        message,
+                    ));
+                }
+            };
+            let _ = fs::remove_file(&archive_path);
+            {
+                let mut current = self.update_status.write().await;
+                current.state = UpdateState::Ready;
+                current.error = None;
+                current.staged_path = Some(package_root.display().to_string());
+                current.backup_path = None;
+                current.restart_required = false;
+                current.notes = Some(format!(
+                    "package {} staged at {}",
+                    version,
+                    package_root.display()
+                ));
+            }
+            self.emit(
+                "update.ready",
+                serde_json::json!({
+                    "version": version,
+                    "path": package_root.display().to_string(),
+                    "package_kind": "tar.gz"
+                }),
+            );
+            if self.raw_config().await.updates.auto_install {
+                return self.install_staged_locked().await;
+            }
+            return Ok(self.update_status.read().await.clone());
+        }
         let path = updates_dir.join(format!("relaydeck-{}", safe_version(&version)));
         if let Err(error) = write_staged_update(&path, &bytes) {
             let message = format!("failed to stage update: {error}");
@@ -209,13 +309,14 @@ impl Daemon {
     }
 
     async fn install_staged_locked(&self) -> ApiResult<UpdateStatus> {
-        let staged_path = self
-            .update_status
-            .read()
-            .await
+        let status = self.update_status.read().await.clone();
+        let staged_path = status
             .staged_path
             .clone()
             .ok_or_else(|| ApiError::bad_request("no staged update is available"))?;
+        if status.package_kind.eq_ignore_ascii_case("tar.gz") {
+            return self.install_package_locked(&status, &staged_path).await;
+        }
         let staged = PathBuf::from(&staged_path);
         if !staged.is_file() {
             return Err(ApiError::bad_request(format!(
@@ -253,11 +354,138 @@ impl Daemon {
                 "restart_required": true
             }),
         );
+        self.finish_install_restart().await
+    }
+
+    async fn install_package_locked(
+        &self,
+        status: &UpdateStatus,
+        staged_path: &str,
+    ) -> ApiResult<UpdateStatus> {
+        let staged = PathBuf::from(staged_path);
+        if !staged.is_dir() {
+            return Err(ApiError::bad_request(format!(
+                "staged package does not exist: {staged_path}"
+            )));
+        }
+        let prefix = user_prefix().map_err(|error| {
+            ApiError::new(relaydeck_protocol::ErrorCode::Update, error.to_string())
+        })?;
+        let version = status
+            .available_version
+            .clone()
+            .unwrap_or_else(|| "unknown".to_string());
+        let backup = self.paths.data_dir.join("updates").join(format!(
+            "backup-{}-{}",
+            safe_version(&version),
+            &Uuid::new_v4().to_string()[..8]
+        ));
+        let manifest = match install_package(&staged, &prefix, &backup, &version) {
+            Ok(manifest) => manifest,
+            Err(error) => {
+                let message = format!("full package install failed: {error}");
+                self.fail_update(&message).await;
+                return Err(ApiError::new(
+                    relaydeck_protocol::ErrorCode::Update,
+                    message,
+                ));
+            }
+        };
+        {
+            let mut current = self.update_status.write().await;
+            current.state = UpdateState::Ready;
+            current.error = None;
+            current.backup_path = Some(backup.display().to_string());
+            current.restart_required = true;
+            current.notes = Some(format!(
+                "installed {} files into {}; restart required; backup at {}",
+                manifest.entries.len(),
+                prefix.display(),
+                backup.display()
+            ));
+        }
+        self.emit(
+            "update.installed",
+            serde_json::json!({
+                "prefix": prefix.display().to_string(),
+                "backup": backup.display().to_string(),
+                "files": manifest.entries.len(),
+                "package_kind": "tar.gz",
+                "restart_required": true
+            }),
+        );
+        self.finish_install_restart().await
+    }
+
+    async fn finish_install_restart(&self) -> ApiResult<UpdateStatus> {
+        let auto_restart = self.raw_config().await.updates.auto_restart;
+        if !auto_restart {
+            return Ok(self.update_status.read().await.clone());
+        }
+        match self.call_helper(HelperRequest::RestartUserService).await {
+            Ok(()) => {
+                let mut current = self.update_status.write().await;
+                current.restart_required = false;
+                current.notes = Some(format!(
+                    "{}; relaydeck.service restarted",
+                    current.notes.clone().unwrap_or_default()
+                ));
+            }
+            Err(error) => {
+                let message = format!(
+                    "installed, but the user service restart failed: {}; restart relaydeck.service manually",
+                    error.message
+                );
+                tracing::warn!(%error, "automatic user service restart failed");
+                let mut current = self.update_status.write().await;
+                current.error = Some(message.clone());
+                self.emit(
+                    "update.restart_failed",
+                    serde_json::json!({"error": message}),
+                );
+            }
+        }
         Ok(self.update_status.read().await.clone())
     }
 
     pub async fn rollback_update(&self) -> ApiResult<UpdateStatus> {
         let _guard = self.update_lock.lock().await;
+        let status = self.update_status.read().await.clone();
+        if let Some(backup) = status.backup_path.as_deref()
+            && Path::new(backup).is_dir()
+            && has_manifest(Path::new(backup))
+        {
+            let prefix = user_prefix().map_err(|error| {
+                ApiError::new(relaydeck_protocol::ErrorCode::Update, error.to_string())
+            })?;
+            if let Err(error) = rollback_package(Path::new(backup), &prefix) {
+                let message = format!("full package rollback failed: {error}");
+                self.fail_update(&message).await;
+                return Err(ApiError::new(
+                    relaydeck_protocol::ErrorCode::Update,
+                    message,
+                ));
+            }
+            {
+                let mut current = self.update_status.write().await;
+                current.state = UpdateState::Ready;
+                current.error = None;
+                current.restart_required = true;
+                current.notes = Some(format!(
+                    "rolled back package from {}; restart required",
+                    backup
+                ));
+            }
+            self.emit(
+                "update.rolled_back",
+                serde_json::json!({
+                    "backup": backup,
+                    "package_kind": "tar.gz",
+                    "restart_required": true
+                }),
+            );
+            return Ok(self.update_status.read().await.clone());
+        }
         let target = std::env::current_exe().map_err(|error| {
             ApiError::internal(format!("cannot resolve current executable: {error}"))
         })?;
@@ -323,12 +551,32 @@ fn safe_version(version: &str) -> String {
     }
 }
 
+fn channel_matches(manifest: &str, configured: &str) -> bool {
+    manifest.trim().is_empty() || manifest.eq_ignore_ascii_case(configured.trim())
+}
+
+fn version_is_newer(candidate: &str, current: &str) -> bool {
+    let candidate_text = candidate.trim().trim_start_matches('v');
+    let current_text = current.trim().trim_start_matches('v');
+    match (
+        semver::Version::parse(candidate_text),
+        semver::Version::parse(current_text),
+    ) {
+        (Ok(candidate), Ok(current)) => candidate > current,
+        _ => candidate_text > current_text,
+    }
+}
+
 fn write_staged_update(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_staged_file(path, bytes, 0o755)
+}
+
+fn write_staged_file(path: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
     let parent = path
         .parent()
         .ok_or_else(|| io::Error::other("staged update path has no parent"))?;
     fs::create_dir_all(parent)?;
-    let temp = stage_bytes(path, bytes, 0o755)?;
+    let temp = stage_bytes(path, bytes, mode)?;
     if let Err(error) = fs::rename(&temp, path) {
         let _ = fs::remove_file(&temp);
         return Err(error);
@@ -456,5 +704,20 @@ mod tests {
         assert_eq!(safe_version("../../evil"), ".._.._evil");
         assert_eq!(safe_version(".."), "unknown");
         assert_eq!(safe_version("v1.2.3"), "v1.2.3");
+    }
+
+    #[test]
+    fn channel_filter_accepts_empty_and_matching_channels() {
+        assert!(channel_matches("", "stable"));
+        assert!(channel_matches("STABLE", "stable"));
+        assert!(!channel_matches("beta", "stable"));
+    }
+
+    #[test]
+    fn semver_comparison_requires_a_strictly_newer_version() {
+        assert!(version_is_newer("0.2.0", "0.1.0"));
+        assert!(version_is_newer("v0.1.1", "0.1.0"));
+        assert!(!version_is_newer("0.1.0", "0.1.0"));
+        assert!(!version_is_newer("0.0.9", "0.1.0"));
     }
 }

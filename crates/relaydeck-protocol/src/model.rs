@@ -754,6 +754,8 @@ pub struct UpdateStatus {
     pub available_version: Option<String>,
     pub channel: String,
     pub download_url: Option<String>,
+    #[serde(default)]
+    pub package_kind: String,
     pub sha256: Option<String>,
     pub notes: Option<String>,
     pub last_checked: Option<DateTime<Utc>>,
@@ -774,6 +776,7 @@ impl Default for UpdateStatus {
             available_version: None,
             channel: default_update_channel(),
             download_url: None,
+            package_kind: "binary".to_string(),
             sha256: None,
             notes: None,
             last_checked: None,

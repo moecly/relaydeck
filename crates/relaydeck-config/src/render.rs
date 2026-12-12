@@ -38,7 +38,7 @@ pub fn render_mihomo_config(inputs: &RenderInputs) -> Result<RenderedConfig> {
 
     apply_rules(&mut config, &inputs.app);
     apply_control_plane(&mut config, &inputs.app);
-    apply_tun(&mut config, &inputs.app);
+    apply_tun(&mut config, &inputs.app)?;
 
     if config.get("proxies").is_none() {
         warnings.push("profile has no proxies; the generated config will not route traffic".into());
@@ -177,14 +177,34 @@ fn apply_control_plane(config: &mut Mapping, app: &AppConfig) {
     }
 }
 
-fn apply_tun(config: &mut Mapping, app: &AppConfig) {
+fn apply_tun(config: &mut Mapping, app: &AppConfig) -> Result<()> {
     let mut tun = Mapping::new();
     let source = &app.tun;
+    validate_route_exclude_address(&source.route_exclude_address)?;
     insert(&mut tun, "enable", Value::Bool(source.enabled));
     insert(&mut tun, "stack", Value::String(source.stack.clone()));
     insert(&mut tun, "device", Value::String(source.device.clone()));
     insert(&mut tun, "auto-route", Value::Bool(source.auto_route));
     insert(&mut tun, "strict-route", Value::Bool(source.strict_route));
+    insert(&mut tun, "auto-redirect", Value::Bool(source.auto_redirect));
+    insert(
+        &mut tun,
+        "auto-detect-interface",
+        Value::Bool(source.auto_detect_interface),
+    );
+    if !source.route_exclude_address.is_empty() {
+        insert(
+            &mut tun,
+            "route-exclude-address",
+            Value::Sequence(
+                source
+                    .route_exclude_address
+                    .iter()
+                    .map(|value| Value::String(value.clone()))
+                    .collect(),
+            ),
+        );
+    }
     if source.dns_hijack {
         insert(
             &mut tun,
@@ -196,6 +216,37 @@ fn apply_tun(config: &mut Mapping, app: &AppConfig) {
         insert(&mut tun, "mtu", Value::from(source.mtu));
     }
     config.insert(Value::String("tun".into()), Value::Mapping(tun));
+    Ok(())
+}
+
+fn validate_route_exclude_address(values: &[String]) -> Result<()> {
+    use std::net::IpAddr;
+    for value in values {
+        let value = value.trim();
+        let (address, prefix) = match value.split_once('/') {
+            Some((address, prefix)) => (address, Some(prefix)),
+            None => (value, None),
+        };
+        let address: IpAddr = address.parse().map_err(|_| {
+            ConfigError::Invalid(format!(
+                "route-exclude-address is not an IP address: {value}"
+            ))
+        })?;
+        if let Some(prefix) = prefix {
+            let prefix: u8 = prefix.parse().map_err(|_| {
+                ConfigError::Invalid(format!(
+                    "route-exclude-address has an invalid prefix: {value}"
+                ))
+            })?;
+            let maximum = if address.is_ipv4() { 32 } else { 128 };
+            if prefix > maximum {
+                return Err(ConfigError::Invalid(format!(
+                    "route-exclude-address prefix exceeds /{maximum}: {value}"
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn insert(mapping: &mut Mapping, key: &str, value: Value) {
@@ -466,5 +517,38 @@ mod tests {
             value["tun"]["dns-hijack"][0],
             Value::String("any:53".into())
         );
+    }
+
+    #[test]
+    fn tun_render_includes_linux_daily_fields() {
+        let mut app = AppConfig::default();
+        app.tun.enabled = true;
+        app.tun.auto_redirect = true;
+        app.tun.auto_detect_interface = false;
+        app.tun.route_exclude_address = vec!["192.168.0.0/16".into(), "2001:db8::/32".into()];
+        let rendered =
+            render_from_parts(&app, &profile(), "proxies: []\n", "", "").expect("render succeeds");
+        let value: Value = serde_yaml_ng::from_str(&rendered.yaml).expect("valid yaml");
+        assert_eq!(value["tun"]["auto-redirect"], Value::Bool(true));
+        assert_eq!(value["tun"]["auto-detect-interface"], Value::Bool(false));
+        assert_eq!(
+            value["tun"]["route-exclude-address"][0],
+            Value::String("192.168.0.0/16".into())
+        );
+        assert_eq!(
+            value["tun"]["route-exclude-address"][1],
+            Value::String("2001:db8::/32".into())
+        );
+    }
+
+    #[test]
+    fn tun_render_rejects_invalid_route_exclude_address() {
+        let mut app = AppConfig::default();
+        app.tun.route_exclude_address = vec!["not-a-cidr".into()];
+        assert!(render_from_parts(&app, &profile(), "proxies: []\n", "", "").is_err());
+        app.tun.route_exclude_address = vec!["10.0.0.0/33".into()];
+        assert!(render_from_parts(&app, &profile(), "proxies: []\n", "", "").is_err());
+        app.tun.route_exclude_address = vec!["10.0.0.1".into()];
+        assert!(render_from_parts(&app, &profile(), "proxies: []\n", "", "").is_ok());
     }
 }
