@@ -1,9 +1,10 @@
 use relaydeck_protocol::{
-    ApiError, ApiResult, BackupBundle, WebDavBackupRequest, WebDavConfig, WebDavRestoreRequest,
+    ApiError, ApiResult, BackupEnvelope, WebDavBackupRequest, WebDavConfig, WebDavRestoreRequest,
 };
 use reqwest::Client;
 
 use crate::Daemon;
+use crate::backup_crypto::{decrypt_bundle, encrypt_bundle};
 
 const BACKUP_FILE: &str = "relaydeck-backup.json";
 
@@ -12,6 +13,9 @@ impl Daemon {
         let mut config = self.config.write().await;
         if incoming.password == "***redacted***" {
             incoming.password = config.webdav.password.clone();
+        }
+        if incoming.backup_passphrase == "***redacted***" {
+            incoming.backup_passphrase = config.webdav.backup_passphrase.clone();
         }
         config.webdav = incoming.clone();
         self.store
@@ -37,13 +41,20 @@ impl Daemon {
             .store
             .backup_bundle(&config)
             .map_err(|error| ApiError::internal(error.to_string()))?;
-        let body = serde_json::to_vec_pretty(&bundle)
+        let envelope = encrypt_bundle(
+            &bundle,
+            &config.webdav.backup_passphrase,
+            config.webdav.backup_kdf_iterations,
+        )?;
+        let body = serde_json::to_vec_pretty(&envelope)
             .map_err(|error| ApiError::internal(error.to_string()))?;
         if request.dry_run {
             return Ok(serde_json::json!({
                 "dry_run": true,
                 "url": url,
                 "bytes": body.len(),
+                "encrypted": true,
+                "kdf": envelope.kdf,
             }));
         }
         let response = self
@@ -87,10 +98,29 @@ impl Daemon {
                 format!("WebDAV restore returned HTTP {}", response.status()),
             ));
         }
-        let bundle: BackupBundle = response
+        let envelope: BackupEnvelope = response
             .json()
             .await
             .map_err(|error| ApiError::bad_request(format!("invalid backup bundle: {error}")))?;
+        let encrypted = matches!(envelope, BackupEnvelope::Encrypted(_));
+        let mut bundle = match envelope {
+            BackupEnvelope::Legacy(bundle) => *bundle,
+            BackupEnvelope::Encrypted(envelope) => {
+                decrypt_bundle(&envelope, &config.webdav.backup_passphrase)?
+            }
+        };
+        let previous = self.raw_config().await;
+        let previous_bundle = self
+            .store
+            .backup_bundle(&previous)
+            .map_err(|error| ApiError::internal(error.to_string()))?;
+        let previous_profile_files = self
+            .store
+            .profile_files()
+            .map_err(|error| ApiError::internal(error.to_string()))?;
+        let previous_core_running =
+            self.core_status().await.state == relaydeck_protocol::CoreState::Running;
+        bundle.config = preserve_local_secrets(bundle.config, &previous);
         self.store
             .restore_bundle(&bundle)
             .map_err(|error| ApiError::internal(error.to_string()))?;
@@ -98,9 +128,98 @@ impl Daemon {
             .store
             .load()
             .map_err(|error| ApiError::internal(error.to_string()))?;
-        *self.config.write().await = restored;
+        *self.config.write().await = restored.clone();
+        if let Err(error) = self
+            .apply_restored_config(&restored, &previous, previous_core_running)
+            .await
+        {
+            if let Err(rollback) = self.store.restore_bundle(&previous_bundle) {
+                tracing::error!(
+                    %rollback,
+                    "failed to restore previous config files after WebDAV apply failure"
+                );
+            }
+            match self.store.profile_files() {
+                Ok(files) => {
+                    for file in files {
+                        if !previous_profile_files.contains(&file)
+                            && let Err(rollback) = self.store.delete_profile(&file)
+                        {
+                            tracing::error!(
+                                %rollback,
+                                path = %file,
+                                "failed to remove profile introduced by failed WebDAV restore"
+                            );
+                        }
+                    }
+                }
+                Err(rollback) => {
+                    tracing::error!(
+                        %rollback,
+                        "failed to list profiles after WebDAV restore rollback"
+                    );
+                }
+            }
+            *self.config.write().await = previous.clone();
+            if let Err(restore_error) = self
+                .apply_restored_config(&previous, &restored, previous_core_running)
+                .await
+            {
+                tracing::error!(%restore_error, "failed to re-apply previous config after WebDAV failure");
+            }
+            return Err(error);
+        }
         self.emit("webdav.restore", serde_json::json!({"url": url}));
-        Ok(serde_json::json!({"ok": true, "url": url}))
+        self.request_backup();
+        Ok(serde_json::json!({"ok": true, "url": url, "encrypted": encrypted}))
+    }
+
+    async fn apply_restored_config(
+        &self,
+        restored: &relaydeck_protocol::AppConfig,
+        previous: &relaydeck_protocol::AppConfig,
+        previous_core_running: bool,
+    ) -> ApiResult<()> {
+        let core_kind_changed = restored.core.kind != previous.core.kind;
+        if core_kind_changed {
+            self.replace_engine(restored.core.kind).await;
+            if previous_core_running {
+                self.start_core().await?;
+                if !restored.tun.enabled && previous.tun.enabled {
+                    self.call_helper(relaydeck_helper::HelperRequest::Tun {
+                        enabled: false,
+                        config: restored.tun.clone(),
+                    })
+                    .await?;
+                }
+            } else if previous.tun.enabled && !restored.tun.enabled {
+                self.call_helper(relaydeck_helper::HelperRequest::Tun {
+                    enabled: false,
+                    config: restored.tun.clone(),
+                })
+                .await?;
+            }
+        } else if previous_core_running {
+            self.apply_runtime_config().await?;
+            if restored.tun.enabled || previous.tun.enabled {
+                self.call_helper(relaydeck_helper::HelperRequest::Tun {
+                    enabled: restored.tun.enabled,
+                    config: restored.tun.clone(),
+                })
+                .await?;
+            }
+        } else if previous.tun.enabled && !restored.tun.enabled {
+            self.call_helper(relaydeck_helper::HelperRequest::Tun {
+                enabled: false,
+                config: restored.tun.clone(),
+            })
+            .await?;
+        }
+        if restored.system_proxy.enabled || previous.system_proxy.enabled {
+            self.apply_system_proxy_config(&restored.system_proxy)
+                .await?;
+        }
+        Ok(())
     }
 
     async fn webdav_request(
@@ -119,6 +238,17 @@ impl Daemon {
         }
         Ok(request)
     }
+}
+
+fn preserve_local_secrets(
+    mut restored: relaydeck_protocol::AppConfig,
+    previous: &relaydeck_protocol::AppConfig,
+) -> relaydeck_protocol::AppConfig {
+    restored.core.api_secret = previous.core.api_secret.clone();
+    restored.web.token = previous.web.token.clone();
+    restored.webdav.password = previous.webdav.password.clone();
+    restored.webdav.backup_passphrase = previous.webdav.backup_passphrase.clone();
+    restored
 }
 
 fn remote_url(config: &WebDavConfig) -> ApiResult<String> {
@@ -144,6 +274,25 @@ fn webdav_error(error: reqwest::Error) -> ApiError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restore_keeps_local_control_plane_secrets() {
+        let mut previous = relaydeck_protocol::AppConfig::default();
+        previous.core.api_secret = "local-api".into();
+        previous.web.token = "local_web_token".into();
+        previous.webdav.password = "local_dav_password".into();
+        previous.webdav.backup_passphrase = "local_backup_passphrase".into();
+        let mut restored = relaydeck_protocol::AppConfig::default();
+        restored.core.api_secret = "remote-api".into();
+        restored.web.token = "***redacted***".into();
+        restored.webdav.password = "***redacted***".into();
+        restored.webdav.backup_passphrase = "***redacted***".into();
+        let merged = preserve_local_secrets(restored, &previous);
+        assert_eq!(merged.core.api_secret, "local-api");
+        assert_eq!(merged.web.token, "local_web_token");
+        assert_eq!(merged.webdav.password, "local_dav_password");
+        assert_eq!(merged.webdav.backup_passphrase, "local_backup_passphrase");
+    }
 
     #[test]
     fn remote_url_joins_without_double_slashes() {

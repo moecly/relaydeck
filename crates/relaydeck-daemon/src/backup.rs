@@ -84,9 +84,10 @@ impl Daemon {
     }
 
     fn write_local_backup(&self, config: &relaydeck_protocol::AppConfig) -> ApiResult<PathBuf> {
+        let snapshot = config.redacted();
         let bundle = self
             .store
-            .backup_bundle(config)
+            .backup_bundle(&snapshot)
             .map_err(|error| relaydeck_protocol::ApiError::internal(error.to_string()))?;
         let bytes = serde_json::to_vec_pretty(&bundle)
             .map_err(|error| relaydeck_protocol::ApiError::internal(error.to_string()))?;
@@ -206,6 +207,7 @@ mod tests {
         let mut config = daemon.raw_config().await;
         config.webdav.auto_backup = true;
         config.webdav.url.clear();
+        config.webdav.backup_passphrase = "snapshot-secret".to_string();
         daemon.update_config(config).await.expect("update config");
         let wait = daemon.auto_backup_tick().await;
         assert!(wait >= Duration::from_secs(60));
@@ -216,6 +218,12 @@ mod tests {
             serde_json::from_slice(&fs::read(&snapshots[0]).expect("read snapshot"))
                 .expect("valid snapshot");
         assert_eq!(value["version"], 1);
+        assert_eq!(value["config"]["core"]["api_secret"], "***redacted***");
+        assert_eq!(value["config"]["web"]["token"], "***redacted***");
+        assert_eq!(
+            value["config"]["webdav"]["backup_passphrase"],
+            "***redacted***"
+        );
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

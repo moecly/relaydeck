@@ -1592,6 +1592,7 @@ dependencies = [
  "serde_yaml_ng",
  "tempfile",
  "thiserror",
+ "tracing",
  "uuid",
 ]
 
@@ -1612,6 +1613,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "axum",
+ "base64 0.22.1",
  "chrono",
  "clap",
  "flate2",
@@ -1621,6 +1623,7 @@ dependencies = [
  "relaydeck-protocol",
  "relaydeck-runtime",
  "reqwest",
+ "ring",
  "semver",
  "serde",
  "serde_json",

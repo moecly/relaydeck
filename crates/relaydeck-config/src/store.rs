@@ -91,6 +91,20 @@ impl ConfigStore {
         Ok(())
     }
 
+    pub fn profile_files(&self) -> Result<Vec<String>> {
+        let mut files = Vec::new();
+        for entry in fs::read_dir(&self.paths.profiles_dir)? {
+            let entry = entry?;
+            if entry.file_type()?.is_file()
+                && let Some(name) = entry.file_name().to_str()
+            {
+                files.push(name.to_string());
+            }
+        }
+        files.sort();
+        Ok(files)
+    }
+
     pub fn backup_bundle(&self, config: &AppConfig) -> Result<relaydeck_protocol::BackupBundle> {
         let mut profiles = std::collections::BTreeMap::new();
         for profile in &config.profiles {
@@ -115,10 +129,48 @@ impl ConfigStore {
                 bundle.version
             )));
         }
-        for (file, content) in &bundle.profiles {
-            self.write_profile(file, content)?;
+        self.paths.ensure()?;
+        let _lock = self.lock_exclusive()?;
+        let mut previous_profiles = Vec::with_capacity(bundle.profiles.len());
+        for file in bundle.profiles.keys() {
+            let path = self.paths.profile_path(file)?;
+            let previous = match fs::read(&path) {
+                Ok(bytes) => Some(bytes),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(error) => return Err(ConfigError::Io(error)),
+            };
+            previous_profiles.push((path, previous));
         }
-        self.save(&bundle.config)
+        let previous_config = match fs::read(&self.paths.config_file) {
+            Ok(bytes) => Some(bytes),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(ConfigError::Io(error)),
+        };
+        let mut written = 0usize;
+        for (file, content) in &bundle.profiles {
+            let path = self.paths.profile_path(file)?;
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            if let Err(error) = atomic_write(&path, content.as_bytes()) {
+                restore_profile_snapshots(&previous_profiles[..written]);
+                return Err(error);
+            }
+            written += 1;
+        }
+        let yaml = match serde_yaml_ng::to_string(&bundle.config) {
+            Ok(yaml) => yaml,
+            Err(error) => {
+                restore_profile_snapshots(&previous_profiles[..written]);
+                return Err(error.into());
+            }
+        };
+        if let Err(error) = atomic_write(&self.paths.config_file, yaml.as_bytes()) {
+            restore_profile_snapshots(&previous_profiles[..written]);
+            restore_optional_file(&self.paths.config_file, previous_config.as_deref());
+            return Err(error);
+        }
+        Ok(())
     }
 
     pub fn write_runtime_config(&self, yaml: &str) -> Result<()> {
@@ -197,9 +249,33 @@ fn atomic_write(path: &Path, content: &[u8]) -> Result<()> {
     Ok(())
 }
 
+fn restore_profile_snapshots(snapshots: &[(std::path::PathBuf, Option<Vec<u8>>)]) {
+    for (path, previous) in snapshots.iter().rev() {
+        restore_optional_file(path, previous.as_deref());
+    }
+}
+
+fn restore_optional_file(path: &Path, previous: Option<&[u8]>) {
+    match previous {
+        Some(bytes) => {
+            if let Err(error) = atomic_write(path, bytes) {
+                tracing::error!(%error, path = %path.display(), "failed to roll back restored file");
+            }
+        }
+        None => {
+            if let Err(error) = fs::remove_file(path)
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                tracing::error!(%error, path = %path.display(), "failed to remove restored file");
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeMap;
     use tempfile::TempDir;
 
     fn test_store() -> (TempDir, ConfigStore) {
@@ -242,5 +318,41 @@ mod tests {
             store.read_profile("profile.yaml").expect("read profile"),
             "second"
         );
+    }
+
+    #[test]
+    fn profile_files_lists_persisted_profiles() {
+        let (_root, store) = test_store();
+        store.write_profile("b.yaml", "b").expect("write b");
+        store.write_profile("a.yaml", "a").expect("write a");
+        assert_eq!(
+            store.profile_files().expect("list profiles"),
+            vec!["a.yaml".to_string(), "b.yaml".to_string()]
+        );
+    }
+
+    #[test]
+    fn restore_bundle_rolls_back_profiles_when_a_later_file_fails() {
+        let (_root, store) = test_store();
+        let mut config = AppConfig::default();
+        config.web.token = "seed-token".into();
+        store.save(&config).expect("save config");
+        store.write_profile("a.yaml", "original-a").expect("seed a");
+        std::fs::create_dir_all(store.paths().profile_path("z.yaml").expect("path"))
+            .expect("block z with a directory");
+        let mut restored = config.clone();
+        restored.web.token = "restored-token".into();
+        let bundle = relaydeck_protocol::BackupBundle {
+            version: 1,
+            created_at: chrono::Utc::now(),
+            config: restored,
+            profiles: BTreeMap::from([
+                ("a.yaml".to_string(), "restored-a".to_string()),
+                ("z.yaml".to_string(), "restored-z".to_string()),
+            ]),
+        };
+        assert!(store.restore_bundle(&bundle).is_err());
+        assert_eq!(store.read_profile("a.yaml").expect("read a"), "original-a");
+        assert_eq!(store.load().expect("load config").web.token, "seed-token");
     }
 }
