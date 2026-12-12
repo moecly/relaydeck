@@ -11,6 +11,14 @@ import type {
   ProfileUpdateRequest,
   RenderResult,
   Rule,
+  RuntimeCloseResult,
+  RuntimeConnections,
+  RuntimeLogEntry,
+  RuntimeMode,
+  RuntimeProxies,
+  RuntimeSelectionResult,
+  RuntimeTraffic,
+  RuntimeVersion,
   SubscriptionUpdateResult,
   SystemProxyConfig,
   TunConfig,
@@ -251,6 +259,49 @@ class ApiClient {
     });
   }
 
+  runtimeVersion() {
+    return this.request<RuntimeVersion>("/api/v1/runtime/version");
+  }
+
+  runtimeProxies() {
+    return this.request<RuntimeProxies>("/api/v1/runtime/proxies");
+  }
+
+  selectRuntimeProxy(group: string, name: string) {
+    return this.request<RuntimeSelectionResult>("/api/v1/runtime/proxies/select", {
+      method: "POST",
+      body: JSON.stringify({ group, name }),
+    });
+  }
+
+  runtimeMode() {
+    return this.request<RuntimeMode>("/api/v1/runtime/mode");
+  }
+
+  setRuntimeMode(mode: string) {
+    return this.request<RuntimeMode>("/api/v1/runtime/mode", {
+      method: "PUT",
+      body: JSON.stringify({ mode }),
+    });
+  }
+
+  runtimeConnections() {
+    return this.request<RuntimeConnections>("/api/v1/runtime/connections");
+  }
+
+  closeRuntimeConnection(id: string) {
+    return this.request<RuntimeCloseResult>(
+      `/api/v1/runtime/connections/${encodeURIComponent(id)}`,
+      { method: "DELETE" },
+    );
+  }
+
+  closeAllRuntimeConnections() {
+    return this.request<RuntimeCloseResult>("/api/v1/runtime/connections", {
+      method: "DELETE",
+    });
+  }
+
   tun() {
     return this.request<TunConfig>("/api/v1/tun");
   }
@@ -380,6 +431,99 @@ class ApiClient {
         delay = Math.min(delay * 2, 15000);
       }
     }
+  }
+
+  async streamRuntimeTraffic(
+    onTraffic: (traffic: RuntimeTraffic) => void,
+    signal: AbortSignal,
+    onConnection: (connected: boolean) => void,
+  ) {
+    await this.streamJsonSse(
+      "/api/v1/runtime/traffic",
+      (event, data) => {
+        if (event === "traffic") onTraffic(JSON.parse(data) as RuntimeTraffic);
+      },
+      signal,
+      onConnection,
+    );
+  }
+
+  async streamRuntimeLogs(
+    level: string,
+    onLog: (entry: RuntimeLogEntry) => void,
+    signal: AbortSignal,
+    onConnection: (connected: boolean) => void,
+  ) {
+    await this.streamJsonSse(
+      `/api/v1/runtime/logs?level=${encodeURIComponent(level)}`,
+      (event, data) => {
+        if (event === "log") onLog(JSON.parse(data) as RuntimeLogEntry);
+      },
+      signal,
+      onConnection,
+    );
+  }
+
+  private async streamJsonSse(
+    path: string,
+    onData: (event: string, data: string) => void,
+    signal: AbortSignal,
+    onConnection: (connected: boolean) => void,
+  ) {
+    let delay = 1000;
+    while (!signal.aborted) {
+      try {
+        const token = this.getToken();
+        const response = await fetch(`${apiBase()}${path}`, {
+          headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+          signal,
+        });
+        if (response.status === 401) {
+          this.onUnauthorized?.();
+          return;
+        }
+        if (!response.ok || !response.body) {
+          throw new Error(`SSE failed with HTTP ${response.status}`);
+        }
+        onConnection(true);
+        delay = 1000;
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        while (!signal.aborted) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          buffer = buffer.replace(/\r\n/g, "\n");
+          let index = buffer.indexOf("\n\n");
+          while (index >= 0) {
+            const chunk = buffer.slice(0, index);
+            buffer = buffer.slice(index + 2);
+            this.parseSseChunk(chunk, onData);
+            index = buffer.indexOf("\n\n");
+          }
+        }
+      } catch (error) {
+        if (signal.aborted) return;
+        onConnection(false);
+        if (error instanceof ApiError && error.code === "unauthorized") return;
+        await sleep(delay, signal);
+        delay = Math.min(delay * 2, 15000);
+      }
+    }
+  }
+
+  private parseSseChunk(chunk: string, onData: (event: string, data: string) => void) {
+    let kind = "message";
+    const data: string[] = [];
+    for (const line of chunk.split("\n")) {
+      if (line.startsWith("event:")) {
+        kind = line.slice(6).trim();
+      } else if (line.startsWith("data:")) {
+        data.push(line.slice(5).trimStart());
+      }
+    }
+    if (data.length) onData(kind, data.join("\n"));
   }
 
   private parseEventChunk(chunk: string, onEvent: (event: DaemonEvent) => void) {

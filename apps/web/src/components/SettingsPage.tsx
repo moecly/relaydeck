@@ -1,5 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { api, ApiError } from "../api/client";
+import {
+  notificationSupport,
+  requestNotifications,
+  type NotificationSupport,
+} from "../notifications";
 import type {
   AppConfig,
   CoreConfig,
@@ -48,6 +53,8 @@ export function SettingsPage({
   const [webdav, setWebdav] = useState<WebDavConfig>(config.webdav);
   const [updates, setUpdates] = useState<UpdateConfig>(config.updates);
   const [saving, setSaving] = useState<string | null>(null);
+  const [notifications, setNotifications] =
+    useState<NotificationSupport>(notificationSupport());
   const configKey = JSON.stringify({
     core: config.core,
     network: config.network,
@@ -197,7 +204,7 @@ export function SettingsPage({
   }
 
   async function rollbackUpdate() {
-    if (!window.confirm("恢复上一次安装的备份二进制？重启后生效。")) return;
+    if (!window.confirm("恢复上一次安装的备份文件？重启后生效。")) return;
     setSaving("rollback-update");
     try {
       const result = await api.rollbackUpdate();
@@ -208,6 +215,10 @@ export function SettingsPage({
     } finally {
       setSaving(null);
     }
+  }
+
+  async function enableNotifications() {
+    setNotifications(await requestNotifications());
   }
 
   const bypassText = proxy.bypass.join(", ");
@@ -317,6 +328,18 @@ export function SettingsPage({
             label="core 异常退出后自动重启"
           />
           <Toggle
+            checked={core.auto_close_connection}
+            onChange={(checked) => setCore({ ...core, auto_close_connection: checked })}
+            label="切换节点后关闭旧连接"
+          />
+          <Toggle
+            checked={core.auto_switch_selector_group}
+            onChange={(checked) =>
+              setCore({ ...core, auto_switch_selector_group: checked })
+            }
+            label="父 Selector 自动跟随"
+          />
+          <Toggle
             checked={network.allow_lan}
             onChange={(checked) => setNetwork({ ...network, allow_lan: checked })}
             label="允许局域网连接"
@@ -390,6 +413,37 @@ export function SettingsPage({
               onChange={(checked) => setTun({ ...tun, dns_hijack: checked })}
               label="DNS hijack"
             />
+            <Toggle
+              checked={tun.auto_redirect}
+              onChange={(checked) => setTun({ ...tun, auto_redirect: checked })}
+              label="auto-redirect"
+            />
+            <Toggle
+              checked={tun.auto_detect_interface}
+              onChange={(checked) =>
+                setTun({ ...tun, auto_detect_interface: checked })
+              }
+              label="auto-detect-interface"
+            />
+            <Field
+              label="Route exclude address"
+              hint="逗号分隔的 CIDR/IP；非法值会被 daemon 拒绝。"
+            >
+              <input
+                className="input mono"
+                value={tun.route_exclude_address.join(", ")}
+                onChange={(event) =>
+                  setTun({
+                    ...tun,
+                    route_exclude_address: event.target.value
+                      .split(",")
+                      .map((item) => item.trim())
+                      .filter(Boolean),
+                  })
+                }
+                placeholder="192.168.0.0/16, 10.0.0.0/8"
+              />
+            </Field>
           </div>
         </Card>
 
@@ -472,6 +526,32 @@ export function SettingsPage({
                       .filter(Boolean),
                   })
                 }
+              />
+            </Field>
+            <Toggle
+              checked={proxy.guard_enabled}
+              onChange={(checked) => setProxy({ ...proxy, guard_enabled: checked })}
+              label="周期重放系统代理"
+            />
+            <Field label="Guard interval" hint="最小 10 秒，默认 30 秒。">
+              <input
+                className="input mono"
+                type="number"
+                value={proxy.guard_interval_secs}
+                onChange={(event) =>
+                  setProxy({ ...proxy, guard_interval_secs: Number(event.target.value) })
+                }
+              />
+            </Field>
+            <Field
+              label="PAC script"
+              hint="mode=auto 时由 daemon loopback 提供；%mixed-port% 会替换为当前端口。"
+            >
+              <textarea
+                className="input mono textarea"
+                rows={5}
+                value={proxy.pac_content}
+                onChange={(event) => setProxy({ ...proxy, pac_content: event.target.value })}
               />
             </Field>
           </div>
@@ -562,6 +642,36 @@ export function SettingsPage({
             onChange={(checked) => setWebdav({ ...webdav, auto_backup: checked })}
             label="自动备份"
           />
+          <Toggle
+            checked={webdav.auto_backup_on_change}
+            onChange={(checked) =>
+              setWebdav({ ...webdav, auto_backup_on_change: checked })
+            }
+            label="配置变更时备份"
+          />
+          <Field label="Backup interval" hint="小时；仅自动备份启用时生效。">
+            <input
+              className="input mono"
+              type="number"
+              value={webdav.auto_backup_interval_hours}
+              onChange={(event) =>
+                setWebdav({
+                  ...webdav,
+                  auto_backup_interval_hours: Number(event.target.value),
+                })
+              }
+            />
+          </Field>
+          <Field label="Keep snapshots" hint="本地保留最近 N 份，默认 20。">
+            <input
+              className="input mono"
+              type="number"
+              value={webdav.auto_backup_keep}
+              onChange={(event) =>
+                setWebdav({ ...webdav, auto_backup_keep: Number(event.target.value) })
+              }
+            />
+          </Field>
         </div>
       </Card>
 
@@ -653,12 +763,60 @@ export function SettingsPage({
             onChange={(checked) => setUpdates({ ...updates, auto_install: checked })}
             label="下载后自动安装"
           />
+          <Toggle
+            checked={updates.auto_restart}
+            onChange={(checked) => setUpdates({ ...updates, auto_restart: checked })}
+            label="安装后重启 user service"
+          />
           {updateStatus?.notes && (
             <Field label="Notes">
               <span className="muted">{updateStatus.notes}</span>
             </Field>
           )}
         </div>
+      </Card>
+
+      <Card
+        title="桌面通知"
+        subtitle="由 WebUI 使用浏览器 Notification API 发送；只通知更新、核心失败和配置应用失败。"
+        actions={
+          <button
+            className="btn btn-small"
+            disabled={notifications === "granted" || notifications === "unsupported"}
+            onClick={() => void enableNotifications()}
+          >
+            {notifications === "granted" ? "已授权" : "请求授权"}
+          </button>
+        }
+      >
+        <dl className="kv">
+          <div>
+            <dt>permission</dt>
+            <dd>
+              <Badge
+                tone={
+                  notifications === "granted"
+                    ? "green"
+                    : notifications === "denied"
+                      ? "red"
+                      : "yellow"
+                }
+              >
+                {notifications}
+              </Badge>
+            </dd>
+          </div>
+          <div>
+            <dt>说明</dt>
+            <dd className="muted">
+              {notifications === "denied"
+                ? "浏览器已拒绝通知；需要在站点权限中手动恢复。"
+                : notifications === "unsupported"
+                  ? "当前 WebView 不支持 Notification API。"
+                  : "授权后，daemon 事件会触发桌面通知。"}
+            </dd>
+          </div>
+        </dl>
       </Card>
 
       <Card title="Helper" subtitle="特权操作通过固定枚举与 Unix socket 下发。">

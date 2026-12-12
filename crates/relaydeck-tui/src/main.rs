@@ -16,7 +16,7 @@ use ratatui::style::{Color, Style};
 use ratatui::widgets::{Block, Borders, Paragraph};
 use relaydeck_client::Client;
 use relaydeck_config::Paths;
-use relaydeck_protocol::{DaemonStatus, method};
+use relaydeck_protocol::{DaemonStatus, RuntimeConnections, RuntimeMode, RuntimeProxies, method};
 
 #[derive(Debug, Parser)]
 #[command(name = "relaydeck-tui", version, about = "RelayDeck terminal UI")]
@@ -43,7 +43,10 @@ async fn run(
     client: &Client,
 ) -> anyhow::Result<()> {
     let mut status: Option<DaemonStatus> = None;
-    let mut message = "r refresh · s start core · x stop core · l reload · q quit".to_string();
+    let mut runtime: Option<RuntimeProxies> = None;
+    let mut message =
+        "r refresh · s start · x stop · l reload · m mode · g proxies · c connections · q quit"
+            .to_string();
     loop {
         if status.is_none() {
             match client.status().await {
@@ -62,19 +65,39 @@ async fn run(
                 .block(Block::default().borders(Borders::ALL));
             frame.render_widget(title, chunks[0]);
             let body = match &status {
-                Some(status) => format!(
-                    "daemon: {}  pid: {}\nuptime: {}s\ncore: {:?}  {}\nweb: {} {}\nprofiles: {}  active: {}\nsocket: {}",
-                    status.daemon_version,
-                    status.pid,
-                    status.uptime_secs,
-                    status.core.state,
-                    status.core.message,
-                    status.web.url,
-                    status.web.enabled,
-                    status.profile_count,
-                    status.active_profile.as_deref().unwrap_or("-"),
-                    status.socket_path,
-                ),
+                Some(status) => {
+                    let mut body = format!(
+                        "daemon: {}  pid: {}\nuptime: {}s\ncore: {:?}  {}\nweb: {} {}\nprofiles: {}  active: {}\nsocket: {}\n",
+                        status.daemon_version,
+                        status.pid,
+                        status.uptime_secs,
+                        status.core.state,
+                        status.core.message,
+                        status.web.url,
+                        status.web.enabled,
+                        status.profile_count,
+                        status.active_profile.as_deref().unwrap_or("-"),
+                        status.socket_path,
+                    );
+                    if let Some(runtime) = &runtime {
+                        body.push_str(&format!(
+                            "\nmihomo: {}  mode: {}\n",
+                            runtime.version.as_deref().unwrap_or("-"),
+                            runtime.mode
+                        ));
+                        for group in runtime.groups.iter().filter(|group| !group.hidden).take(8) {
+                            body.push_str(&format!(
+                                "  {} [{}] -> {}\n",
+                                group.name,
+                                group.kind,
+                                group.now.as_deref().unwrap_or("-")
+                            ));
+                        }
+                    } else {
+                        body.push_str("\nruntime: unavailable (fake core or core stopped)\n");
+                    }
+                    body
+                }
                 None => "connecting to daemon…".to_string(),
             };
             frame.render_widget(
@@ -97,6 +120,13 @@ async fn run(
                 KeyCode::Char('q') | KeyCode::Esc => return Ok(()),
                 KeyCode::Char('r') => {
                     status = Some(client.status().await?);
+                    runtime = client
+                        .call::<RuntimeProxies, _>(
+                            method::RUNTIME_PROXIES,
+                            &serde_json::Value::Null,
+                        )
+                        .await
+                        .ok();
                     message = "refreshed".to_string();
                 }
                 KeyCode::Char('s') => {
@@ -122,6 +152,56 @@ async fn run(
                         .context("reload core")?;
                     status = Some(client.status().await?);
                     message = "core reload requested".to_string();
+                }
+                KeyCode::Char('g') => {
+                    runtime = client
+                        .call::<RuntimeProxies, _>(
+                            method::RUNTIME_PROXIES,
+                            &serde_json::Value::Null,
+                        )
+                        .await
+                        .ok();
+                    message = if runtime.is_some() {
+                        "runtime proxies refreshed".to_string()
+                    } else {
+                        "runtime proxies unavailable".to_string()
+                    };
+                }
+                KeyCode::Char('m') => {
+                    let current = runtime
+                        .as_ref()
+                        .map(|runtime| runtime.mode.as_str())
+                        .unwrap_or("rule");
+                    let next = match current {
+                        "rule" => "global",
+                        "global" => "direct",
+                        _ => "rule",
+                    };
+                    client
+                        .call::<RuntimeMode, _>(
+                            method::RUNTIME_MODE_SET,
+                            &RuntimeMode {
+                                mode: next.to_string(),
+                            },
+                        )
+                        .await
+                        .context("set runtime mode")?;
+                    if let Some(runtime) = &mut runtime {
+                        runtime.mode = next.to_string();
+                    }
+                    message = format!("runtime mode -> {next}");
+                }
+                KeyCode::Char('c') => {
+                    let connections: RuntimeConnections = client
+                        .call(method::RUNTIME_CONNECTIONS, &serde_json::Value::Null)
+                        .await
+                        .context("read runtime connections")?;
+                    message = format!(
+                        "connections: {}  down {}  up {}",
+                        connections.connections.len(),
+                        connections.download_total,
+                        connections.upload_total
+                    );
                 }
                 _ => {}
             }

@@ -38,6 +38,8 @@ export interface CoreConfig {
   unix_socket: string | null;
   auto_start: boolean;
   auto_restart: boolean;
+  auto_close_connection: boolean;
+  auto_switch_selector_group: boolean;
   args: string[];
 }
 
@@ -60,6 +62,9 @@ export interface TunConfig {
   auto_route: boolean;
   strict_route: boolean;
   dns_hijack: boolean;
+  auto_redirect: boolean;
+  auto_detect_interface: boolean;
+  route_exclude_address: string[];
   mtu: number;
 }
 
@@ -70,6 +75,10 @@ export interface SystemProxyConfig {
   bypass: string[];
   http_proxy: string;
   https_proxy: string;
+  pac_content: string;
+  guard_enabled: boolean;
+  guard_interval_secs: number;
+  use_default_bypass: boolean;
 }
 
 export interface WebConfig {
@@ -87,6 +96,9 @@ export interface WebDavConfig {
   password: string;
   remote_dir: string;
   auto_backup: boolean;
+  auto_backup_interval_hours: number;
+  auto_backup_on_change: boolean;
+  auto_backup_keep: number;
 }
 
 export interface UpdateConfig {
@@ -95,6 +107,7 @@ export interface UpdateConfig {
   manifest_url: string;
   auto_check: boolean;
   auto_install: boolean;
+  auto_restart: boolean;
 }
 
 export interface Rule {
@@ -183,6 +196,7 @@ export interface UpdateStatus {
   available_version: string | null;
   channel: string;
   download_url: string | null;
+  package_kind: string;
   sha256: string | null;
   notes: string | null;
   last_checked: string | null;
@@ -233,4 +247,105 @@ export interface ProfileUpdateRequest {
   url?: string;
   interval_minutes?: number;
   auto_update?: boolean;
+}
+
+export interface RuntimeProxyHistory {
+  time: string;
+  delay: number;
+}
+
+export interface RuntimeProxyNode {
+  name: string;
+  type: string;
+  now: string | null;
+  all: string[];
+  history: RuntimeProxyHistory[];
+  hidden: boolean;
+  test_url: string | null;
+  udp: boolean;
+  xudp: boolean;
+  tfo: boolean;
+  icon: string | null;
+}
+
+export interface RuntimeProxyGroup {
+  name: string;
+  kind: string;
+  now: string | null;
+  members: string[];
+  hidden: boolean;
+}
+
+export interface RuntimeProxies {
+  version: string | null;
+  mode: string;
+  groups: RuntimeProxyGroup[];
+  nodes: Record<string, RuntimeProxyNode>;
+  global: RuntimeProxyGroup | null;
+}
+
+export interface RuntimeConnectionMetadata {
+  network: string;
+  type: string;
+  sourceIp: string;
+  destinationIp: string;
+  sourcePort: string;
+  destinationPort: string;
+  host: string;
+  dnsMode: string;
+  processPath: string;
+}
+
+export interface RuntimeConnection {
+  id: string;
+  metadata: RuntimeConnectionMetadata;
+  upload: number;
+  download: number;
+  start: string;
+  chains: string[];
+  rule: string;
+  rulePayload: string;
+}
+
+export interface RuntimeConnections {
+  downloadTotal: number;
+  uploadTotal: number;
+  memory: number;
+  connections: RuntimeConnection[];
+}
+
+export interface RuntimeMode {
+  mode: string;
+}
+
+export interface RuntimeVersion {
+  version: string;
+  meta: boolean;
+}
+
+export interface RuntimeTraffic {
+  up: number;
+  down: number;
+}
+
+export interface RuntimeLogEntry {
+  type: string;
+  payload: string;
+}
+
+export interface RuntimeSelectRequest {
+  group: string;
+  name: string;
+}
+
+export interface RuntimeSelectionResult {
+  group: string;
+  name: string;
+  followed_group: string | null;
+  closed_connections: number;
+  persisted: boolean;
+}
+
+export interface RuntimeCloseResult {
+  closed: number;
 }

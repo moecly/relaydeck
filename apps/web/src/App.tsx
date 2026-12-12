@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError } from "./api/client";
+import { notify } from "./notifications";
 import type {
   AppConfig,
   DaemonEvent,
@@ -11,6 +12,7 @@ import type {
 import { LoginScreen } from "./components/LoginScreen";
 import { ProfilesPage } from "./components/ProfilesPage";
 import { RulesPage } from "./components/RulesPage";
+import { RuntimePage } from "./components/RuntimePage";
 import { SettingsPage } from "./components/SettingsPage";
 import { StatusPage } from "./components/StatusPage";
 import {
@@ -21,10 +23,11 @@ import {
   coreTone,
 } from "./components/ui";
 
-type Page = "overview" | "profiles" | "rules" | "settings";
+type Page = "overview" | "runtime" | "profiles" | "rules" | "settings";
 
 const pageTitles: Record<Page, { label: string; hint: string }> = {
   overview: { label: "概览", hint: "daemon 与 core 状态" },
+  runtime: { label: "运行", hint: "代理组、连接、流量与日志" },
   profiles: { label: "Profiles", hint: "订阅与本地配置" },
   rules: { label: "规则", hint: "规则顺序与启用状态" },
   settings: { label: "设置", hint: "TUN / 代理 / WebDAV / 更新" },
@@ -118,6 +121,37 @@ export default function App() {
     void api.streamEvents(
       (event) => {
         setEvents((current) => [...current.slice(-49), event]);
+        switch (event.kind) {
+          case "update.checked":
+            if (
+              event.payload &&
+              typeof event.payload === "object" &&
+              (event.payload as Record<string, unknown>).state === "available"
+            ) {
+              notify("RelayDeck 有可用更新", "打开设置页检查并下载更新。", "update-available");
+            }
+            break;
+          case "update.ready":
+            notify("RelayDeck 更新已下载", "更新已暂存，可在设置页安装。", "update-ready");
+            break;
+          case "update.installed":
+            notify("RelayDeck 更新已安装", "重启 daemon 后生效。", "update-installed");
+            break;
+          case "core.start_failed":
+            notify("RelayDeck 核心启动失败", "打开概览页查看错误详情。", "core-start-failed");
+            break;
+          case "core.restart_exhausted":
+            notify("RelayDeck 核心反复退出", "自动重启已达上限，请检查 mihomo 日志。", "core-restart");
+            break;
+          case "config.apply_failed":
+            notify("RelayDeck 配置应用失败", "配置已保存但内核拒绝应用。", "config-apply");
+            break;
+          case "system_proxy.guard_failed":
+            notify("RelayDeck 系统代理守卫失败", "系统代理可能已被其他程序修改。", "proxy-guard");
+            break;
+          default:
+            break;
+        }
         if (refreshTimer) window.clearTimeout(refreshTimer);
         refreshTimer = window.setTimeout(() => {
           void refresh();
@@ -270,6 +304,9 @@ export default function App() {
                 onError={showError}
                 onNotice={showNotice}
               />
+            )}
+            {page === "runtime" && config && (
+              <RuntimePage config={config} onNotice={showNotice} />
             )}
             {page === "rules" && (
               <RulesPage

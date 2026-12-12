@@ -7,8 +7,9 @@ use relaydeck_config::{ConfigStore, Paths};
 use relaydeck_helper::{HelperClient, HelperRequest};
 use relaydeck_protocol::{
     AppConfig, CoreStatus, DaemonStatus, ProfileCreateRequest, ProfileKind, RenderRequest,
-    RenderResult, Rule, RulesUpdateRequest, SystemProxyUpdateRequest, TunUpdateRequest,
-    UpdateStatus, WebDavBackupRequest, WebDavRestoreRequest, method,
+    RenderResult, Rule, RulesUpdateRequest, RuntimeCloseResult, RuntimeConnections, RuntimeMode,
+    RuntimeProxies, RuntimeSelectRequest, RuntimeSelectionResult, SystemProxyUpdateRequest,
+    TunUpdateRequest, UpdateStatus, WebDavBackupRequest, WebDavRestoreRequest, method,
 };
 use serde_json::Value;
 use tracing_subscriber::EnvFilter;
@@ -40,6 +41,7 @@ enum Command {
     Subscription(SubscriptionArgs),
     Rules(RulesArgs),
     Core(CoreArgs),
+    Runtime(RuntimeArgs),
     Tun(ToggleArgs),
     Proxy(ToggleArgs),
     Webdav(WebdavArgs),
@@ -137,6 +139,30 @@ enum RulesCommand {
 struct CoreArgs {
     #[command(subcommand)]
     command: CoreCommand,
+}
+
+#[derive(Debug, Args)]
+struct RuntimeArgs {
+    #[command(subcommand)]
+    command: RuntimeCommand,
+}
+
+#[derive(Debug, Subcommand)]
+enum RuntimeCommand {
+    Version,
+    Proxies,
+    Select {
+        group: String,
+        name: String,
+    },
+    Mode {
+        #[arg(long)]
+        set: Option<String>,
+    },
+    Connections,
+    Close {
+        id: Option<String>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -268,6 +294,7 @@ async fn main() -> anyhow::Result<()> {
         Command::Subscription(args) => handle_subscription(&client, cli.json, args).await?,
         Command::Rules(args) => handle_rules(&client, cli.json, args).await?,
         Command::Core(args) => handle_core(&client, cli.json, args).await?,
+        Command::Runtime(args) => handle_runtime(&client, cli.json, args).await?,
         Command::Tun(args) => handle_tun(&client, cli.json, args).await?,
         Command::Proxy(args) => handle_proxy(&client, cli.json, args).await?,
         Command::Webdav(args) => handle_webdav(&client, cli.json, args).await?,
@@ -428,6 +455,145 @@ async fn handle_core(client: &Client, json: bool, args: CoreArgs) -> anyhow::Res
         print_json(true, &status)?;
     } else {
         println!("{label}: {:?} {}", status.state, status.message);
+    }
+    Ok(())
+}
+
+async fn handle_runtime(client: &Client, json: bool, args: RuntimeArgs) -> anyhow::Result<()> {
+    match args.command {
+        RuntimeCommand::Version => {
+            let version: Value = client.call(method::RUNTIME_VERSION, &Value::Null).await?;
+            print_json(json, &version)?;
+        }
+        RuntimeCommand::Proxies => {
+            let proxies: RuntimeProxies =
+                client.call(method::RUNTIME_PROXIES, &Value::Null).await?;
+            if json {
+                print_json(true, &proxies)?;
+            } else {
+                println!(
+                    "mode: {}  version: {}",
+                    proxies.mode,
+                    proxies.version.as_deref().unwrap_or("-")
+                );
+                for group in &proxies.groups {
+                    if group.hidden {
+                        continue;
+                    }
+                    println!(
+                        "\n{} [{}] -> {}",
+                        group.name,
+                        group.kind,
+                        group.now.as_deref().unwrap_or("-")
+                    );
+                    for member in &group.members {
+                        let delay = proxies
+                            .nodes
+                            .get(member)
+                            .and_then(|node| {
+                                node.history
+                                    .iter()
+                                    .rev()
+                                    .find(|entry| entry.delay > 0)
+                                    .map(|entry| entry.delay)
+                            })
+                            .map(|delay| format!("{delay} ms"))
+                            .unwrap_or_else(|| "-".to_string());
+                        let marker = if group.now.as_deref() == Some(member.as_str()) {
+                            "*"
+                        } else {
+                            " "
+                        };
+                        println!("  {marker} {member}  {delay}");
+                    }
+                }
+            }
+        }
+        RuntimeCommand::Select { group, name } => {
+            let result: RuntimeSelectionResult = client
+                .call(
+                    method::RUNTIME_PROXY_SELECT,
+                    &RuntimeSelectRequest {
+                        group: group.clone(),
+                        name: name.clone(),
+                    },
+                )
+                .await?;
+            if json {
+                print_json(true, &result)?;
+            } else {
+                println!(
+                    "selected {group} -> {name}{}{}",
+                    result
+                        .followed_group
+                        .as_deref()
+                        .map(|parent| format!("; followed parent {parent}"))
+                        .unwrap_or_default(),
+                    if result.closed_connections > 0 {
+                        format!("; closed {} stale connections", result.closed_connections)
+                    } else {
+                        String::new()
+                    }
+                );
+            }
+        }
+        RuntimeCommand::Mode { set } => {
+            let mode: RuntimeMode = if let Some(mode) = set {
+                client
+                    .call(method::RUNTIME_MODE_SET, &RuntimeMode { mode })
+                    .await?
+            } else {
+                client.call(method::RUNTIME_MODE_GET, &Value::Null).await?
+            };
+            if json {
+                print_json(true, &mode)?;
+            } else {
+                println!("mode: {}", mode.mode);
+            }
+        }
+        RuntimeCommand::Connections => {
+            let connections: RuntimeConnections = client
+                .call(method::RUNTIME_CONNECTIONS, &Value::Null)
+                .await?;
+            if json {
+                print_json(true, &connections)?;
+            } else {
+                println!(
+                    "{} connections  down={}  up={}",
+                    connections.connections.len(),
+                    connections.download_total,
+                    connections.upload_total
+                );
+                for connection in &connections.connections {
+                    println!(
+                        "{} {} {} -> {}",
+                        connection.id,
+                        connection.metadata.network,
+                        connection.metadata.host,
+                        connection.chains.join(" -> ")
+                    );
+                }
+            }
+        }
+        RuntimeCommand::Close { id } => {
+            let result: RuntimeCloseResult = if let Some(id) = id {
+                client
+                    .call(
+                        method::RUNTIME_CONNECTION_CLOSE,
+                        &serde_json::json!({ "id": id }),
+                    )
+                    .await?
+            } else {
+                client
+                    .call(method::RUNTIME_CONNECTIONS_CLOSE_ALL, &Value::Null)
+                    .await?
+            };
+            if json {
+                print_json(true, &result)?;
+            } else {
+                println!("closed {}", result.closed);
+            }
+        }
     }
     Ok(())
 }
