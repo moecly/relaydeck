@@ -36,7 +36,10 @@ impl Daemon {
 
     pub async fn runtime_health(&self) -> ApiResult<RuntimeHealth> {
         let config = self.raw_config().await;
-        let client = self.runtime_client(&config)?;
+        let client = match RuntimeClient::new(&config) {
+            Ok(client) => client,
+            Err(error) => return Ok(unavailable_health(error)),
+        };
         match client.version().await {
             Ok(version) => {
                 let mode = client.mode().await.ok();
@@ -380,6 +383,15 @@ async fn close_stale_connections(client: &RuntimeClient, stale: &[String]) -> us
     closed
 }
 
+fn unavailable_health(error: RuntimeError) -> RuntimeHealth {
+    RuntimeHealth {
+        ready: false,
+        version: None,
+        mode: None,
+        error: Some(error.to_string()),
+    }
+}
+
 fn runtime_error(error: RuntimeError) -> ApiError {
     match error {
         RuntimeError::Disabled | RuntimeError::Unsupported => {
@@ -463,5 +475,17 @@ mod tests {
         ];
         assert!(rules_reach(&proxies, &rules, "Auto"));
         assert!(!rules_reach(&proxies, &rules, "Spare"));
+    }
+
+    #[test]
+    fn unavailable_health_explains_unsupported_core() {
+        let health = unavailable_health(RuntimeError::Unsupported);
+        assert!(!health.ready);
+        assert!(
+            health
+                .error
+                .as_deref()
+                .is_some_and(|error| error.contains("core.kind=mihomo"))
+        );
     }
 }
