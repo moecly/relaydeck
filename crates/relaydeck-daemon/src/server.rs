@@ -37,6 +37,11 @@ struct ContentParams {
     content: String,
 }
 
+#[derive(Debug, Deserialize)]
+struct ContentBody {
+    content: String,
+}
+
 #[derive(Debug, Default, Deserialize)]
 struct LogParams {
     #[serde(default)]
@@ -626,7 +631,7 @@ async fn http_update_profile_content(
     State(daemon): State<Arc<Daemon>>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    Json(content): Json<ContentParams>,
+    Json(content): Json<ContentBody>,
 ) -> Result<Json<relaydeck_protocol::ProfileContent>, (StatusCode, Json<ApiError>)> {
     require_auth(&daemon, &headers)
         .await
@@ -1229,5 +1234,12 @@ mod tests {
             "bad origin\n".to_string(),
         ]);
         assert_eq!(allowed.len(), 1);
+    }
+
+    #[test]
+    fn http_profile_content_body_uses_path_id() {
+        let body: ContentBody =
+            serde_json::from_str(r#"{"content":"proxies: []\n"}"#).expect("content body");
+        assert_eq!(body.content, "proxies: []\n");
     }
 }
