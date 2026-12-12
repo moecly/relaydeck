@@ -6,6 +6,7 @@ use std::time::Duration;
 use chrono::Utc;
 use relaydeck_helper::HelperRequest;
 use relaydeck_protocol::{ApiError, ApiResult, UpdateManifest, UpdateState, UpdateStatus};
+use ring::signature::{ED25519, UnparsedPublicKey};
 use sha2::{Digest, Sha256};
 use tokio_stream::StreamExt;
 use uuid::Uuid;
@@ -23,6 +24,11 @@ impl Daemon {
         let config = self.config.read().await.clone();
         if !config.updates.enabled {
             return Err(ApiError::bad_request("updates are disabled"));
+        }
+        if config.updates.manifest_url.trim().is_empty() {
+            return Err(ApiError::bad_request(
+                "updates.manifest_url is not configured",
+            ));
         }
         {
             let mut status = self.update_status.write().await;
@@ -68,6 +74,19 @@ impl Daemon {
                 ));
             }
         };
+        if !config.updates.public_key.trim().is_empty()
+            && let Err(message) = verify_manifest_signature(&manifest, &config.updates.public_key)
+        {
+            self.fail_update(&message).await;
+            self.emit(
+                "update.signature_invalid",
+                serde_json::json!({"error": message}),
+            );
+            return Err(ApiError::new(
+                relaydeck_protocol::ErrorCode::Update,
+                message,
+            ));
+        }
         let current = env!("CARGO_PKG_VERSION");
         if !channel_matches(&manifest.channel, &config.updates.channel) {
             let message = format!(
@@ -653,6 +672,40 @@ fn sha256_hex(bytes: &[u8]) -> String {
     format!("{digest:x}")
 }
 
+fn verify_manifest_signature(manifest: &UpdateManifest, public_key: &str) -> Result<(), String> {
+    let key =
+        decode_hex(public_key).map_err(|error| format!("invalid update public key: {error}"))?;
+    if key.len() != 32 {
+        return Err("update public key must be 32 bytes of Ed25519 key material".to_string());
+    }
+    let signature = decode_hex(&manifest.signature)
+        .map_err(|error| format!("invalid manifest signature: {error}"))?;
+    if signature.len() != 64 {
+        return Err("manifest signature must be 64 bytes".to_string());
+    }
+    UnparsedPublicKey::new(&ED25519, key)
+        .verify(&manifest.signing_payload(), &signature)
+        .map_err(|_| "manifest signature does not match the configured public key".to_string())
+}
+
+fn decode_hex(value: &str) -> Result<Vec<u8>, String> {
+    let value = value.trim();
+    if !value.len().is_multiple_of(2) {
+        return Err("hex string has an odd number of characters".to_string());
+    }
+    value
+        .as_bytes()
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| {
+            let text =
+                std::str::from_utf8(pair).map_err(|_| "hex string is not ASCII".to_string())?;
+            u8::from_str_radix(text, 16).map_err(|_| format!("invalid hex byte: {text}"))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -719,5 +772,79 @@ mod tests {
         assert!(version_is_newer("v0.1.1", "0.1.0"));
         assert!(!version_is_newer("0.1.0", "0.1.0"));
         assert!(!version_is_newer("0.0.9", "0.1.0"));
+    }
+
+    #[test]
+    fn signed_manifest_verifies_and_rejects_tampering() {
+        let mut manifest = UpdateManifest {
+            version: "0.2.0".into(),
+            channel: "stable".into(),
+            package_kind: "tar.gz".into(),
+            download_url: String::new(),
+            sha256: String::new(),
+            package_url: "https://example.invalid/relaydeck-0.2.0.tar.gz".into(),
+            package_sha256:
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+            notes: "release".into(),
+            signature: "9a95d749564e5174f7bbbe25a1080afc3f8b58e98e71a3cdce0543379aee9f64ed0af047bb8910556e661219dd0e365bc972a24affe33a34a56f3c18a01a9700".into(),
+        };
+        let public_key = concat!(
+            "729e1f18", "826689a8", "9a3f8683", "9101a2bd", "5b64452c", "c4e77e8d", "c6b51ddb",
+            "5c133339"
+        );
+        assert!(verify_manifest_signature(&manifest, public_key).is_ok());
+        manifest.version = "0.2.1".into();
+        assert!(verify_manifest_signature(&manifest, public_key).is_err());
+        assert!(verify_manifest_signature(&manifest, "not-hex").is_err());
+    }
+
+    #[test]
+    fn signing_payload_is_compact_and_field_ordered() {
+        let manifest = UpdateManifest {
+            version: "0.2.0".into(),
+            channel: "stable".into(),
+            package_kind: "tar.gz".into(),
+            download_url: String::new(),
+            sha256: String::new(),
+            package_url: "https://example.invalid/relaydeck-0.2.0.tar.gz".into(),
+            package_sha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                .into(),
+            notes: "release".into(),
+            signature: String::new(),
+        };
+        assert_eq!(
+            String::from_utf8(manifest.signing_payload()).expect("UTF-8 payload"),
+            concat!(
+                r#"{"version":"0.2.0","channel":"stable","package_kind":"tar.gz","#,
+                r#""download_url":"","sha256":"","#,
+                r#""package_url":"https://example.invalid/relaydeck-0.2.0.tar.gz","#,
+                r#""package_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","#,
+                r#""notes":"release"}"#
+            )
+        );
+    }
+
+    #[test]
+    fn package_script_manifest_signature_verifies() {
+        let manifest = UpdateManifest {
+            version: "0.1.0".into(),
+            channel: "beta".into(),
+            package_kind: "tar.gz".into(),
+            download_url: String::new(),
+            sha256: String::new(),
+            package_url: "https://updates.example.com/relaydeck-0.1.0-linux-x86_64.tar.gz"
+                .into(),
+            package_sha256:
+                "2bd9bad9c76823e4df904b3d1fbf20cc0a915f7b5cfec6f335a3b1e587468ea7".into(),
+            notes: "beta test".into(),
+            signature: "a4246ac7f89b2dd25c501769edd756cda9b56cf00fd4f6b8f21dfed4b7c2c36a11e3f416d0fccab7dbcd26ccd0f2d7654ff17c242faca3fccc54e0471994580f".into(),
+        };
+        assert!(
+            verify_manifest_signature(
+                &manifest,
+                "8cbd7df759a625fb526c5cf828a1b9da19bcbf700a1b65b16e40a6ec248cb1e6"
+            )
+            .is_ok()
+        );
     }
 }

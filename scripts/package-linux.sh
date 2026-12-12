@@ -18,10 +18,18 @@ esac
 
 out="${OUT_DIR:-dist/release}"
 skip_build=0
+manifest_base_url=""
+manifest_channel="stable"
+signing_key=""
+release_notes="${RELEASE_NOTES:-}"
 for argument in "$@"; do
   case "${argument}" in
     --skip-build) skip_build=1 ;;
     --out=*) out="${argument#--out=}" ;;
+    --manifest-base-url=*) manifest_base_url="${argument#--manifest-base-url=}" ;;
+    --channel=*) manifest_channel="${argument#--channel=}" ;;
+    --signing-key=*) signing_key="${argument#--signing-key=}" ;;
+    --notes=*) release_notes="${argument#--notes=}" ;;
     *) echo "unknown argument: ${argument}" >&2; exit 2 ;;
   esac
 done
@@ -68,6 +76,67 @@ chmod 0755 "${stage}/install.sh" "${stage}/uninstall.sh"
 tarball="${out}/${name}.tar.gz"
 tar -C "${work}" -czf "${tarball}" "${name}"
 
+manifest=""
+if [[ -n "${manifest_base_url}" ]]; then
+  if ! command -v python3 >/dev/null 2>&1; then
+    echo "python3 is required to generate update manifests" >&2
+    exit 1
+  fi
+  package_sha="$(sha256sum "${tarball}" | awk '{print $1}')"
+  package_url="${manifest_base_url%/}/${name}.tar.gz"
+  payload="${work}/manifest-payload.json"
+  python3 - "${version}" "${manifest_channel}" "${package_url}" "${package_sha}" \
+    "${release_notes}" >"${payload}" <<'PY'
+import json
+import sys
+
+version, channel, package_url, package_sha, notes = sys.argv[1:6]
+json.dump(
+    {
+        "version": version,
+        "channel": channel,
+        "package_kind": "tar.gz",
+        "download_url": "",
+        "sha256": "",
+        "package_url": package_url,
+        "package_sha256": package_sha,
+        "notes": notes,
+    },
+    sys.stdout,
+    separators=(",", ":"),
+    ensure_ascii=False,
+)
+PY
+  signature=""
+  if [[ -n "${signing_key}" ]]; then
+    if [[ ! -f "${signing_key}" ]]; then
+      echo "signing key not found: ${signing_key}" >&2
+      exit 1
+    fi
+    if ! command -v openssl >/dev/null 2>&1; then
+      echo "openssl is required to sign update manifests" >&2
+      exit 1
+    fi
+    signature="$(
+      openssl pkeyutl -sign -rawin -inkey "${signing_key}" -in "${payload}" \
+        | od -An -v -tx1 | tr -d ' \n'
+    )"
+  fi
+  manifest="${out}/manifest.json"
+  python3 - "${payload}" "${signature}" "${manifest}" <<'PY'
+import json
+import sys
+
+payload_path, signature, output_path = sys.argv[1:4]
+with open(payload_path, encoding="utf-8") as handle:
+    manifest = json.load(handle)
+manifest["signature"] = signature
+with open(output_path, "w", encoding="utf-8") as handle:
+    json.dump(manifest, handle, indent=2, ensure_ascii=False)
+    handle.write("\n")
+PY
+fi
+
 deb=""
 if command -v dpkg-deb >/dev/null 2>&1; then
   debroot="${work}/deb"
@@ -108,6 +177,9 @@ fi
   if [[ -n "${deb}" ]]; then
     sha256sum "$(basename "${deb}")" >>SHA256SUMS
   fi
+  if [[ -n "${manifest}" ]]; then
+    sha256sum "$(basename "${manifest}")" >>SHA256SUMS
+  fi
   sha256sum -c SHA256SUMS
 )
 
@@ -118,3 +190,6 @@ else
   echo "dpkg-deb not found; skipped .deb"
 fi
 echo "Checksums: ${out}/SHA256SUMS"
+if [[ -n "${manifest}" ]]; then
+  echo "Update manifest: ${manifest}"
+fi
