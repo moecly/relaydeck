@@ -1,5 +1,6 @@
 //! RelayDeck daemon: the only process that owns proxy state.
 
+pub mod runtime;
 pub mod server;
 pub mod state;
 pub mod subscriptions;

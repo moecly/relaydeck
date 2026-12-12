@@ -2,7 +2,7 @@ use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::extract::{Path, Request, State};
+use axum::extract::{Path, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
@@ -11,15 +11,16 @@ use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use relaydeck_protocol::{
     ApiError, ApiResult, AppConfig, ErrorCode, ProfileCreateRequest, ProfileUpdateRequest,
-    RenderRequest, RpcRequest, RpcResponse, RulesUpdateRequest, SystemProxyUpdateRequest,
-    TunConfig, TunUpdateRequest, WebDavConfig, method,
+    RenderRequest, RpcRequest, RpcResponse, RulesUpdateRequest, RuntimeCloseResult,
+    RuntimeConnections, RuntimeMode, RuntimeProxies, RuntimeSelectRequest, RuntimeSelectionResult,
+    RuntimeVersion, SystemProxyUpdateRequest, TunConfig, TunUpdateRequest, WebDavConfig, method,
 };
 use serde::Deserialize;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, UnixListener, UnixStream};
 use tokio::sync::watch;
 use tokio_stream::StreamExt;
-use tokio_stream::wrappers::BroadcastStream;
+use tokio_stream::wrappers::{BroadcastStream, ReceiverStream};
 use tower_http::cors::{AllowOrigin, CorsLayer};
 use tower_http::services::{ServeDir, ServeFile};
 
@@ -34,6 +35,12 @@ struct IdParams {
 struct ContentParams {
     id: String,
     content: String,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct LogParams {
+    #[serde(default)]
+    level: Option<String>,
 }
 
 pub async fn serve_unix(
@@ -243,6 +250,23 @@ fn api_router() -> Router<Arc<Daemon>> {
         .route("/core/stop", post(http_core_stop))
         .route("/core/reload", post(http_core_reload))
         .route("/core/status", get(http_core_status))
+        .route("/runtime/version", get(http_runtime_version))
+        .route("/runtime/proxies", get(http_runtime_proxies))
+        .route("/runtime/proxies/select", post(http_runtime_select_proxy))
+        .route(
+            "/runtime/mode",
+            get(http_runtime_mode).put(http_runtime_set_mode),
+        )
+        .route(
+            "/runtime/connections",
+            get(http_runtime_connections).delete(http_runtime_close_all_connections),
+        )
+        .route(
+            "/runtime/connections/{id}",
+            delete(http_runtime_close_connection),
+        )
+        .route("/runtime/logs", get(http_runtime_logs))
+        .route("/runtime/traffic", get(http_runtime_traffic))
         .route("/tun", get(http_tun).put(http_update_tun))
         .route(
             "/system-proxy",
@@ -331,6 +355,25 @@ async fn dispatch_rpc(daemon: &Arc<Daemon>, request: RpcRequest) -> ApiResult<se
         method::CORE_STOP => to_value(daemon.stop_core().await?),
         method::CORE_RELOAD => to_value(daemon.reload_core().await?),
         method::CORE_STATUS => to_value(daemon.core_status().await),
+        method::RUNTIME_VERSION => to_value(daemon.runtime_version().await?),
+        method::RUNTIME_PROXIES => to_value(daemon.runtime_proxies().await?),
+        method::RUNTIME_PROXY_SELECT => {
+            let select = request.decode_params::<RuntimeSelectRequest>()?;
+            to_value(daemon.select_runtime_proxy(select).await?)
+        }
+        method::RUNTIME_MODE_GET => to_value(daemon.runtime_mode().await?),
+        method::RUNTIME_MODE_SET => {
+            let mode = request.decode_params::<RuntimeMode>()?;
+            to_value(daemon.set_runtime_mode(mode.mode).await?)
+        }
+        method::RUNTIME_CONNECTIONS => to_value(daemon.runtime_connections().await?),
+        method::RUNTIME_CONNECTION_CLOSE => {
+            let params = request.decode_params::<IdParams>()?;
+            to_value(daemon.close_runtime_connection(&params.id).await?)
+        }
+        method::RUNTIME_CONNECTIONS_CLOSE_ALL => {
+            to_value(daemon.close_all_runtime_connections().await?)
+        }
         method::TUN_GET => to_value(daemon.raw_config().await.tun),
         method::TUN_UPDATE => {
             let update = request.decode_params::<TunUpdateRequest>()?;
@@ -647,6 +690,209 @@ async fn http_core_status(
         .await
         .map_err(error_response)?;
     Ok(Json(daemon.core_status().await))
+}
+
+async fn http_runtime_version(
+    State(daemon): State<Arc<Daemon>>,
+    headers: HeaderMap,
+) -> Result<Json<RuntimeVersion>, (StatusCode, Json<ApiError>)> {
+    require_auth(&daemon, &headers)
+        .await
+        .map_err(error_response)?;
+    Ok(Json(
+        daemon.runtime_version().await.map_err(error_response)?,
+    ))
+}
+
+async fn http_runtime_proxies(
+    State(daemon): State<Arc<Daemon>>,
+    headers: HeaderMap,
+) -> Result<Json<RuntimeProxies>, (StatusCode, Json<ApiError>)> {
+    require_auth(&daemon, &headers)
+        .await
+        .map_err(error_response)?;
+    Ok(Json(
+        daemon.runtime_proxies().await.map_err(error_response)?,
+    ))
+}
+
+async fn http_runtime_select_proxy(
+    State(daemon): State<Arc<Daemon>>,
+    headers: HeaderMap,
+    Json(request): Json<RuntimeSelectRequest>,
+) -> Result<Json<RuntimeSelectionResult>, (StatusCode, Json<ApiError>)> {
+    require_auth(&daemon, &headers)
+        .await
+        .map_err(error_response)?;
+    Ok(Json(
+        daemon
+            .select_runtime_proxy(request)
+            .await
+            .map_err(error_response)?,
+    ))
+}
+
+async fn http_runtime_mode(
+    State(daemon): State<Arc<Daemon>>,
+    headers: HeaderMap,
+) -> Result<Json<RuntimeMode>, (StatusCode, Json<ApiError>)> {
+    require_auth(&daemon, &headers)
+        .await
+        .map_err(error_response)?;
+    Ok(Json(daemon.runtime_mode().await.map_err(error_response)?))
+}
+
+async fn http_runtime_set_mode(
+    State(daemon): State<Arc<Daemon>>,
+    headers: HeaderMap,
+    Json(request): Json<RuntimeMode>,
+) -> Result<Json<RuntimeMode>, (StatusCode, Json<ApiError>)> {
+    require_auth(&daemon, &headers)
+        .await
+        .map_err(error_response)?;
+    Ok(Json(
+        daemon
+            .set_runtime_mode(request.mode)
+            .await
+            .map_err(error_response)?,
+    ))
+}
+
+async fn http_runtime_connections(
+    State(daemon): State<Arc<Daemon>>,
+    headers: HeaderMap,
+) -> Result<Json<RuntimeConnections>, (StatusCode, Json<ApiError>)> {
+    require_auth(&daemon, &headers)
+        .await
+        .map_err(error_response)?;
+    Ok(Json(
+        daemon.runtime_connections().await.map_err(error_response)?,
+    ))
+}
+
+async fn http_runtime_close_all_connections(
+    State(daemon): State<Arc<Daemon>>,
+    headers: HeaderMap,
+) -> Result<Json<RuntimeCloseResult>, (StatusCode, Json<ApiError>)> {
+    require_auth(&daemon, &headers)
+        .await
+        .map_err(error_response)?;
+    Ok(Json(
+        daemon
+            .close_all_runtime_connections()
+            .await
+            .map_err(error_response)?,
+    ))
+}
+
+async fn http_runtime_close_connection(
+    State(daemon): State<Arc<Daemon>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Result<Json<RuntimeCloseResult>, (StatusCode, Json<ApiError>)> {
+    require_auth(&daemon, &headers)
+        .await
+        .map_err(error_response)?;
+    Ok(Json(
+        daemon
+            .close_runtime_connection(&id)
+            .await
+            .map_err(error_response)?,
+    ))
+}
+
+async fn http_runtime_logs(
+    State(daemon): State<Arc<Daemon>>,
+    headers: HeaderMap,
+    Query(params): Query<LogParams>,
+) -> Result<
+    Sse<impl tokio_stream::Stream<Item = Result<SseEvent, Infallible>>>,
+    (StatusCode, Json<ApiError>),
+> {
+    require_auth(&daemon, &headers)
+        .await
+        .map_err(error_response)?;
+    let config = daemon.raw_config().await;
+    let client = daemon.runtime_client(&config).map_err(error_response)?;
+    let level = params.level.as_deref().unwrap_or("info");
+    let stream = client
+        .log_stream(level)
+        .await
+        .map_err(|error| error_response(ApiError::new(ErrorCode::Core, error.to_string())))?;
+    let (sender, receiver) = tokio::sync::mpsc::channel(128);
+    tokio::spawn(async move {
+        let mut stream = stream;
+        while let Some(item) = stream.next().await {
+            let (event, failed) = match item {
+                Ok(entry) => (
+                    SseEvent::default()
+                        .event("log")
+                        .data(serde_json::to_string(&entry).unwrap_or_default()),
+                    false,
+                ),
+                Err(error) => (
+                    SseEvent::default()
+                        .event("error")
+                        .data(serde_json::json!({"message": error.to_string()}).to_string()),
+                    true,
+                ),
+            };
+            if sender.send(Ok(event)).await.is_err() || failed {
+                break;
+            }
+        }
+    });
+    Ok(Sse::new(ReceiverStream::new(receiver)).keep_alive(
+        KeepAlive::new()
+            .interval(Duration::from_secs(15))
+            .text("keep-alive"),
+    ))
+}
+
+async fn http_runtime_traffic(
+    State(daemon): State<Arc<Daemon>>,
+    headers: HeaderMap,
+) -> Result<
+    Sse<impl tokio_stream::Stream<Item = Result<SseEvent, Infallible>>>,
+    (StatusCode, Json<ApiError>),
+> {
+    require_auth(&daemon, &headers)
+        .await
+        .map_err(error_response)?;
+    let config = daemon.raw_config().await;
+    let client = daemon.runtime_client(&config).map_err(error_response)?;
+    let stream = client
+        .traffic_stream()
+        .await
+        .map_err(|error| error_response(ApiError::new(ErrorCode::Core, error.to_string())))?;
+    let (sender, receiver) = tokio::sync::mpsc::channel(512);
+    tokio::spawn(async move {
+        let mut stream = stream;
+        while let Some(item) = stream.next().await {
+            let (event, failed) = match item {
+                Ok(traffic) => (
+                    SseEvent::default()
+                        .event("traffic")
+                        .data(serde_json::to_string(&traffic).unwrap_or_default()),
+                    false,
+                ),
+                Err(error) => (
+                    SseEvent::default()
+                        .event("error")
+                        .data(serde_json::json!({"message": error.to_string()}).to_string()),
+                    true,
+                ),
+            };
+            if sender.send(Ok(event)).await.is_err() || failed {
+                break;
+            }
+        }
+    });
+    Ok(Sse::new(ReceiverStream::new(receiver)).keep_alive(
+        KeepAlive::new()
+            .interval(Duration::from_secs(15))
+            .text("keep-alive"),
+    ))
 }
 
 async fn http_tun(

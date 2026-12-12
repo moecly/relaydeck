@@ -276,6 +276,7 @@ impl Daemon {
                     );
                     return Err(error);
                 }
+                self.replay_proxy_selections().await;
                 self.emit("core.started", serde_json::json!({"status": status}));
                 Ok(status)
             }
@@ -319,6 +320,7 @@ impl Daemon {
                 ApiError::new(relaydeck_protocol::ErrorCode::Core, error.to_string())
             })?;
         drop(core);
+        self.replay_proxy_selections().await;
         self.emit("core.reloaded", serde_json::json!({"status": status}));
         Ok(status)
     }

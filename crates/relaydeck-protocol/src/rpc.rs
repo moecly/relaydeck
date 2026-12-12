@@ -47,6 +47,15 @@ pub mod method {
     pub const UPDATE_INSTALL: &str = "update.install";
     pub const UPDATE_ROLLBACK: &str = "update.rollback";
     pub const UPDATE_STATUS: &str = "update.status";
+
+    pub const RUNTIME_PROXIES: &str = "runtime.proxies";
+    pub const RUNTIME_PROXY_SELECT: &str = "runtime.proxy.select";
+    pub const RUNTIME_MODE_GET: &str = "runtime.mode.get";
+    pub const RUNTIME_MODE_SET: &str = "runtime.mode.set";
+    pub const RUNTIME_CONNECTIONS: &str = "runtime.connections";
+    pub const RUNTIME_CONNECTION_CLOSE: &str = "runtime.connection.close";
+    pub const RUNTIME_CONNECTIONS_CLOSE_ALL: &str = "runtime.connections.close_all";
+    pub const RUNTIME_VERSION: &str = "runtime.version";
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

@@ -1,0 +1,445 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use relaydeck_protocol::{
+    ApiError, ApiResult, AppConfig, ErrorCode, RuntimeCloseResult, RuntimeConnections, RuntimeMode,
+    RuntimeProxies, RuntimeProxyNode, RuntimeRule, RuntimeSelectRequest, RuntimeSelectionResult,
+    RuntimeVersion,
+};
+use relaydeck_runtime::{RuntimeClient, RuntimeError, build_proxy_view};
+
+use crate::Daemon;
+
+impl Daemon {
+    pub(crate) fn runtime_client(&self, config: &AppConfig) -> ApiResult<RuntimeClient> {
+        RuntimeClient::new(config).map_err(runtime_error)
+    }
+
+    pub async fn runtime_proxies(&self) -> ApiResult<RuntimeProxies> {
+        let config = self.raw_config().await;
+        let client = self.runtime_client(&config)?;
+        let (version, mode, proxies) =
+            tokio::join!(client.version(), client.mode(), client.proxies());
+        let proxies = proxies.map_err(runtime_error)?;
+        let version = version.ok().map(|value| value.version);
+        let mode = mode.unwrap_or_else(|_| config.network.mode.clone());
+        let order = self.runtime_group_order();
+        Ok(build_proxy_view(version, mode, proxies, &order))
+    }
+
+    pub async fn runtime_version(&self) -> ApiResult<RuntimeVersion> {
+        let config = self.raw_config().await;
+        self.runtime_client(&config)?
+            .version()
+            .await
+            .map_err(runtime_error)
+    }
+
+    pub async fn runtime_mode(&self) -> ApiResult<RuntimeMode> {
+        let config = self.raw_config().await;
+        let mode = self
+            .runtime_client(&config)?
+            .mode()
+            .await
+            .map_err(runtime_error)?;
+        Ok(RuntimeMode { mode })
+    }
+
+    pub async fn set_runtime_mode(&self, mode: String) -> ApiResult<RuntimeMode> {
+        if !matches!(mode.as_str(), "rule" | "global" | "direct") {
+            return Err(ApiError::bad_request(format!(
+                "unsupported mode: {mode}; expected rule, global or direct"
+            )));
+        }
+        let config = self.raw_config().await;
+        self.runtime_client(&config)?
+            .set_mode(&mode)
+            .await
+            .map_err(runtime_error)?;
+        let mut current = self.config.write().await;
+        current.network.mode = mode.clone();
+        self.store
+            .save(&current)
+            .map_err(|error| ApiError::internal(error.to_string()))?;
+        drop(current);
+        self.emit("runtime.mode", serde_json::json!({"mode": mode}));
+        Ok(RuntimeMode { mode })
+    }
+
+    pub async fn runtime_connections(&self) -> ApiResult<RuntimeConnections> {
+        let config = self.raw_config().await;
+        self.runtime_client(&config)?
+            .connections()
+            .await
+            .map_err(runtime_error)
+    }
+
+    pub async fn close_runtime_connection(&self, id: &str) -> ApiResult<RuntimeCloseResult> {
+        let config = self.raw_config().await;
+        self.runtime_client(&config)?
+            .close_connection(id)
+            .await
+            .map_err(runtime_error)?;
+        self.emit("runtime.connection_closed", serde_json::json!({"id": id}));
+        Ok(RuntimeCloseResult { closed: 1 })
+    }
+
+    pub async fn close_all_runtime_connections(&self) -> ApiResult<RuntimeCloseResult> {
+        let config = self.raw_config().await;
+        let client = self.runtime_client(&config)?;
+        let closed = client
+            .connections()
+            .await
+            .map(|snapshot| snapshot.connections.len())
+            .unwrap_or(0);
+        client
+            .close_all_connections()
+            .await
+            .map_err(runtime_error)?;
+        self.emit(
+            "runtime.connections_closed",
+            serde_json::json!({"closed": closed}),
+        );
+        Ok(RuntimeCloseResult { closed })
+    }
+
+    pub async fn select_runtime_proxy(
+        &self,
+        request: RuntimeSelectRequest,
+    ) -> ApiResult<RuntimeSelectionResult> {
+        if request.group.trim().is_empty() || request.name.trim().is_empty() {
+            return Err(ApiError::bad_request("group and name must not be empty"));
+        }
+        let config = self.raw_config().await;
+        let client = self.runtime_client(&config)?;
+        let before = client.proxies().await.map_err(runtime_error)?;
+        let group = before
+            .get(&request.group)
+            .ok_or_else(|| ApiError::not_found(format!("proxy group {}", request.group)))?;
+        if !group.kind.eq_ignore_ascii_case("selector") {
+            return Err(ApiError::bad_request(format!(
+                "{} is not a Selector group",
+                request.group
+            )));
+        }
+        if !group.all.iter().any(|member| member == &request.name) {
+            return Err(ApiError::bad_request(format!(
+                "{} is not a member of {}",
+                request.name, request.group
+            )));
+        }
+        let previous = group.now.clone().filter(|name| name != &request.name);
+        client
+            .select_proxy(&request.group, &request.name)
+            .await
+            .map_err(runtime_error)?;
+        let persisted = self
+            .persist_proxy_selection(&request.group, Some(&request.name))
+            .await?;
+
+        let mut followed_group = None;
+        if config.core.auto_switch_selector_group && config.network.mode == "rule" {
+            followed_group = self.follow_parent_selector(&client, &request.group).await?;
+        }
+
+        let mut closed_connections = 0;
+        if config.core.auto_close_connection {
+            let mut stale = Vec::new();
+            stale.extend(previous);
+            if let Some(group) = &followed_group {
+                stale.push(group.clone());
+            }
+            if !stale.is_empty() {
+                closed_connections = close_stale_connections(&client, &stale).await;
+            }
+        }
+        self.emit(
+            "runtime.proxy_selected",
+            serde_json::json!({
+                "group": request.group,
+                "name": request.name,
+                "followed_group": followed_group,
+                "closed_connections": closed_connections
+            }),
+        );
+        Ok(RuntimeSelectionResult {
+            group: request.group,
+            name: request.name,
+            followed_group,
+            closed_connections,
+            persisted,
+        })
+    }
+
+    pub(crate) async fn replay_proxy_selections(&self) {
+        let config = self.raw_config().await;
+        if config.proxy_selections.is_empty() {
+            return;
+        }
+        let Ok(client) = self.runtime_client(&config) else {
+            return;
+        };
+        let mut proxies = None;
+        for _ in 0..30 {
+            match client.proxies().await {
+                Ok(snapshot) => {
+                    proxies = Some(snapshot);
+                    break;
+                }
+                Err(_) => tokio::time::sleep(std::time::Duration::from_millis(100)).await,
+            }
+        }
+        let Some(proxies) = proxies else {
+            tracing::warn!(
+                "runtime controller did not become ready; proxy selections were not replayed"
+            );
+            return;
+        };
+        for (group, name) in &config.proxy_selections {
+            let Some(node) = proxies.get(group) else {
+                tracing::warn!(%group, "saved proxy group is missing from the running core");
+                continue;
+            };
+            if !node.all.iter().any(|member| member == name) {
+                tracing::warn!(%group, %name, "saved proxy choice is no longer a group member");
+                continue;
+            }
+            if node.now.as_deref() == Some(name.as_str()) {
+                continue;
+            }
+            if let Err(error) = client.select_proxy(group, name).await {
+                tracing::warn!(%group, %name, %error, "failed to replay proxy selection");
+            }
+        }
+    }
+
+    async fn persist_proxy_selection(&self, group: &str, name: Option<&str>) -> ApiResult<bool> {
+        let mut config = self.config.write().await;
+        let changed = match name {
+            Some(name) => {
+                config
+                    .proxy_selections
+                    .insert(group.to_string(), name.to_string())
+                    != Some(name.to_string())
+            }
+            None => config.proxy_selections.remove(group).is_some(),
+        };
+        if !changed {
+            return Ok(true);
+        }
+        match self.store.save(&config) {
+            Ok(()) => Ok(true),
+            Err(error) => {
+                tracing::warn!(%group, %error, "proxy selection persisted only in memory");
+                Ok(false)
+            }
+        }
+    }
+
+    async fn follow_parent_selector(
+        &self,
+        client: &RuntimeClient,
+        group_name: &str,
+    ) -> ApiResult<Option<String>> {
+        let order = self.runtime_group_order();
+        let proxies = match client.proxies().await {
+            Ok(proxies) => proxies,
+            Err(error) => {
+                tracing::warn!(%error, "cannot read runtime groups for selector follow");
+                return Ok(None);
+            }
+        };
+        let Some(parent) = parent_selector(&proxies, &order, group_name) else {
+            return Ok(None);
+        };
+        let rules = match client.rules().await {
+            Ok(rules) => rules,
+            Err(error) => {
+                tracing::warn!(%error, "cannot read runtime rules for selector follow");
+                return Ok(None);
+            }
+        };
+        if rules_reach(&proxies, &rules, group_name) {
+            return Ok(None);
+        }
+        if let Err(error) = client.select_proxy(&parent, group_name).await {
+            tracing::warn!(%parent, %group_name, %error, "failed to follow parent selector");
+            return Ok(None);
+        }
+        let _ = self
+            .persist_proxy_selection(&parent, Some(group_name))
+            .await?;
+        Ok(Some(parent))
+    }
+
+    fn runtime_group_order(&self) -> Vec<String> {
+        let Ok(content) = std::fs::read_to_string(&self.paths.runtime_config) else {
+            return Vec::new();
+        };
+        let Ok(value) = serde_yaml_ng::from_str::<serde_yaml_ng::Value>(&content) else {
+            return Vec::new();
+        };
+        value
+            .get("proxy-groups")
+            .and_then(|groups| groups.as_sequence())
+            .map(|groups| {
+                groups
+                    .iter()
+                    .filter_map(|group| group.get("name")?.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+}
+
+fn parent_selector(
+    proxies: &BTreeMap<String, RuntimeProxyNode>,
+    order: &[String],
+    group_name: &str,
+) -> Option<String> {
+    let mut names: Vec<&String> = order.iter().collect();
+    for name in proxies.keys() {
+        if !order.iter().any(|candidate| candidate == name) {
+            names.push(name);
+        }
+    }
+    names.into_iter().find_map(|name| {
+        if name == "GLOBAL" || name == group_name {
+            return None;
+        }
+        let candidate = proxies.get(name)?;
+        (candidate.kind.eq_ignore_ascii_case("selector")
+            && candidate.all.iter().any(|member| member == group_name))
+        .then(|| name.clone())
+    })
+}
+
+fn rules_reach(
+    proxies: &BTreeMap<String, RuntimeProxyNode>,
+    rules: &[RuntimeRule],
+    group_name: &str,
+) -> bool {
+    for rule in rules {
+        let mut current = rule.proxy.as_str();
+        let mut seen = BTreeSet::new();
+        loop {
+            if current == group_name {
+                return true;
+            }
+            if !seen.insert(current.to_string()) {
+                break;
+            }
+            let Some(node) = proxies.get(current) else {
+                break;
+            };
+            let Some(next) = node.now.as_deref() else {
+                break;
+            };
+            current = next;
+        }
+    }
+    false
+}
+
+async fn close_stale_connections(client: &RuntimeClient, stale: &[String]) -> usize {
+    let Ok(snapshot) = client.connections().await else {
+        return 0;
+    };
+    let mut closed = 0;
+    for connection in snapshot.connections {
+        if connection
+            .chains
+            .iter()
+            .any(|chain| stale.iter().any(|name| name == chain))
+            && client.close_connection(&connection.id).await.is_ok()
+        {
+            closed += 1;
+        }
+    }
+    closed
+}
+
+fn runtime_error(error: RuntimeError) -> ApiError {
+    match error {
+        RuntimeError::Disabled | RuntimeError::Unsupported => {
+            ApiError::new(ErrorCode::Unavailable, error.to_string())
+        }
+        RuntimeError::Protocol(message) => ApiError::new(ErrorCode::Core, message),
+        RuntimeError::Http { status, body } => ApiError::new(
+            ErrorCode::Core,
+            format!("mihomo returned HTTP {status}: {}", body.trim()),
+        ),
+        other => ApiError::new(ErrorCode::Core, other.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn node(name: &str, kind: &str, now: Option<&str>, all: &[&str]) -> RuntimeProxyNode {
+        RuntimeProxyNode {
+            name: name.into(),
+            kind: kind.into(),
+            now: now.map(str::to_string),
+            all: all.iter().map(|value| value.to_string()).collect(),
+            ..RuntimeProxyNode::default()
+        }
+    }
+
+    #[test]
+    fn parent_selector_skips_global_and_follows_runtime_order() {
+        let proxies = BTreeMap::from([
+            (
+                "GLOBAL".into(),
+                node("GLOBAL", "Selector", Some("Auto"), &["Auto"]),
+            ),
+            (
+                "Auto".into(),
+                node("Auto", "URLTest", Some("Node"), &["Node"]),
+            ),
+            (
+                "Proxy".into(),
+                node("Proxy", "Selector", Some("Auto"), &["Auto", "Node"]),
+            ),
+            ("Node".into(), node("Node", "Shadowsocks", None, &[])),
+        ]);
+        let order = ["GLOBAL".into(), "Proxy".into(), "Auto".into()];
+        assert_eq!(
+            parent_selector(&proxies, &order, "Auto").as_deref(),
+            Some("Proxy")
+        );
+    }
+
+    #[test]
+    fn rules_reach_follows_selector_chain() {
+        let proxies = BTreeMap::from([
+            (
+                "Proxy".into(),
+                node("Proxy", "Selector", Some("Auto"), &["Auto"]),
+            ),
+            (
+                "Auto".into(),
+                node("Auto", "URLTest", Some("Node"), &["Node"]),
+            ),
+            (
+                "Spare".into(),
+                node("Spare", "Selector", Some("Node"), &["Node"]),
+            ),
+            ("Node".into(), node("Node", "Shadowsocks", None, &[])),
+        ]);
+        let rules = vec![
+            RuntimeRule {
+                kind: "Match".into(),
+                payload: String::new(),
+                proxy: "DIRECT".into(),
+            },
+            RuntimeRule {
+                kind: "Match".into(),
+                payload: String::new(),
+                proxy: "Proxy".into(),
+            },
+        ];
+        assert!(rules_reach(&proxies, &rules, "Auto"));
+        assert!(!rules_reach(&proxies, &rules, "Spare"));
+    }
+}

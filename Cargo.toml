@@ -7,6 +7,7 @@ members = [
   "crates/relaydeck-daemon",
   "crates/relaydeck-client",
   "crates/relaydeck-helper",
+  "crates/relaydeck-runtime",
   "crates/relaydeck-tui",
   "apps/relaydeck-cli",
 ]
@@ -37,10 +38,12 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.157"
 serde_yaml_ng = "0.10.0"
 sha2 = "0.10.9"
+semver = "1.0.28"
 tempfile = "3.27.0"
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "process", "signal", "sync", "time", "fs", "io-util"] }
 tokio-stream = { version = "0.1.19", features = ["sync"] }
+tokio-tungstenite = "0.26.2"
 tower-http = { version = "0.6.11", features = ["cors", "fs", "trace"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "fmt"] }
@@ -52,6 +55,7 @@ relaydeck-core = { path = "crates/relaydeck-core" }
 relaydeck-daemon = { path = "crates/relaydeck-daemon" }
 relaydeck-helper = { path = "crates/relaydeck-helper" }
 relaydeck-protocol = { path = "crates/relaydeck-protocol" }
+relaydeck-runtime = { path = "crates/relaydeck-runtime" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

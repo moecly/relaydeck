@@ -72,6 +72,23 @@ fn default_profile_name() -> String {
     "Default".to_string()
 }
 
+fn default_pac_content() -> String {
+    "function FindProxyForURL(url, host) {\n  return \"PROXY 127.0.0.1:%mixed-port%; SOCKS5 127.0.0.1:%mixed-port%; DIRECT;\";\n}\n"
+        .to_string()
+}
+
+fn default_guard_interval_secs() -> u64 {
+    30
+}
+
+fn default_backup_interval_hours() -> u64 {
+    24
+}
+
+fn default_backup_keep() -> usize {
+    20
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum CoreKind {
@@ -162,6 +179,10 @@ pub struct CoreConfig {
     pub auto_start: bool,
     #[serde(default = "default_true")]
     pub auto_restart: bool,
+    #[serde(default = "default_true")]
+    pub auto_close_connection: bool,
+    #[serde(default = "default_true")]
+    pub auto_switch_selector_group: bool,
     #[serde(default)]
     pub args: Vec<String>,
 }
@@ -177,6 +198,8 @@ impl Default for CoreConfig {
             unix_socket: None,
             auto_start: false,
             auto_restart: true,
+            auto_close_connection: true,
+            auto_switch_selector_group: true,
             args: Vec::new(),
         }
     }
@@ -235,6 +258,12 @@ pub struct TunConfig {
     #[serde(default = "default_true")]
     pub dns_hijack: bool,
     #[serde(default)]
+    pub auto_redirect: bool,
+    #[serde(default = "default_true")]
+    pub auto_detect_interface: bool,
+    #[serde(default)]
+    pub route_exclude_address: Vec<String>,
+    #[serde(default)]
     pub mtu: u16,
 }
 
@@ -247,6 +276,9 @@ impl Default for TunConfig {
             auto_route: true,
             strict_route: false,
             dns_hijack: true,
+            auto_redirect: false,
+            auto_detect_interface: true,
+            route_exclude_address: Vec::new(),
             mtu: 0,
         }
     }
@@ -266,6 +298,14 @@ pub struct SystemProxyConfig {
     pub http_proxy: String,
     #[serde(default)]
     pub https_proxy: String,
+    #[serde(default = "default_pac_content")]
+    pub pac_content: String,
+    #[serde(default)]
+    pub guard_enabled: bool,
+    #[serde(default = "default_guard_interval_secs")]
+    pub guard_interval_secs: u64,
+    #[serde(default = "default_true")]
+    pub use_default_bypass: bool,
 }
 
 impl Default for SystemProxyConfig {
@@ -277,6 +317,10 @@ impl Default for SystemProxyConfig {
             bypass: vec!["localhost".to_string(), "127.0.0.1".to_string()],
             http_proxy: "http://127.0.0.1:7890".to_string(),
             https_proxy: "http://127.0.0.1:7890".to_string(),
+            pac_content: default_pac_content(),
+            guard_enabled: false,
+            guard_interval_secs: default_guard_interval_secs(),
+            use_default_bypass: true,
         }
     }
 }
@@ -328,6 +372,12 @@ pub struct WebDavConfig {
     pub remote_dir: String,
     #[serde(default)]
     pub auto_backup: bool,
+    #[serde(default = "default_backup_interval_hours")]
+    pub auto_backup_interval_hours: u64,
+    #[serde(default = "default_true")]
+    pub auto_backup_on_change: bool,
+    #[serde(default = "default_backup_keep")]
+    pub auto_backup_keep: usize,
 }
 
 impl Default for WebDavConfig {
@@ -339,6 +389,9 @@ impl Default for WebDavConfig {
             password: String::new(),
             remote_dir: default_remote_dir(),
             auto_backup: false,
+            auto_backup_interval_hours: default_backup_interval_hours(),
+            auto_backup_on_change: true,
+            auto_backup_keep: default_backup_keep(),
         }
     }
 }
@@ -355,6 +408,8 @@ pub struct UpdateConfig {
     pub auto_check: bool,
     #[serde(default = "default_false")]
     pub auto_install: bool,
+    #[serde(default = "default_true")]
+    pub auto_restart: bool,
 }
 
 impl Default for UpdateConfig {
@@ -365,6 +420,7 @@ impl Default for UpdateConfig {
             manifest_url: default_manifest_url(),
             auto_check: true,
             auto_install: false,
+            auto_restart: true,
         }
     }
 }
@@ -479,6 +535,8 @@ pub struct AppConfig {
     pub webdav: WebDavConfig,
     pub updates: UpdateConfig,
     pub rules: RulesConfig,
+    #[serde(default)]
+    pub proxy_selections: BTreeMap<String, String>,
     pub profiles: Vec<Profile>,
     pub active_profile: Option<String>,
     pub last_subscription_update: Option<DateTime<Utc>>,
@@ -537,6 +595,7 @@ impl Default for AppConfig {
             webdav: WebDavConfig::default(),
             updates: UpdateConfig::default(),
             rules: RulesConfig::default(),
+            proxy_selections: BTreeMap::new(),
             profiles: vec![default_profile, merge, script],
             active_profile: None,
             last_subscription_update: None,
@@ -732,11 +791,218 @@ pub struct UpdateManifest {
     #[serde(default)]
     pub channel: String,
     #[serde(default)]
+    pub package_kind: String,
+    #[serde(default)]
     pub download_url: String,
     #[serde(default)]
     pub sha256: String,
     #[serde(default)]
+    pub package_url: String,
+    #[serde(default)]
+    pub package_sha256: String,
+    #[serde(default)]
     pub notes: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RuntimeProxyHistory {
+    #[serde(default)]
+    pub time: String,
+    #[serde(default)]
+    pub delay: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RuntimeProxyNode {
+    #[serde(default)]
+    pub name: String,
+    #[serde(rename = "type", default)]
+    pub kind: String,
+    #[serde(default)]
+    pub now: Option<String>,
+    #[serde(default)]
+    pub all: Vec<String>,
+    #[serde(default)]
+    pub history: Vec<RuntimeProxyHistory>,
+    #[serde(default)]
+    pub hidden: bool,
+    #[serde(default)]
+    pub test_url: Option<String>,
+    #[serde(default)]
+    pub udp: bool,
+    #[serde(default)]
+    pub xudp: bool,
+    #[serde(default)]
+    pub tfo: bool,
+    #[serde(default)]
+    pub icon: Option<String>,
+}
+
+impl RuntimeProxyNode {
+    pub fn is_group(&self) -> bool {
+        !self.all.is_empty()
+            || matches!(
+                self.kind.to_ascii_lowercase().as_str(),
+                "selector" | "urltest" | "fallback" | "loadbalance" | "relay"
+            )
+    }
+
+    pub fn last_delay(&self) -> Option<u64> {
+        self.history
+            .iter()
+            .rev()
+            .find(|entry| entry.delay > 0)
+            .map(|entry| entry.delay)
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RuntimeProxyGroup {
+    pub name: String,
+    pub kind: String,
+    pub now: Option<String>,
+    pub members: Vec<String>,
+    pub hidden: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct RuntimeProxies {
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub mode: String,
+    #[serde(default)]
+    pub groups: Vec<RuntimeProxyGroup>,
+    #[serde(default)]
+    pub nodes: BTreeMap<String, RuntimeProxyNode>,
+    #[serde(default)]
+    pub global: Option<RuntimeProxyGroup>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeConnectionMetadata {
+    #[serde(default)]
+    pub network: String,
+    #[serde(rename = "type", default)]
+    pub kind: String,
+    #[serde(default)]
+    pub source_ip: String,
+    #[serde(default)]
+    pub destination_ip: String,
+    #[serde(default)]
+    pub source_port: String,
+    #[serde(default)]
+    pub destination_port: String,
+    #[serde(default)]
+    pub host: String,
+    #[serde(default)]
+    pub dns_mode: String,
+    #[serde(default)]
+    pub process_path: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeConnection {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub metadata: RuntimeConnectionMetadata,
+    #[serde(default)]
+    pub upload: u64,
+    #[serde(default)]
+    pub download: u64,
+    #[serde(default)]
+    pub start: String,
+    #[serde(default)]
+    pub chains: Vec<String>,
+    #[serde(default)]
+    pub rule: String,
+    #[serde(default)]
+    pub rule_payload: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeConnections {
+    #[serde(default)]
+    pub download_total: u64,
+    #[serde(default)]
+    pub upload_total: u64,
+    #[serde(default)]
+    pub memory: u64,
+    #[serde(default)]
+    pub connections: Vec<RuntimeConnection>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RuntimeMode {
+    #[serde(default)]
+    pub mode: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RuntimeVersion {
+    #[serde(default)]
+    pub version: String,
+    #[serde(default)]
+    pub meta: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RuntimeRule {
+    #[serde(rename = "type", default)]
+    pub kind: String,
+    #[serde(default)]
+    pub payload: String,
+    #[serde(default)]
+    pub proxy: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RuntimeRules {
+    #[serde(default)]
+    pub rules: Vec<RuntimeRule>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RuntimeTraffic {
+    #[serde(default)]
+    pub up: u64,
+    #[serde(default)]
+    pub down: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RuntimeLogEntry {
+    #[serde(rename = "type", default)]
+    pub kind: String,
+    #[serde(default)]
+    pub payload: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RuntimeSelectRequest {
+    pub group: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RuntimeSelectionResult {
+    pub group: String,
+    pub name: String,
+    #[serde(default)]
+    pub followed_group: Option<String>,
+    #[serde(default)]
+    pub closed_connections: usize,
+    #[serde(default)]
+    pub persisted: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RuntimeCloseResult {
+    pub closed: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
