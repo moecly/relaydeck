@@ -132,6 +132,38 @@ impl CoreEngine for MihomoCore {
         self.refresh_status();
         Ok(self.status.state == CoreState::Running)
     }
+
+    async fn validate(&mut self, config_path: &Path, config: &CoreConfig) -> CoreResult<()> {
+        if !config.validate_config || config.binary.trim().is_empty() {
+            return Ok(());
+        }
+        let mut command = Command::new(&config.binary);
+        command
+            .arg("-t")
+            .arg("-f")
+            .arg(config_path)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true);
+        let output = tokio::time::timeout(std::time::Duration::from_secs(10), command.output())
+            .await
+            .map_err(|_| CoreError::Process("mihomo -t timed out after 10 seconds".into()))?
+            .map_err(|error| CoreError::Process(format!("failed to run mihomo -t: {error}")))?;
+        if output.status.success() {
+            return Ok(());
+        }
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let detail = if stderr.trim().is_empty() {
+            stdout.trim()
+        } else {
+            stderr.trim()
+        };
+        Err(CoreError::Process(format!(
+            "mihomo -t rejected the configuration: {detail}"
+        )))
+    }
 }
 
 impl Drop for MihomoCore {

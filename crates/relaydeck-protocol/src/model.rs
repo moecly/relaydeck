@@ -65,7 +65,7 @@ fn default_update_channel() -> String {
 }
 
 fn default_manifest_url() -> String {
-    "https://updates.example.invalid/relaydeck/manifest.json".to_string()
+    String::new()
 }
 
 fn default_profile_name() -> String {
@@ -87,6 +87,10 @@ fn default_backup_interval_hours() -> u64 {
 
 fn default_backup_keep() -> usize {
     20
+}
+
+fn default_backup_iterations() -> u32 {
+    200_000
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -183,6 +187,8 @@ pub struct CoreConfig {
     pub auto_close_connection: bool,
     #[serde(default = "default_true")]
     pub auto_switch_selector_group: bool,
+    #[serde(default = "default_true")]
+    pub validate_config: bool,
     #[serde(default)]
     pub args: Vec<String>,
 }
@@ -200,6 +206,7 @@ impl Default for CoreConfig {
             auto_restart: true,
             auto_close_connection: true,
             auto_switch_selector_group: true,
+            validate_config: true,
             args: Vec::new(),
         }
     }
@@ -378,6 +385,10 @@ pub struct WebDavConfig {
     pub auto_backup_on_change: bool,
     #[serde(default = "default_backup_keep")]
     pub auto_backup_keep: usize,
+    #[serde(default)]
+    pub backup_passphrase: String,
+    #[serde(default = "default_backup_iterations")]
+    pub backup_kdf_iterations: u32,
 }
 
 impl Default for WebDavConfig {
@@ -392,6 +403,8 @@ impl Default for WebDavConfig {
             auto_backup_interval_hours: default_backup_interval_hours(),
             auto_backup_on_change: true,
             auto_backup_keep: default_backup_keep(),
+            backup_passphrase: String::new(),
+            backup_kdf_iterations: default_backup_iterations(),
         }
     }
 }
@@ -410,6 +423,8 @@ pub struct UpdateConfig {
     pub auto_install: bool,
     #[serde(default = "default_true")]
     pub auto_restart: bool,
+    #[serde(default)]
+    pub public_key: String,
 }
 
 impl Default for UpdateConfig {
@@ -421,6 +436,7 @@ impl Default for UpdateConfig {
             auto_check: true,
             auto_install: false,
             auto_restart: true,
+            public_key: String::new(),
         }
     }
 }
@@ -640,7 +656,23 @@ impl AppConfig {
         redacted.core.api_secret = redact(&redacted.core.api_secret);
         redacted.web.token = redact(&redacted.web.token);
         redacted.webdav.password = redact(&redacted.webdav.password);
+        redacted.webdav.backup_passphrase = redact(&redacted.webdav.backup_passphrase);
         redacted
+    }
+
+    pub fn preserve_local_secrets(&mut self, current: &Self) {
+        if self.core.api_secret.is_empty() || self.core.api_secret == "***redacted***" {
+            self.core.api_secret = current.core.api_secret.clone();
+        }
+        if self.web.token.is_empty() || self.web.token == "***redacted***" {
+            self.web.token = current.web.token.clone();
+        }
+        if self.webdav.password == "***redacted***" {
+            self.webdav.password = current.webdav.password.clone();
+        }
+        if self.webdav.backup_passphrase == "***redacted***" {
+            self.webdav.backup_passphrase = current.webdav.backup_passphrase.clone();
+        }
     }
 }
 
@@ -662,10 +694,12 @@ mod tests {
         config.core.api_secret = "api-secret".into();
         config.web.token = "web-token".into();
         config.webdav.password = "dav-password".into();
+        config.webdav.backup_passphrase = "backup-passphrase".into();
         let redacted = config.redacted();
         assert_eq!(redacted.core.api_secret, "***redacted***");
         assert_eq!(redacted.web.token, "***redacted***");
         assert_eq!(redacted.webdav.password, "***redacted***");
+        assert_eq!(redacted.webdav.backup_passphrase, "***redacted***");
     }
 
     #[test]
@@ -675,6 +709,27 @@ mod tests {
         assert!(config.select_profile(&id));
         assert_eq!(config.active_profile.as_deref(), Some(id.as_str()));
         assert!(config.profiles[0].selected);
+    }
+
+    #[test]
+    fn preserves_redacted_and_missing_control_plane_secrets() {
+        let mut current = AppConfig::default();
+        current.core.api_secret = "api".into();
+        current.web.token = "web".into();
+        current.webdav.password = "dav".into();
+        current.webdav.backup_passphrase = "backup".into();
+        let mut incoming = current.redacted();
+        incoming.core.api_secret.clear();
+        incoming.preserve_local_secrets(&current);
+        assert_eq!(incoming.core.api_secret, "api");
+        assert_eq!(incoming.web.token, "web");
+        assert_eq!(incoming.webdav.password, "dav");
+        assert_eq!(incoming.webdav.backup_passphrase, "backup");
+    }
+
+    #[test]
+    fn update_manifest_url_starts_unconfigured() {
+        assert!(UpdateConfig::default().manifest_url.is_empty());
     }
 }
 
@@ -721,6 +776,8 @@ pub struct DaemonStatus {
     pub profile_count: usize,
     pub active_profile: Option<String>,
     pub last_error: Option<String>,
+    #[serde(default)]
+    pub last_apply: Option<ApplyReport>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -805,6 +862,84 @@ pub struct UpdateManifest {
     pub package_sha256: String,
     #[serde(default)]
     pub notes: String,
+    #[serde(default)]
+    pub signature: String,
+}
+
+impl UpdateManifest {
+    pub fn signing_payload(&self) -> Vec<u8> {
+        #[derive(Serialize)]
+        struct Payload<'a> {
+            version: &'a str,
+            channel: &'a str,
+            package_kind: &'a str,
+            download_url: &'a str,
+            sha256: &'a str,
+            package_url: &'a str,
+            package_sha256: &'a str,
+            notes: &'a str,
+        }
+        serde_json::to_vec(&Payload {
+            version: &self.version,
+            channel: &self.channel,
+            package_kind: &self.package_kind,
+            download_url: &self.download_url,
+            sha256: &self.sha256,
+            package_url: &self.package_url,
+            package_sha256: &self.package_sha256,
+            notes: &self.notes,
+        })
+        .unwrap_or_default()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConfigEffectKind {
+    Immediate,
+    CoreReload,
+    CoreRestart,
+    DaemonRestart,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConfigEffect {
+    pub field: String,
+    pub effect: ConfigEffectKind,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConfigUpdateResult {
+    pub config: AppConfig,
+    #[serde(default)]
+    pub effects: Vec<ConfigEffect>,
+    #[serde(default)]
+    pub applied: Vec<String>,
+    #[serde(default)]
+    pub restart_required: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApplyReport {
+    pub operation: String,
+    #[serde(default)]
+    pub effects: Vec<ConfigEffect>,
+    #[serde(default)]
+    pub applied: Vec<String>,
+    #[serde(default)]
+    pub restart_required: Vec<String>,
+    pub at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct RuntimeHealth {
+    pub ready: bool,
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub mode: Option<String>,
+    #[serde(default)]
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -1086,6 +1221,24 @@ pub struct BackupBundle {
     pub created_at: DateTime<Utc>,
     pub config: AppConfig,
     pub profiles: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EncryptedBackupBundle {
+    pub version: u32,
+    pub encrypted: bool,
+    pub kdf: String,
+    pub iterations: u32,
+    pub salt: String,
+    pub nonce: String,
+    pub ciphertext: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum BackupEnvelope {
+    Legacy(Box<BackupBundle>),
+    Encrypted(EncryptedBackupBundle),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -10,10 +10,11 @@ use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use relaydeck_protocol::{
-    ApiError, ApiResult, AppConfig, ErrorCode, ProfileCreateRequest, ProfileUpdateRequest,
-    RenderRequest, RpcRequest, RpcResponse, RulesUpdateRequest, RuntimeCloseResult,
-    RuntimeConnections, RuntimeMode, RuntimeProxies, RuntimeSelectRequest, RuntimeSelectionResult,
-    RuntimeVersion, SystemProxyUpdateRequest, TunConfig, TunUpdateRequest, WebDavConfig, method,
+    ApiError, ApiResult, AppConfig, ConfigUpdateResult, ErrorCode, ProfileCreateRequest,
+    ProfileUpdateRequest, RenderRequest, RpcRequest, RpcResponse, RulesUpdateRequest,
+    RuntimeCloseResult, RuntimeConnections, RuntimeHealth, RuntimeMode, RuntimeProxies,
+    RuntimeSelectRequest, RuntimeSelectionResult, RuntimeVersion, SystemProxyUpdateRequest,
+    TunConfig, TunUpdateRequest, WebDavConfig, method,
 };
 use serde::Deserialize;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -21,7 +22,6 @@ use tokio::net::{TcpListener, UnixListener, UnixStream};
 use tokio::sync::watch;
 use tokio_stream::StreamExt;
 use tokio_stream::wrappers::{BroadcastStream, ReceiverStream};
-use tower_http::cors::{AllowOrigin, CorsLayer};
 use tower_http::services::{ServeDir, ServeFile};
 
 use crate::Daemon;
@@ -112,14 +112,13 @@ pub async fn serve_http(
     daemon: Arc<Daemon>,
     mut shutdown: watch::Receiver<bool>,
 ) -> anyhow::Result<()> {
-    let (enabled, bind, port, dist, allowed_origins) = {
+    let (enabled, bind, port, dist) = {
         let config = daemon.config.read().await;
         (
             config.web.enabled,
             config.web.bind.clone(),
             config.web.port,
             daemon.web_dist.clone(),
-            config.web.allowed_origins.clone(),
         )
     };
     if !enabled {
@@ -129,29 +128,14 @@ pub async fn serve_http(
     let listener = TcpListener::bind(format!("{bind}:{port}")).await?;
     tracing::info!(address = %listener.local_addr()?, "relaydeckd WebUI listening");
 
-    let origins = parse_allowed_origins(&allowed_origins);
-    let cors = CorsLayer::new()
-        .allow_origin(AllowOrigin::list(origins.clone()))
-        .allow_methods([
-            Method::GET,
-            Method::POST,
-            Method::PUT,
-            Method::DELETE,
-            Method::OPTIONS,
-        ])
-        .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE])
-        .max_age(Duration::from_secs(600));
-    let origin_policy = OriginPolicy {
-        allowed: Arc::new(origins),
-    };
+    let origin_daemon = Arc::clone(&daemon);
     let api = api_router();
     let mut app = Router::new()
         .nest("/api/v1", api)
         .route("/healthz", get(health))
         .with_state(daemon)
-        .layer(cors)
         .layer(middleware::from_fn_with_state(
-            origin_policy,
+            origin_daemon,
             enforce_origin,
         ));
     if let Some(dist) = dist {
@@ -172,11 +156,6 @@ pub async fn serve_http(
         })
         .await?;
     Ok(())
-}
-
-#[derive(Clone)]
-struct OriginPolicy {
-    allowed: Arc<Vec<HeaderValue>>,
 }
 
 fn parse_allowed_origins(origins: &[String]) -> Vec<HeaderValue> {
@@ -212,22 +191,51 @@ fn origin_is_allowed(headers: &HeaderMap, allowed: &[HeaderValue]) -> bool {
 }
 
 async fn enforce_origin(
-    State(policy): State<OriginPolicy>,
+    State(daemon): State<Arc<Daemon>>,
     request: Request,
     next: Next,
 ) -> Response {
-    if origin_is_allowed(request.headers(), &policy.allowed) {
-        next.run(request).await
-    } else {
-        (
+    let allowed = {
+        let config = daemon.config.read().await;
+        parse_allowed_origins(&config.web.allowed_origins)
+    };
+    let origin = request.headers().get(header::ORIGIN).cloned();
+    if !origin_is_allowed(request.headers(), &allowed) {
+        return (
             StatusCode::FORBIDDEN,
             Json(ApiError::new(
                 ErrorCode::Forbidden,
                 "request origin is not allowed",
             )),
         )
-            .into_response()
+            .into_response();
     }
+    let preflight = request.method() == Method::OPTIONS && origin.is_some();
+    let mut response = if preflight {
+        StatusCode::NO_CONTENT.into_response()
+    } else {
+        next.run(request).await
+    };
+    if let Some(origin) = origin {
+        let headers = response.headers_mut();
+        headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin);
+        headers.insert(header::VARY, HeaderValue::from_static("Origin"));
+        if preflight {
+            headers.insert(
+                header::ACCESS_CONTROL_ALLOW_METHODS,
+                HeaderValue::from_static("GET,POST,PUT,DELETE,OPTIONS"),
+            );
+            headers.insert(
+                header::ACCESS_CONTROL_ALLOW_HEADERS,
+                HeaderValue::from_static("authorization,content-type"),
+            );
+            headers.insert(
+                header::ACCESS_CONTROL_MAX_AGE,
+                HeaderValue::from_static("600"),
+            );
+        }
+    }
+    response
 }
 
 fn api_router() -> Router<Arc<Daemon>> {
@@ -251,6 +259,7 @@ fn api_router() -> Router<Arc<Daemon>> {
         .route("/core/reload", post(http_core_reload))
         .route("/core/status", get(http_core_status))
         .route("/runtime/version", get(http_runtime_version))
+        .route("/runtime/health", get(http_runtime_health))
         .route("/runtime/proxies", get(http_runtime_proxies))
         .route("/runtime/proxies/select", post(http_runtime_select_proxy))
         .route(
@@ -387,6 +396,7 @@ async fn dispatch_rpc(daemon: &Arc<Daemon>, request: RpcRequest) -> ApiResult<se
         method::CORE_RELOAD => to_value(daemon.reload_core().await?),
         method::CORE_STATUS => to_value(daemon.core_status().await),
         method::RUNTIME_VERSION => to_value(daemon.runtime_version().await?),
+        method::RUNTIME_HEALTH => to_value(daemon.runtime_health().await?),
         method::RUNTIME_PROXIES => to_value(daemon.runtime_proxies().await?),
         method::RUNTIME_PROXY_SELECT => {
             let select = request.decode_params::<RuntimeSelectRequest>()?;
@@ -511,7 +521,7 @@ async fn http_update_config(
     State(daemon): State<Arc<Daemon>>,
     headers: HeaderMap,
     Json(config): Json<AppConfig>,
-) -> Result<Json<AppConfig>, (StatusCode, Json<ApiError>)> {
+) -> Result<Json<ConfigUpdateResult>, (StatusCode, Json<ApiError>)> {
     require_auth(&daemon, &headers)
         .await
         .map_err(error_response)?;
@@ -733,6 +743,16 @@ async fn http_runtime_version(
     Ok(Json(
         daemon.runtime_version().await.map_err(error_response)?,
     ))
+}
+
+async fn http_runtime_health(
+    State(daemon): State<Arc<Daemon>>,
+    headers: HeaderMap,
+) -> Result<Json<RuntimeHealth>, (StatusCode, Json<ApiError>)> {
+    require_auth(&daemon, &headers)
+        .await
+        .map_err(error_response)?;
+    Ok(Json(daemon.runtime_health().await.map_err(error_response)?))
 }
 
 async fn http_runtime_proxies(

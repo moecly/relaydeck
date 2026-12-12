@@ -56,6 +56,7 @@ pub mod method {
     pub const RUNTIME_CONNECTION_CLOSE: &str = "runtime.connection.close";
     pub const RUNTIME_CONNECTIONS_CLOSE_ALL: &str = "runtime.connections.close_all";
     pub const RUNTIME_VERSION: &str = "runtime.version";
+    pub const RUNTIME_HEALTH: &str = "runtime.health";
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

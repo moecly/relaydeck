@@ -8,9 +8,10 @@ use relaydeck_config::{ConfigStore, Paths, RenderInputs, render_mihomo_config};
 use relaydeck_core::{CoreEngine, create_engine};
 use relaydeck_helper::{HelperClient, HelperRequest};
 use relaydeck_protocol::{
-    ApiError, ApiResult, AppConfig, CoreKind, CoreState, CoreStatus, DaemonStatus, Event,
-    PingResult, ProfileContent, ProfileCreateRequest, ProfileKind, ProfileUpdateRequest,
-    RenderRequest, RenderResult, Rule, RulesUpdateRequest, SystemProxyConfig, SystemProxyMode,
+    ApiError, ApiResult, AppConfig, ApplyReport, ConfigEffect, ConfigEffectKind,
+    ConfigUpdateResult, CoreKind, CoreState, CoreStatus, DaemonStatus, Event, PingResult,
+    ProfileContent, ProfileCreateRequest, ProfileKind, ProfileUpdateRequest, RenderRequest,
+    RenderResult, Rule, RulesUpdateRequest, SystemProxyConfig, SystemProxyMode,
     SystemProxyUpdateRequest, TunConfig, TunUpdateRequest, UpdateState, UpdateStatus,
     WebRuntimeStatus,
 };
@@ -36,6 +37,7 @@ pub struct Daemon {
     pub(crate) last_auto_backup: Mutex<Option<Instant>>,
     pub(crate) pac_url: RwLock<Option<String>>,
     pub(crate) guard_lock: Mutex<()>,
+    pub(crate) last_apply: RwLock<Option<ApplyReport>>,
     pub(crate) web_dist: Option<PathBuf>,
 }
 
@@ -84,6 +86,7 @@ impl Daemon {
             last_auto_backup: Mutex::new(None),
             pac_url: RwLock::new(None),
             guard_lock: Mutex::new(()),
+            last_apply: RwLock::new(None),
             web_dist,
         });
         daemon.emit(
@@ -155,6 +158,32 @@ impl Daemon {
         PingResult::new(std::process::id(), self.started_at.elapsed().as_secs())
     }
 
+    pub(crate) async fn record_apply(
+        &self,
+        operation: &str,
+        effects: Vec<ConfigEffect>,
+        applied: Vec<String>,
+        restart_required: Vec<String>,
+    ) {
+        *self.last_apply.write().await = Some(ApplyReport {
+            operation: operation.to_string(),
+            effects,
+            applied,
+            restart_required,
+            at: Utc::now(),
+        });
+    }
+
+    async fn rollback_config(&self, previous: &AppConfig, core_was_running: bool) {
+        *self.config.write().await = previous.clone();
+        if let Err(error) = self.store.save(previous) {
+            tracing::error!(%error, "failed to persist previous config after apply failure");
+        }
+        if core_was_running && let Err(error) = self.reload_core().await {
+            tracing::error!(%error, "failed to restore previous core after apply failure");
+        }
+    }
+
     pub async fn status(&self) -> DaemonStatus {
         let config = self.config.read().await;
         let mut core = self.core.lock().await;
@@ -165,6 +194,7 @@ impl Daemon {
             port: config.web.port,
             url: format!("http://{}:{}", config.web.bind, config.web.port),
         };
+        let last_apply = self.last_apply.read().await.clone();
         DaemonStatus {
             daemon_version: relaydeck_protocol::DAEMON_VERSION.to_string(),
             protocol: relaydeck_protocol::PROTOCOL_VERSION,
@@ -178,6 +208,7 @@ impl Daemon {
             profile_count: config.profiles.len(),
             active_profile: config.active_profile.clone(),
             last_error: None,
+            last_apply,
         }
     }
 
@@ -189,18 +220,11 @@ impl Daemon {
         self.config.read().await.clone()
     }
 
-    pub async fn update_config(&self, incoming: AppConfig) -> ApiResult<AppConfig> {
+    pub async fn update_config(&self, incoming: AppConfig) -> ApiResult<ConfigUpdateResult> {
         let mut current = self.config.write().await;
+        let previous = current.clone();
         let mut incoming = incoming;
-        if incoming.core.api_secret == "***redacted***" {
-            incoming.core.api_secret = current.core.api_secret.clone();
-        }
-        if incoming.web.token == "***redacted***" {
-            incoming.web.token = current.web.token.clone();
-        }
-        if incoming.webdav.password == "***redacted***" {
-            incoming.webdav.password = current.webdav.password.clone();
-        }
+        incoming.preserve_local_secrets(&current);
         if incoming.profiles.is_empty() {
             return Err(ApiError::bad_request(
                 "configuration must contain at least one profile",
@@ -214,28 +238,182 @@ impl Daemon {
                 .or_else(|| incoming.profiles.first())
                 .map(|profile| profile.id.clone());
         }
+        if !matches!(incoming.network.mode.as_str(), "rule" | "global" | "direct") {
+            return Err(ApiError::bad_request(format!(
+                "unsupported network.mode: {}; expected rule, global or direct",
+                incoming.network.mode
+            )));
+        }
+        if !matches!(
+            incoming.network.log_level.as_str(),
+            "silent" | "error" | "warning" | "info" | "debug"
+        ) {
+            return Err(ApiError::bad_request(format!(
+                "unsupported network.log_level: {}; expected silent, error, warning, info or debug",
+                incoming.network.log_level
+            )));
+        }
+        if incoming.tun != current.tun {
+            return Err(ApiError::bad_request(
+                "TUN changes must use tun.update so helper verification and rollback run",
+            ));
+        }
+        if incoming.system_proxy != current.system_proxy {
+            return Err(ApiError::bad_request(
+                "system proxy changes must use system_proxy.update so the helper applies them",
+            ));
+        }
+        let mut effects = Vec::new();
+        let mut applied = vec!["config.saved".to_string()];
+        let mut restart_required = Vec::new();
+        if incoming.web.bind != current.web.bind {
+            effects.push(ConfigEffect {
+                field: "web.bind".to_string(),
+                effect: ConfigEffectKind::DaemonRestart,
+            });
+            restart_required.push("web.bind".to_string());
+        }
+        if incoming.web.port != current.web.port {
+            effects.push(ConfigEffect {
+                field: "web.port".to_string(),
+                effect: ConfigEffectKind::DaemonRestart,
+            });
+            restart_required.push("web.port".to_string());
+        }
+        if incoming.web.enabled != current.web.enabled {
+            effects.push(ConfigEffect {
+                field: "web.enabled".to_string(),
+                effect: ConfigEffectKind::DaemonRestart,
+            });
+            restart_required.push("web.enabled".to_string());
+        }
+        if incoming.web.token != current.web.token
+            || incoming.web.allowed_origins != current.web.allowed_origins
+        {
+            effects.push(ConfigEffect {
+                field: "web.auth".to_string(),
+                effect: ConfigEffectKind::Immediate,
+            });
+            applied.push("web.auth".to_string());
+        }
+        if incoming.webdav != current.webdav {
+            effects.push(ConfigEffect {
+                field: "webdav".to_string(),
+                effect: ConfigEffectKind::Immediate,
+            });
+            applied.push("webdav.config".to_string());
+        }
+        if incoming.updates != current.updates {
+            effects.push(ConfigEffect {
+                field: "updates".to_string(),
+                effect: ConfigEffectKind::Immediate,
+            });
+            applied.push("updates.scheduler".to_string());
+        }
         self.store
             .save(&incoming)
             .map_err(|error| ApiError::internal(error.to_string()))?;
         let core_changed = current.core.kind != incoming.core.kind;
-        let apply_needed = core_relevant(&current) != core_relevant(&incoming);
+        let core_process_changed = core_process_changed(&current, &incoming);
+        let apply_needed = core_reload_relevant(&current) != core_reload_relevant(&incoming);
+        let core_policy_changed =
+            !core_changed && !core_process_changed && current.core != incoming.core;
         *current = incoming.clone();
         drop(current);
+        let core_was_running = self.core_status().await.state == CoreState::Running;
         if core_changed {
-            self.replace_engine(incoming.core.kind).await;
-        } else if apply_needed && let Err(error) = self.apply_runtime_config().await {
-            self.emit(
-                "config.apply_failed",
-                serde_json::json!({"error": error.message}),
-            );
-            return Err(error);
+            let _ = self.replace_engine(incoming.core.kind).await;
+            effects.push(ConfigEffect {
+                field: "core.kind".to_string(),
+                effect: ConfigEffectKind::CoreRestart,
+            });
+            if core_was_running {
+                if let Err(error) = self.start_core().await {
+                    *self.config.write().await = previous.clone();
+                    if let Err(rollback) = self.store.save(&previous) {
+                        tracing::error!(
+                            %rollback,
+                            "failed to persist previous config after core switch failure"
+                        );
+                    }
+                    self.replace_engine(previous.core.kind).await;
+                    if let Err(rollback) = self.start_core().await {
+                        tracing::error!(
+                            %rollback,
+                            "failed to restart previous core after core switch failure"
+                        );
+                    }
+                    self.emit(
+                        "config.apply_failed",
+                        serde_json::json!({"error": error.message}),
+                    );
+                    return Err(error);
+                }
+                applied.push("core.restarted".to_string());
+            } else {
+                applied.push("core.engine_replaced".to_string());
+            }
+        } else if core_process_changed {
+            effects.push(ConfigEffect {
+                field: "core.process".to_string(),
+                effect: ConfigEffectKind::CoreRestart,
+            });
+            if self.core_status().await.state == CoreState::Running {
+                if let Err(error) = self.reload_core().await {
+                    self.rollback_config(&previous, core_was_running).await;
+                    self.emit(
+                        "config.apply_failed",
+                        serde_json::json!({"error": error.message}),
+                    );
+                    return Err(error);
+                }
+                applied.push("core.restarted".to_string());
+            } else {
+                applied.push("core.next_start".to_string());
+            }
+        } else if apply_needed {
+            match self.apply_runtime_config_mode().await {
+                Ok(mode) => {
+                    effects.push(ConfigEffect {
+                        field: "core/network/rules/profile".to_string(),
+                        effect: ConfigEffectKind::CoreReload,
+                    });
+                    applied.push(mode);
+                }
+                Err(error) => {
+                    self.rollback_config(&previous, core_was_running).await;
+                    self.emit(
+                        "config.apply_failed",
+                        serde_json::json!({"error": error.message}),
+                    );
+                    return Err(error);
+                }
+            }
+        } else if core_policy_changed {
+            effects.push(ConfigEffect {
+                field: "core.policy".to_string(),
+                effect: ConfigEffectKind::Immediate,
+            });
+            applied.push("core.policy".to_string());
         }
         self.emit(
             "config.updated",
             serde_json::json!({"version": incoming.version}),
         );
         self.request_backup();
-        Ok(incoming.redacted())
+        self.record_apply(
+            "config.update",
+            effects.clone(),
+            applied.clone(),
+            restart_required.clone(),
+        )
+        .await;
+        Ok(ConfigUpdateResult {
+            config: incoming.redacted(),
+            effects,
+            applied,
+            restart_required,
+        })
     }
 
     pub async fn render(&self, request: RenderRequest) -> ApiResult<RenderResult> {
@@ -306,10 +484,12 @@ impl Daemon {
                 include_content: false,
             })
             .await?;
+        let config = self.config.read().await.clone();
+        self.validate_rendered_config(&rendered.yaml, &config)
+            .await?;
         self.store
             .write_runtime_config(&rendered.yaml)
             .map_err(|error| ApiError::internal(error.to_string()))?;
-        let config = self.config.read().await.clone();
         let mut core = self.core.lock().await;
         let result = core.start(&self.paths.runtime_config, &config.core).await;
         drop(core);
@@ -368,10 +548,12 @@ impl Daemon {
                 include_content: false,
             })
             .await?;
+        let config = self.config.read().await.clone();
+        self.validate_rendered_config(&rendered.yaml, &config)
+            .await?;
         self.store
             .write_runtime_config(&rendered.yaml)
             .map_err(|error| ApiError::internal(error.to_string()))?;
-        let config = self.config.read().await.clone();
         let mut core = self.core.lock().await;
         let status = core
             .reload(&self.paths.runtime_config, &config.core)
@@ -386,8 +568,12 @@ impl Daemon {
     }
 
     pub(crate) async fn apply_runtime_config(&self) -> ApiResult<()> {
+        self.apply_runtime_config_mode().await.map(|_| ())
+    }
+
+    async fn apply_runtime_config_mode(&self) -> ApiResult<String> {
         if self.core_status().await.state != CoreState::Running {
-            return Ok(());
+            return Ok("core.next_start".to_string());
         }
         let config = self.raw_config().await;
         let rendered = self
@@ -395,6 +581,8 @@ impl Daemon {
                 profile_id: None,
                 include_content: false,
             })
+            .await?;
+        self.validate_rendered_config(&rendered.yaml, &config)
             .await?;
         self.store
             .write_runtime_config(&rendered.yaml)
@@ -407,7 +595,7 @@ impl Daemon {
                 Ok(()) => {
                     self.replay_proxy_selections().await;
                     self.emit("config.applied", serde_json::json!({"mode": "reload"}));
-                    return Ok(());
+                    return Ok("core.reload".to_string());
                 }
                 Err(error) => {
                     tracing::warn!(%error, "mihomo rejected runtime config; restarting core");
@@ -422,7 +610,40 @@ impl Daemon {
             "config.applied",
             serde_json::json!({"mode": "restart", "status": status}),
         );
-        Ok(())
+        Ok("core.restart".to_string())
+    }
+
+    pub(crate) async fn validate_rendered_config(
+        &self,
+        yaml: &str,
+        config: &AppConfig,
+    ) -> ApiResult<()> {
+        if config.core.kind != CoreKind::Mihomo || !config.core.validate_config {
+            return Ok(());
+        }
+        let path = self
+            .paths
+            .runtime_config
+            .with_file_name(format!("config.validate-{}.yaml", uuid::Uuid::new_v4()));
+        std::fs::write(&path, yaml).map_err(|error| {
+            ApiError::internal(format!("cannot write validation config: {error}"))
+        })?;
+        let result = {
+            let mut core = self.core.lock().await;
+            core.validate(&path, &config.core).await
+        };
+        let _ = std::fs::remove_file(&path);
+        result.map_err(|error| {
+            self.emit(
+                "core.config_rejected",
+                serde_json::json!({"error": error.to_string()}),
+            );
+            ApiError::bad_request(error.to_string())
+        })
+    }
+
+    pub(crate) async fn apply_runtime_config_with_effect(&self) -> ApiResult<String> {
+        self.apply_runtime_config_mode().await
     }
 
     pub async fn core_status(&self) -> CoreStatus {
@@ -430,10 +651,12 @@ impl Daemon {
         core.status()
     }
 
-    pub async fn replace_engine(&self, kind: CoreKind) {
+    pub async fn replace_engine(&self, kind: CoreKind) -> bool {
         let mut core = self.core.lock().await;
+        let was_running = core.status().state == CoreState::Running;
         let _ = core.stop().await;
         *core = create_engine(kind);
+        was_running
     }
 
     pub async fn list_profiles(&self) -> Vec<relaydeck_protocol::Profile> {
@@ -553,9 +776,19 @@ impl Daemon {
             .save(&config)
             .map_err(|error| ApiError::internal(error.to_string()))?;
         drop(config);
-        self.apply_runtime_config().await?;
+        let applied = self.apply_runtime_config_with_effect().await?;
         self.request_backup();
         self.emit("profile.selected", serde_json::json!({"id": id}));
+        self.record_apply(
+            "profile.select",
+            vec![ConfigEffect {
+                field: "active_profile".to_string(),
+                effect: ConfigEffectKind::CoreReload,
+            }],
+            vec![applied],
+            Vec::new(),
+        )
+        .await;
         Ok(())
     }
 
@@ -586,6 +819,7 @@ impl Daemon {
         content: String,
     ) -> ApiResult<ProfileContent> {
         let config = self.config.read().await;
+        let active = config.selected_profile().is_some_and(|p| p.id == id);
         let profile = config
             .profiles
             .iter()
@@ -602,9 +836,27 @@ impl Daemon {
             .write_profile(file, &content)
             .map_err(|error| ApiError::internal(error.to_string()))?;
         drop(config);
-        self.apply_runtime_config().await?;
+        let applied = if active {
+            vec![self.apply_runtime_config_with_effect().await?]
+        } else {
+            vec!["profile.content".to_string()]
+        };
         self.request_backup();
         self.emit("profile.content_updated", serde_json::json!({"id": id}));
+        self.record_apply(
+            "profile.content.update",
+            vec![ConfigEffect {
+                field: "profile.content".to_string(),
+                effect: if active {
+                    ConfigEffectKind::CoreReload
+                } else {
+                    ConfigEffectKind::Immediate
+                },
+            }],
+            applied,
+            Vec::new(),
+        )
+        .await;
         Ok(ProfileContent {
             id: id.to_string(),
             content,
@@ -629,12 +881,22 @@ impl Daemon {
             .save(&config)
             .map_err(|error| ApiError::internal(error.to_string()))?;
         drop(config);
-        self.apply_runtime_config().await?;
+        let applied = self.apply_runtime_config_with_effect().await?;
         self.request_backup();
         self.emit(
             "rules.updated",
             serde_json::json!({"count": request.rules.len()}),
         );
+        self.record_apply(
+            "rules.update",
+            vec![ConfigEffect {
+                field: "rules".to_string(),
+                effect: ConfigEffectKind::CoreReload,
+            }],
+            vec![applied],
+            Vec::new(),
+        )
+        .await;
         Ok(request.rules)
     }
 
@@ -651,11 +913,24 @@ impl Daemon {
         if !core_was_running {
             self.save_config_and_replace(&candidate).await?;
             self.emit("tun.updated", serde_json::json!({"enabled": tun.enabled}));
+            self.request_backup();
+            self.record_apply(
+                "tun.update",
+                vec![ConfigEffect {
+                    field: "tun".to_string(),
+                    effect: ConfigEffectKind::CoreReload,
+                }],
+                vec!["core.next_start".to_string()],
+                Vec::new(),
+            )
+            .await;
             return Ok(tun);
         }
 
         let previous_runtime = std::fs::read_to_string(&self.paths.runtime_config).ok();
         let rendered = self.render_with_config(&candidate, None)?;
+        self.validate_rendered_config(&rendered.yaml, &candidate)
+            .await?;
         self.store
             .write_runtime_config(&rendered.yaml)
             .map_err(|error| ApiError::internal(error.to_string()))?;
@@ -690,6 +965,16 @@ impl Daemon {
         }
         self.emit("tun.updated", serde_json::json!({"enabled": tun.enabled}));
         self.request_backup();
+        self.record_apply(
+            "tun.update",
+            vec![ConfigEffect {
+                field: "tun".to_string(),
+                effect: ConfigEffectKind::CoreRestart,
+            }],
+            vec!["tun.verified".to_string(), "core.restart".to_string()],
+            Vec::new(),
+        )
+        .await;
         Ok(tun)
     }
 
@@ -715,10 +1000,23 @@ impl Daemon {
             serde_json::json!({"enabled": proxy.enabled}),
         );
         self.request_backup();
+        self.record_apply(
+            "system_proxy.update",
+            vec![ConfigEffect {
+                field: "system_proxy".to_string(),
+                effect: ConfigEffectKind::Immediate,
+            }],
+            vec!["helper.system_proxy".to_string()],
+            Vec::new(),
+        )
+        .await;
         Ok(proxy)
     }
 
-    async fn apply_system_proxy_config(&self, proxy: &SystemProxyConfig) -> ApiResult<()> {
+    pub(crate) async fn apply_system_proxy_config(
+        &self,
+        proxy: &SystemProxyConfig,
+    ) -> ApiResult<()> {
         let pac_url = if proxy.enabled && proxy.mode == SystemProxyMode::Auto {
             self.pac_url.read().await.clone()
         } else {
@@ -879,7 +1177,8 @@ impl Daemon {
             }
             if now >= next_update_check {
                 let updates = self.raw_config().await.updates;
-                if updates.enabled && updates.auto_check {
+                if updates.enabled && updates.auto_check && !updates.manifest_url.trim().is_empty()
+                {
                     if let Err(error) = self.check_for_update().await {
                         tracing::warn!(%error, "automatic update check failed");
                         self.emit(
@@ -1015,14 +1314,22 @@ fn slugify(value: &str) -> String {
     }
 }
 
-fn core_relevant(config: &AppConfig) -> serde_json::Value {
+fn core_process_changed(current: &AppConfig, incoming: &AppConfig) -> bool {
+    current.core.binary != incoming.core.binary
+        || current.core.api_host != incoming.core.api_host
+        || current.core.api_port != incoming.core.api_port
+        || current.core.api_secret != incoming.core.api_secret
+        || current.core.unix_socket != incoming.core.unix_socket
+        || current.core.args != incoming.core.args
+}
+
+fn core_reload_relevant(config: &AppConfig) -> serde_json::Value {
     serde_json::json!({
-        "core": config.core,
         "network": config.network,
-        "tun": config.tun,
         "rules": config.rules,
         "profiles": config.profiles,
         "active_profile": config.active_profile,
+        "proxy_selections": config.proxy_selections,
     })
 }
 
@@ -1062,11 +1369,50 @@ mod tests {
         let mut incoming = original.redacted();
         incoming.network.mixed_port = 7899;
         let updated = daemon.update_config(incoming).await.expect("update config");
-        assert_eq!(updated.network.mixed_port, 7899);
+        assert_eq!(updated.config.network.mixed_port, 7899);
         let raw = daemon.raw_config().await;
         assert_eq!(raw.core.api_secret, original.core.api_secret);
         assert_eq!(raw.web.token, original.web.token);
         assert_eq!(raw.webdav.password, original.webdav.password);
+    }
+
+    #[tokio::test]
+    async fn update_config_rejects_unsupported_network_mode() {
+        let (_root, daemon) = test_daemon().await;
+        let mut incoming = daemon.raw_config().await.redacted();
+        incoming.network.mode = "turbo".to_string();
+        let error = daemon
+            .update_config(incoming)
+            .await
+            .expect_err("reject mode");
+        assert_eq!(error.code, relaydeck_protocol::ErrorCode::BadRequest);
+        assert_eq!(daemon.raw_config().await.network.mode, "rule");
+    }
+
+    #[tokio::test]
+    async fn core_kind_switch_restarts_and_rolls_back_failed_engine() {
+        let (_root, daemon) = test_daemon().await;
+        let mut config = daemon.raw_config().await;
+        config.core.kind = CoreKind::Fake;
+        daemon
+            .update_config(config)
+            .await
+            .expect("select fake core");
+        daemon.start_core().await.expect("start fake core");
+        assert_eq!(daemon.core_status().await.state, CoreState::Running);
+
+        let mut config = daemon.raw_config().await;
+        config.core.kind = CoreKind::Mihomo;
+        config.core.binary = "relaydeck-missing-mihomo".to_string();
+        config.core.validate_config = false;
+        daemon
+            .update_config(config)
+            .await
+            .expect_err("mihomo is unavailable");
+
+        let restored = daemon.raw_config().await;
+        assert_eq!(restored.core.kind, CoreKind::Fake);
+        assert_eq!(daemon.core_status().await.state, CoreState::Running);
     }
 
     #[tokio::test]
@@ -1088,16 +1434,38 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn core_relevant_ignores_non_core_config_changes() {
+    async fn core_reload_relevance_ignores_unrelated_config_changes() {
         let (_root, daemon) = test_daemon().await;
         let base = daemon.raw_config().await;
         let mut candidate = base.clone();
         candidate.webdav.url = "https://dav.example/backup".to_string();
         candidate.system_proxy.enabled = true;
         candidate.updates.auto_check = false;
-        assert_eq!(core_relevant(&base), core_relevant(&candidate));
+        candidate.core.auto_restart = false;
+        assert_eq!(
+            core_reload_relevant(&base),
+            core_reload_relevant(&candidate)
+        );
+        assert!(!core_process_changed(&base, &candidate));
         candidate.network.mixed_port = 7899;
-        assert_ne!(core_relevant(&base), core_relevant(&candidate));
+        assert_ne!(
+            core_reload_relevant(&base),
+            core_reload_relevant(&candidate)
+        );
+    }
+
+    #[test]
+    fn core_process_changes_require_restart() {
+        let base = AppConfig::default();
+        let mut candidate = base.clone();
+        candidate.core.binary = "/opt/mihomo".to_string();
+        assert!(core_process_changed(&base, &candidate));
+        candidate = base.clone();
+        candidate.core.api_port = 9091;
+        assert!(core_process_changed(&base, &candidate));
+        candidate = base.clone();
+        candidate.core.auto_close_connection = false;
+        assert!(!core_process_changed(&base, &candidate));
     }
 
     #[test]
@@ -1132,7 +1500,7 @@ mod tests {
         config.system_proxy.pac_content =
             "function FindProxyForURL(url, host) { return \"PROXY 127.0.0.1:%mixed-port%\"; }\n"
                 .to_string();
-        daemon.update_config(config).await.expect("update config");
+        *daemon.config.write().await = config;
         let response = server::pac_response(&daemon.raw_config().await);
         assert!(response.status().is_success());
         assert_eq!(
@@ -1178,7 +1546,7 @@ mod tests {
         config.system_proxy.enabled = true;
         config.system_proxy.guard_enabled = true;
         config.system_proxy.guard_interval_secs = 1;
-        daemon.update_config(config).await.expect("update config");
+        *daemon.config.write().await = config;
         assert_eq!(daemon.proxy_guard_tick().await, Duration::from_secs(10));
     }
 }

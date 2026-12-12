@@ -31,6 +31,11 @@ pub trait CoreEngine: Send {
     async fn reload(&mut self, config_path: &Path, config: &CoreConfig) -> CoreResult<CoreStatus>;
 
     async fn health(&mut self) -> CoreResult<bool>;
+
+    async fn validate(&mut self, config_path: &Path, config: &CoreConfig) -> CoreResult<()> {
+        let _ = (config_path, config);
+        Ok(())
+    }
 }
 
 pub fn create_engine(kind: CoreKind) -> Box<dyn CoreEngine> {

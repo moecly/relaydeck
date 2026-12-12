@@ -1,9 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use relaydeck_protocol::{
-    ApiError, ApiResult, AppConfig, ErrorCode, RuntimeCloseResult, RuntimeConnections, RuntimeMode,
-    RuntimeProxies, RuntimeProxyNode, RuntimeRule, RuntimeSelectRequest, RuntimeSelectionResult,
-    RuntimeVersion,
+    ApiError, ApiResult, AppConfig, ErrorCode, RuntimeCloseResult, RuntimeConnections,
+    RuntimeHealth, RuntimeMode, RuntimeProxies, RuntimeProxyNode, RuntimeRule,
+    RuntimeSelectRequest, RuntimeSelectionResult, RuntimeVersion,
 };
 use relaydeck_runtime::{RuntimeClient, RuntimeError, build_proxy_view};
 
@@ -32,6 +32,28 @@ impl Daemon {
             .version()
             .await
             .map_err(runtime_error)
+    }
+
+    pub async fn runtime_health(&self) -> ApiResult<RuntimeHealth> {
+        let config = self.raw_config().await;
+        let client = self.runtime_client(&config)?;
+        match client.version().await {
+            Ok(version) => {
+                let mode = client.mode().await.ok();
+                Ok(RuntimeHealth {
+                    ready: true,
+                    version: Some(version.version),
+                    mode,
+                    error: None,
+                })
+            }
+            Err(error) => Ok(RuntimeHealth {
+                ready: false,
+                version: None,
+                mode: None,
+                error: Some(error.to_string()),
+            }),
+        }
     }
 
     pub async fn runtime_mode(&self) -> ApiResult<RuntimeMode> {
