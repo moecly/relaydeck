@@ -7,6 +7,7 @@ Python packages.
 """
 
 import argparse
+import base64
 import json
 import os
 import shutil
@@ -79,6 +80,18 @@ class Marionette:
     def navigate(self, url: str):
         return self.send("WebDriver:Navigate", {"url": url})
 
+    def set_window_rect(self, width: int, height: int):
+        return self.send(
+            "WebDriver:SetWindowRect",
+            {"width": width, "height": height, "x": 0, "y": 0},
+        )
+
+    def screenshot(self, path: Path):
+        data = self.send("WebDriver:TakeScreenshot", {"full": False})
+        if isinstance(data, dict):
+            data = data.get("value", "")
+        path.write_bytes(base64.b64decode(data))
+
     def script(self, source: str, args=None):
         result = self.send(
             "WebDriver:ExecuteScript",
@@ -125,6 +138,41 @@ class Marionette:
             """,
             [text, exact],
         )
+
+    def wait_button_enabled(self, text: str, exact: bool = True, timeout: float = 15.0):
+        try:
+            return self.wait_script(
+                """
+                const wanted = arguments[0];
+                const exact = arguments[1];
+                const button = Array.from(document.querySelectorAll("button")).find((candidate) => {
+                  const value = candidate.textContent.trim();
+                  return exact ? value === wanted : value.includes(wanted);
+                });
+                return Boolean(button) && !button.disabled;
+                """,
+                [text, exact],
+                timeout,
+            )
+        except MarionetteError:
+            state = self.script(
+                """
+                return {
+                  buttons: Array.from(document.querySelectorAll("button")).map((button) => ({
+                    text: button.textContent.trim(),
+                    disabled: button.disabled,
+                  })),
+                  inputs: Array.from(document.querySelectorAll("input")).map((input) => ({
+                    id: input.id,
+                    className: input.className,
+                    type: input.type,
+                    value: input.value,
+                  })),
+                };
+                """
+            )
+            print(f"button debug: {json.dumps(state, ensure_ascii=False)}", file=sys.stderr)
+            raise
 
     def set_value(self, selector: str, value: str):
         return self.wait_script(
@@ -214,8 +262,12 @@ def main():
     parser.add_argument("--firefox", default=None)
     parser.add_argument("--port", type=int, default=6170)
     parser.add_argument("--marionette-port", type=int, default=2828)
+    parser.add_argument("--screenshot-dir", default=None)
     parser.add_argument("--keep-home", action="store_true")
     args = parser.parse_args()
+    screenshot_dir = Path(args.screenshot_dir) if args.screenshot_dir else None
+    if screenshot_dir:
+        screenshot_dir.mkdir(parents=True, exist_ok=True)
 
     home = Path(args.home or tempfile.mkdtemp(prefix="relaydeck-browser-"))
     profile = Path(tempfile.mkdtemp(prefix="relaydeck-firefox-"))
@@ -233,6 +285,7 @@ def main():
     firefox = None
     marionette = None
     checks = []
+    run_id = os.getpid()
     try:
         daemon = subprocess.Popen(
             [
@@ -293,9 +346,13 @@ def main():
         )
         marionette = Marionette("127.0.0.1", args.marionette_port)
         marionette.new_session()
+        marionette.set_window_rect(1440, 900)
         marionette.navigate(bootstrap_url)
         marionette.wait_text("运行概览")
         marionette.wait_text("SSE live")
+        time.sleep(0.2)
+        if screenshot_dir:
+            marionette.screenshot(screenshot_dir / "overview-desktop.png")
         checks.append(("bootstrap-login", True))
         checks.append(
             (
@@ -307,69 +364,375 @@ def main():
         marionette.click_text("启动", exact=True)
         marionette.wait_text("running")
         marionette.click_text("重载配置", exact=True)
-        marionette.wait_text("core reload 完成")
+        marionette.wait_text("core 已重载")
         marionette.click_text("停止", exact=True)
         marionette.wait_text("stopped")
         checks.append(("core-lifecycle", True))
 
+        theme_states = []
+        for _ in range(3):
+            marionette.script('document.querySelector(".theme-toggle").click();')
+            time.sleep(0.15)
+            state = marionette.script(
+                """
+                return {
+                  attr: document.documentElement.getAttribute("data-theme"),
+                  stored: localStorage.getItem("relaydeck.theme"),
+                };
+                """
+            )
+            theme_states.append(state)
+        checks.append(
+            (
+                "theme-cycle",
+                [state["stored"] for state in theme_states] == ["light", "dark", "system"]
+                and [state["attr"] for state in theme_states] == ["light", "dark", None],
+            )
+        )
+        for _ in range(2):
+            marionette.script('document.querySelector(".theme-toggle").click();')
+            time.sleep(0.15)
+        if screenshot_dir:
+            marionette.screenshot(screenshot_dir / "overview-dark.png")
+        marionette.navigate(f"http://127.0.0.1:{args.port}/")
+        marionette.wait_text("运行概览")
+        checks.append(
+            (
+                "theme-persistence",
+                marionette.script(
+                    """
+                    return document.documentElement.getAttribute("data-theme") === "dark" &&
+                      localStorage.getItem("relaydeck.theme") === "dark";
+                    """
+                )
+                is True,
+            )
+        )
+        marionette.script('document.querySelector(".theme-toggle").click();')
+        time.sleep(0.15)
+
         marionette.click_text("Profiles")
         marionette.wait_text("Profile 与订阅")
+        checks.append(
+            (
+                "profiles-semantics",
+                marionette.script(
+                    """
+                    return document.querySelectorAll("h1").length === 1 &&
+                      document.querySelectorAll("select").length === 0 &&
+                      document.querySelector('.nav-item[aria-current="page"]') !== null;
+                    """
+                )
+                is True,
+            )
+        )
+        time.sleep(0.2)
+        if screenshot_dir:
+            marionette.screenshot(screenshot_dir / "profiles-desktop.png")
+        profile_name = f"browser-smoke-{os.getpid()}"
         marionette.click_text("新建 profile", exact=True)
         marionette.wait_text("初始 YAML")
-        marionette.set_value(".modal input.input", "browser-smoke")
+        checks.append(
+            (
+                "modal-semantics",
+                marionette.script(
+                    """
+                    const dialog = document.querySelector("dialog[open]");
+                    return Boolean(dialog) &&
+                      dialog.contains(document.activeElement) &&
+                      document.activeElement?.id === "profile-name";
+                    """
+                )
+                is True,
+            )
+        )
+        select_clicked = marionette.script(
+            """
+            const trigger = document.querySelector("#profile-kind");
+            if (!trigger) return false;
+            trigger.click();
+            return true;
+            """
+        )
+        time.sleep(0.15)
+        select_open = marionette.script(
+            """
+            const trigger = document.querySelector("#profile-kind");
+            return trigger.getAttribute("aria-expanded") === "true" &&
+              document.querySelector('[role="listbox"]') !== null;
+            """
+        )
+        marionette.script(
+            """
+            const trigger = document.querySelector("#profile-kind");
+            trigger.dispatchEvent(
+              new KeyboardEvent("keydown", { key: "Escape", bubbles: true })
+            );
+            """
+        )
+        time.sleep(0.15)
+        select_closed = marionette.script(
+            """
+            const trigger = document.querySelector("#profile-kind");
+            return trigger.getAttribute("aria-expanded") === "false" &&
+              document.querySelector('[role="listbox"]') === null;
+            """
+        )
+        checks.append(
+            (
+                "custom-select",
+                select_clicked is True and select_open is True and select_closed is True,
+            )
+        )
+        if screenshot_dir:
+            marionette.screenshot(screenshot_dir / "profile-create-modal.png")
+        marionette.set_value("dialog[open] #profile-name", profile_name)
+        marionette.wait_button_enabled("创建")
         marionette.click_text("创建", exact=True)
-        marionette.wait_text("browser-smoke")
+        marionette.wait_text(profile_name)
         marionette.wait_text("profile 已创建")
         marionette.wait_script(
             """
             const row = Array.from(document.querySelectorAll(".profile-row"))
-              .find((candidate) => candidate.textContent.includes("browser-smoke"));
+              .find((candidate) => candidate.textContent.includes(arguments[0]));
             if (!row) return false;
             const button = Array.from(row.querySelectorAll("button"))
               .find((candidate) => candidate.textContent.trim() === "选择");
             if (!button || button.disabled) return false;
             button.click();
             return true;
-            """
+            """,
+            [profile_name],
         )
-        marionette.wait_text("已选择 browser-smoke")
+        marionette.wait_text(f"已选择 {profile_name}")
         checks.append(("profile-create-select", True))
 
         marionette.click_text("规则")
         marionette.wait_text("规则编辑")
-        marionette.set_value(".rule-row input.input", "DOMAIN-SUFFIX,example.com,DIRECT")
-        marionette.click_text("保存", exact=True)
+        rule_value = f"DOMAIN-SUFFIX,example-{run_id}.com,DIRECT"
+        marionette.set_value(".rule-row input.input", rule_value)
+        marionette.wait_button_enabled("保存更改")
+        marionette.click_text("保存更改", exact=True)
         marionette.wait_text("规则已保存")
-        checks.append(("rules-save", True))
+        time.sleep(0.2)
+        if screenshot_dir:
+            marionette.screenshot(screenshot_dir / "rules-desktop.png")
+        status = json_api(config_url, token)
+        checks.append(
+            (
+                "rules-save",
+                any(rule["value"] == rule_value for rule in status["rules"]["rules"]),
+            )
+        )
 
         marionette.click_text("设置")
         marionette.wait_text("运行设置")
+        mixed_port = 20000 + run_id % 20000
         marionette.wait_script(
             """
-            const label = Array.from(document.querySelectorAll("label"))
-              .find((candidate) => candidate.textContent.includes("Mixed port"));
-            if (!label) return false;
-            const input = label.querySelector("input");
+            const value = arguments[0];
+            const input = document.getElementById("settings-mixed-port");
             if (!input) return false;
             const setter = Object.getOwnPropertyDescriptor(
               HTMLInputElement.prototype, "value"
             ).set;
-            setter.call(input, "17891");
+            setter.call(input, value);
             input.dispatchEvent(new Event("input", { bubbles: true }));
             input.dispatchEvent(new Event("change", { bubbles: true }));
             return true;
+            """,
+            [str(mixed_port)],
+        )
+        time.sleep(0.2)
+        if screenshot_dir:
+            marionette.screenshot(screenshot_dir / "settings-desktop.png")
+            marionette.script("window.scrollTo(0, document.body.scrollHeight);")
+            time.sleep(0.2)
+            marionette.screenshot(screenshot_dir / "settings-desktop-bottom.png")
+            marionette.script("window.scrollTo(0, 0);")
+        marionette.click_text("概览")
+        marionette.wait_text("离开当前页面？")
+        if screenshot_dir:
+            marionette.screenshot(screenshot_dir / "dirty-guard-dialog.png")
+        marionette.click_text("取消", exact=True)
+        marionette.wait_text("运行设置")
+        checks.append(
+            (
+                "dirty-guard-cancel",
+                marionette.script(
+                    'return document.getElementById("settings-mixed-port").value === arguments[0];',
+                    [str(mixed_port)],
+                )
+                is True,
+            )
+        )
+        marionette.click_text("概览")
+        marionette.wait_text("离开当前页面？")
+        marionette.click_text("放弃并离开", exact=True)
+        marionette.wait_text("运行概览")
+        marionette.click_text("设置")
+        marionette.wait_text("运行设置")
+        marionette.set_value("#settings-mixed-port", str(mixed_port))
+        marionette.wait_button_enabled("保存更改")
+        marionette.click_text("保存更改", exact=True)
+        marionette.wait_text("已保存：")
+        status = json_api(config_url, token)
+        checks.append(("settings-save", status["network"]["mixed_port"] == mixed_port))
+
+        responsive_states = []
+        for width in (768, 1024, 1440):
+            marionette.set_window_rect(width, 900)
+            time.sleep(0.25)
+            for label, title in (("overview", "运行概览"), ("settings", "运行设置")):
+                marionette.click_text("概览" if label == "overview" else "设置")
+                marionette.wait_text(title)
+                time.sleep(0.2)
+                state = marionette.script(
+                    """
+                    const root = document.documentElement;
+                    const body = document.body;
+                    const logout = Array.from(document.querySelectorAll(".sidebar-actions .btn"))
+                      .find((button) => button.getAttribute("aria-label") === "断开 token");
+                    return {
+                      requested: arguments[0],
+                      actual: window.innerWidth,
+                      overflow: Math.max(root.scrollWidth, body.scrollWidth) >
+                        window.innerWidth + 1,
+                      logoutVisible: Boolean(logout) && logout.getClientRects().length > 0,
+                      navItems: document.querySelectorAll(".nav-item").length,
+                      headings: document.querySelectorAll("h1").length,
+                    };
+                    """,
+                    [width],
+                )
+                responsive_states.append({"page": label, **state})
+                if screenshot_dir and width == 768:
+                    marionette.screenshot(
+                        screenshot_dir / f"{label}-{width}.png"
+                    )
+        responsive_ok = all(
+            abs(state["actual"] - state["requested"]) <= 1
+            and not state["overflow"]
+            and state["logoutVisible"]
+            and state["navItems"] == 4
+            and state["headings"] == 1
+            for state in responsive_states
+        )
+        if not responsive_ok:
+            print(
+                f"responsive debug: {json.dumps(responsive_states, ensure_ascii=False)}",
+                file=sys.stderr,
+            )
+        checks.append(("responsive-matrix", responsive_ok))
+
+        marionette.script(
+            """
+            document.body.replaceChildren();
+            document.body.style.margin = "0";
+            const frame = document.createElement("iframe");
+            frame.id = "responsive-preview";
+            frame.src = "/";
+            frame.style.cssText =
+              "display:block;width:320px;height:720px;border:0;margin:0;";
+            document.body.appendChild(frame);
             """
         )
-        marionette.click_text("保存", exact=True)
-        marionette.wait_text("配置已保存")
-        status = json_api(config_url, token)
-        checks.append(("settings-save", status["network"]["mixed_port"] == 17891))
+        marionette.wait_script(
+            """
+            const frame = document.getElementById("responsive-preview");
+            return Boolean(
+              frame?.contentDocument?.body?.innerText.includes("运行概览")
+            );
+            """
+        )
+        narrow_states = []
+        for width in (320, 390):
+            marionette.script(
+                """
+                const frame = document.getElementById("responsive-preview");
+                frame.style.width = `${arguments[0]}px`;
+                """,
+                [width],
+            )
+            time.sleep(0.2)
+            for label, title in (("overview", "运行概览"), ("settings", "运行设置")):
+                marionette.wait_script(
+                    """
+                    const frame = document.getElementById("responsive-preview");
+                    const doc = frame?.contentDocument;
+                    if (!doc) return false;
+                    const button = Array.from(doc.querySelectorAll("button"))
+                      .find((candidate) =>
+                        candidate.textContent.includes(arguments[0])
+                      );
+                    if (!button) return false;
+                    button.click();
+                    return true;
+                    """,
+                    ["概览" if label == "overview" else "设置"],
+                )
+                marionette.wait_script(
+                    """
+                    const frame = document.getElementById("responsive-preview");
+                    return Boolean(
+                      frame?.contentDocument?.body?.innerText.includes(arguments[0])
+                    );
+                    """,
+                    [title],
+                )
+                time.sleep(0.2)
+                state = marionette.script(
+                    """
+                    const frame = document.getElementById("responsive-preview");
+                    const doc = frame.contentDocument;
+                    const win = frame.contentWindow;
+                    const logout = Array.from(
+                      doc.querySelectorAll(".sidebar-actions .btn")
+                    ).find((button) => button.getAttribute("aria-label") === "断开 token");
+                    return {
+                      requested: arguments[0],
+                      actual: win.innerWidth,
+                      overflow: Math.max(
+                        doc.documentElement.scrollWidth,
+                        doc.body.scrollWidth
+                      ) > win.innerWidth + 1,
+                      logoutVisible: Boolean(logout) &&
+                        logout.getClientRects().length > 0,
+                      navItems: doc.querySelectorAll(".nav-item").length,
+                      headings: doc.querySelectorAll("h1").length,
+                    };
+                    """,
+                    [width],
+                )
+                narrow_states.append({"page": label, **state})
+                if screenshot_dir and (width, label) in ((320, "overview"), (390, "settings")):
+                    marionette.screenshot(
+                        screenshot_dir / f"{label}-{width}-preview.png"
+                    )
+        narrow_ok = all(
+            abs(state["actual"] - state["requested"]) <= 1
+            and not state["overflow"]
+            and state["logoutVisible"]
+            and state["navItems"] == 4
+            and state["headings"] == 1
+            for state in narrow_states
+        )
+        if not narrow_ok:
+            print(
+                f"narrow debug: {json.dumps(narrow_states, ensure_ascii=False)}",
+                file=sys.stderr,
+            )
+        checks.append(("narrow-viewport-matrix", narrow_ok))
 
-        marionette.click_text("概览")
+        marionette.set_window_rect(1440, 900)
+        marionette.navigate(f"http://127.0.0.1:{args.port}/")
         marionette.wait_text("运行概览")
         marionette.click_text("断开 token", exact=True)
         marionette.wait_text("连接控制面")
+        if screenshot_dir:
+            marionette.screenshot(screenshot_dir / "login-desktop.png")
         marionette.set_value("input[type=password]", token)
+        marionette.wait_button_enabled("连接")
         marionette.click_text("连接", exact=True)
         marionette.wait_text("运行概览")
         checks.append(("manual-login", True))
