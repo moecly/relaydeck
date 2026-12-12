@@ -23,6 +23,12 @@ systemctl --user enable --now relaydeck-helper.service
 systemctl --user enable --now relaydeck.service
 ```
 
+The desktop shell loads the StatusNotifier tray through
+`libayatana-appindicator3`. The Debian package declares it as a runtime
+dependency; tarball users on distributions without it can install the
+equivalent package. If the tray backend cannot be loaded, RelayDeck logs a
+warning and still opens the normal window and WebUI.
+
 TUN requires a capability on the mihomo binary:
 
 ```bash

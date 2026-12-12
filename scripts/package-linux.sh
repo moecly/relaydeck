@@ -163,7 +163,7 @@ Section: net
 Priority: optional
 Architecture: ${deb_arch}
 Maintainer: RelayDeck <relaydeck@example.invalid>
-Depends: libc6, libgtk-3-0 | libgtk-3-0t64, libwebkit2gtk-4.1-0, libsoup-3.0-0
+Depends: libc6, libgtk-3-0 | libgtk-3-0t64, libwebkit2gtk-4.1-0, libsoup-3.0-0, libayatana-appindicator3-1
 Description: RelayDeck multi-surface proxy control plane
  Daemon, CLI, TUI, WebUI, and Tauri desktop shell for mihomo.
 EOF
