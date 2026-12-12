@@ -675,6 +675,19 @@ impl Daemon {
         if request.name.trim().is_empty() {
             return Err(ApiError::bad_request("profile name must not be empty"));
         }
+        if matches!(request.kind, ProfileKind::Subscription)
+            && request
+                .url
+                .as_deref()
+                .is_none_or(|url| url.trim().is_empty())
+        {
+            return Err(ApiError::bad_request("subscription profile requires a URL"));
+        }
+        if request.interval_minutes == Some(0) {
+            return Err(ApiError::bad_request(
+                "profile interval must be greater than zero",
+            ));
+        }
         let extension = match request.kind {
             ProfileKind::Subscription => "yaml",
             _ => "yaml",
@@ -724,9 +737,17 @@ impl Daemon {
             profile.name = name;
         }
         if let Some(url) = request.url {
+            if matches!(profile.kind, ProfileKind::Subscription) && url.trim().is_empty() {
+                return Err(ApiError::bad_request("subscription profile requires a URL"));
+            }
             profile.url = Some(url);
         }
         if let Some(interval) = request.interval_minutes {
+            if interval == 0 {
+                return Err(ApiError::bad_request(
+                    "profile interval must be greater than zero",
+                ));
+            }
             profile.interval_minutes = interval;
         }
         if let Some(auto_update) = request.auto_update {
@@ -1387,6 +1408,83 @@ mod tests {
             .expect_err("reject mode");
         assert_eq!(error.code, relaydeck_protocol::ErrorCode::BadRequest);
         assert_eq!(daemon.raw_config().await.network.mode, "rule");
+    }
+
+    #[tokio::test]
+    async fn profile_metadata_rejects_empty_subscription_url_and_zero_interval() {
+        let (_root, daemon) = test_daemon().await;
+        let invalid_url = daemon
+            .create_profile(ProfileCreateRequest {
+                name: "Subscription".to_string(),
+                kind: ProfileKind::Subscription,
+                url: None,
+                content: None,
+                interval_minutes: None,
+            })
+            .await
+            .expect_err("empty subscription URL");
+        assert_eq!(invalid_url.code, relaydeck_protocol::ErrorCode::BadRequest);
+        let invalid_interval = daemon
+            .create_profile(ProfileCreateRequest {
+                name: "Subscription".to_string(),
+                kind: ProfileKind::Subscription,
+                url: Some("https://example.com/sub.yaml".to_string()),
+                content: None,
+                interval_minutes: Some(0),
+            })
+            .await
+            .expect_err("zero interval");
+        assert_eq!(
+            invalid_interval.code,
+            relaydeck_protocol::ErrorCode::BadRequest
+        );
+        let profile = daemon
+            .create_profile(ProfileCreateRequest {
+                name: "Subscription".to_string(),
+                kind: ProfileKind::Subscription,
+                url: Some("https://example.com/sub.yaml".to_string()),
+                content: None,
+                interval_minutes: Some(60),
+            })
+            .await
+            .expect("create subscription");
+        let empty_url = daemon
+            .update_profile(ProfileUpdateRequest {
+                id: profile.id.clone(),
+                name: None,
+                url: Some(String::new()),
+                interval_minutes: None,
+                auto_update: None,
+            })
+            .await
+            .expect_err("clear subscription URL");
+        assert_eq!(empty_url.code, relaydeck_protocol::ErrorCode::BadRequest);
+        let zero_interval = daemon
+            .update_profile(ProfileUpdateRequest {
+                id: profile.id.clone(),
+                name: None,
+                url: None,
+                interval_minutes: Some(0),
+                auto_update: None,
+            })
+            .await
+            .expect_err("zero interval");
+        assert_eq!(
+            zero_interval.code,
+            relaydeck_protocol::ErrorCode::BadRequest
+        );
+        let updated = daemon
+            .update_profile(ProfileUpdateRequest {
+                id: profile.id,
+                name: None,
+                url: Some("https://example.com/sub2.yaml".to_string()),
+                interval_minutes: Some(120),
+                auto_update: Some(false),
+            })
+            .await
+            .expect("update subscription metadata");
+        assert_eq!(updated.interval_minutes, 120);
+        assert!(!updated.auto_update);
     }
 
     #[tokio::test]
