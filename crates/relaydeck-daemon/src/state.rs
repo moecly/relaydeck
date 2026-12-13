@@ -1,3 +1,4 @@
+use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -9,11 +10,11 @@ use relaydeck_core::{CoreEngine, create_engine};
 use relaydeck_helper::{HelperClient, HelperRequest};
 use relaydeck_protocol::{
     ApiError, ApiResult, AppConfig, ApplyReport, ConfigEffect, ConfigEffectKind,
-    ConfigUpdateResult, CoreKind, CoreState, CoreStatus, DaemonStatus, Event, PingResult,
-    ProfileContent, ProfileCreateRequest, ProfileKind, ProfileUpdateRequest, RenderRequest,
-    RenderResult, Rule, RulesUpdateRequest, SystemProxyConfig, SystemProxyMode,
-    SystemProxyUpdateRequest, TunConfig, TunUpdateRequest, UpdateState, UpdateStatus,
-    WebRuntimeStatus,
+    ConfigUpdateResult, CoreKind, CoreState, CoreStatus, CoreUpdateStatus, DaemonStatus, Event,
+    OnboardingStatus, OnboardingStep, PingResult, ProfileContent, ProfileCreateRequest,
+    ProfileKind, ProfileUpdateRequest, RenderRequest, RenderResult, Rule, RulesUpdateRequest,
+    RuntimeConnection, SystemProxyConfig, SystemProxyMode, SystemProxyUpdateRequest, TunConfig,
+    TunUpdateRequest, UpdateState, UpdateStatus, WebRuntimeStatus,
 };
 use tokio::sync::{Mutex, RwLock, broadcast, watch};
 use uuid::Uuid;
@@ -31,6 +32,8 @@ pub struct Daemon {
     pub(crate) shutdown: watch::Sender<bool>,
     pub(crate) update_status: RwLock<UpdateStatus>,
     pub(crate) update_lock: Mutex<()>,
+    pub(crate) core_update_status: RwLock<CoreUpdateStatus>,
+    pub(crate) core_update_lock: Mutex<()>,
     pub(crate) tun_lock: Mutex<()>,
     pub(crate) restart_state: Mutex<RestartState>,
     pub(crate) backup_due: AtomicBool,
@@ -38,6 +41,8 @@ pub struct Daemon {
     pub(crate) pac_url: RwLock<Option<String>>,
     pub(crate) guard_lock: Mutex<()>,
     pub(crate) last_apply: RwLock<Option<ApplyReport>>,
+    pub(crate) connections: Mutex<ConnectionTracker>,
+    pub(crate) geo_lock: Mutex<()>,
     pub(crate) web_dist: Option<PathBuf>,
 }
 
@@ -47,6 +52,39 @@ pub(crate) struct RestartState {
     pub(crate) next_attempt: Option<Instant>,
     pub(crate) started_at: Option<Instant>,
     pub(crate) last_error: Option<String>,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct ConnectionTracker {
+    pub(crate) known: BTreeMap<String, RuntimeConnection>,
+    pub(crate) closed: VecDeque<RuntimeConnection>,
+}
+
+impl ConnectionTracker {
+    pub(crate) fn observe(&mut self, current: &[RuntimeConnection]) -> Vec<RuntimeConnection> {
+        let current_ids = current
+            .iter()
+            .map(|connection| connection.id.clone())
+            .collect::<std::collections::BTreeSet<_>>();
+        let mut newly_closed = self
+            .known
+            .iter()
+            .filter(|(id, _)| !current_ids.contains(*id))
+            .map(|(_, connection)| connection.clone())
+            .collect::<Vec<_>>();
+        newly_closed.sort_by(|left, right| right.start.cmp(&left.start));
+        for connection in newly_closed {
+            self.closed.push_front(connection);
+        }
+        while self.closed.len() > 200 {
+            self.closed.pop_back();
+        }
+        self.known = current
+            .iter()
+            .map(|connection| (connection.id.clone(), connection.clone()))
+            .collect();
+        self.closed.iter().cloned().collect()
+    }
 }
 
 impl Daemon {
@@ -69,6 +107,18 @@ impl Daemon {
         let (events, _) = broadcast::channel(256);
         let (shutdown, _) = watch::channel(false);
         let core_kind = config.core.kind;
+        let core_update = CoreUpdateStatus {
+            managed: config.core.managed,
+            channel: config.core.channel.clone(),
+            source: crate::core_manager::resolve_core(&paths, &config.core)
+                .map(|value| value.source.label().to_string())
+                .unwrap_or_else(|| "missing".to_string()),
+            binary: crate::core_manager::resolve_core(&paths, &config.core)
+                .map(|value| value.binary.display().to_string()),
+            current_version: crate::core_manager::current_version(&paths),
+            versions: crate::core_manager::installed_versions(&paths),
+            ..CoreUpdateStatus::default()
+        };
         let daemon = Arc::new(Self {
             paths,
             store,
@@ -80,6 +130,8 @@ impl Daemon {
             shutdown,
             update_status: RwLock::new(UpdateStatus::default()),
             update_lock: Mutex::new(()),
+            core_update_status: RwLock::new(core_update),
+            core_update_lock: Mutex::new(()),
             tun_lock: Mutex::new(()),
             restart_state: Mutex::new(RestartState::default()),
             backup_due: AtomicBool::new(false),
@@ -87,6 +139,8 @@ impl Daemon {
             pac_url: RwLock::new(None),
             guard_lock: Mutex::new(()),
             last_apply: RwLock::new(None),
+            connections: Mutex::new(ConnectionTracker::default()),
+            geo_lock: Mutex::new(()),
             web_dist,
         });
         daemon.emit(
@@ -97,16 +151,36 @@ impl Daemon {
     }
 
     pub async fn start_auto(&self) {
-        let (auto_start, proxy) = {
+        let (auto_start, proxy, kind) = {
             let config = self.config.read().await;
-            (config.core.auto_start, config.system_proxy.clone())
+            (
+                config.core.auto_start,
+                config.system_proxy.clone(),
+                config.core.kind,
+            )
         };
-        if auto_start && let Err(error) = self.start_core().await {
-            tracing::warn!(%error, "automatic core start failed");
-            self.emit(
-                "core.start_failed",
-                serde_json::json!({"error": error.message}),
-            );
+        if auto_start {
+            let available = {
+                let config = self.config.read().await;
+                kind == CoreKind::Fake
+                    || crate::core_manager::resolve_core(&self.paths, &config.core).is_some()
+            };
+            if available {
+                if let Err(error) = self.start_core().await {
+                    tracing::warn!(%error, "automatic core start failed");
+                    self.emit(
+                        "core.start_failed",
+                        serde_json::json!({"error": error.message}),
+                    );
+                }
+            } else {
+                self.emit(
+                    "core.install_required",
+                    serde_json::json!({
+                        "message": "managed mihomo is not installed; open settings or run core.install"
+                    }),
+                );
+            }
         }
         if proxy.enabled
             && let Err(error) = self.apply_system_proxy_config(&proxy).await
@@ -187,7 +261,9 @@ impl Daemon {
     pub async fn status(&self) -> DaemonStatus {
         let config = self.config.read().await;
         let mut core = self.core.lock().await;
-        let core_status = core.status();
+        let mut core_status = core.status();
+        crate::core_manager::enrich_status(&self.paths, &config.core, &mut core_status);
+        let onboarding = onboarding_status(&self.paths, &self.store, &config);
         let web = WebRuntimeStatus {
             enabled: config.web.enabled,
             bind: config.web.bind.clone(),
@@ -209,6 +285,7 @@ impl Daemon {
             active_profile: config.active_profile.clone(),
             last_error: None,
             last_apply,
+            onboarding,
         }
     }
 
@@ -263,6 +340,10 @@ impl Daemon {
                 "system proxy changes must use system_proxy.update so the helper applies them",
             ));
         }
+        relaydeck_config::validate_dns(&incoming.dns)
+            .map_err(|error| ApiError::bad_request(error.to_string()))?;
+        relaydeck_config::validate_geo(&incoming.geo)
+            .map_err(|error| ApiError::bad_request(error.to_string()))?;
         let mut effects = Vec::new();
         let mut applied = vec!["config.saved".to_string()];
         let mut restart_required = Vec::new();
@@ -478,20 +559,23 @@ impl Daemon {
     }
 
     pub async fn start_core(&self) -> ApiResult<CoreStatus> {
+        let config = self.config.read().await.clone();
+        let effective = self.ensure_core_available(&config).await?;
         let rendered = self
             .render(RenderRequest {
                 profile_id: None,
                 include_content: false,
             })
             .await?;
-        let config = self.config.read().await.clone();
-        self.validate_rendered_config(&rendered.yaml, &config)
+        let mut validate_config = config.clone();
+        validate_config.core = effective.clone();
+        self.validate_rendered_config(&rendered.yaml, &validate_config)
             .await?;
         self.store
             .write_runtime_config(&rendered.yaml)
             .map_err(|error| ApiError::internal(error.to_string()))?;
         let mut core = self.core.lock().await;
-        let result = core.start(&self.paths.runtime_config, &config.core).await;
+        let result = core.start(&self.paths.runtime_config, &effective).await;
         drop(core);
         match result {
             Ok(status) => {
@@ -542,21 +626,32 @@ impl Daemon {
     }
 
     pub async fn reload_core(&self) -> ApiResult<CoreStatus> {
+        let config = self.config.read().await.clone();
+        let effective = self.ensure_core_available(&config).await?;
+        self.reload_core_with_effective(&config, &effective).await
+    }
+
+    pub(crate) async fn reload_core_with_effective(
+        &self,
+        config: &AppConfig,
+        effective: &relaydeck_protocol::CoreConfig,
+    ) -> ApiResult<CoreStatus> {
         let rendered = self
             .render(RenderRequest {
                 profile_id: None,
                 include_content: false,
             })
             .await?;
-        let config = self.config.read().await.clone();
-        self.validate_rendered_config(&rendered.yaml, &config)
+        let mut validate_config = config.clone();
+        validate_config.core = effective.clone();
+        self.validate_rendered_config(&rendered.yaml, &validate_config)
             .await?;
         self.store
             .write_runtime_config(&rendered.yaml)
             .map_err(|error| ApiError::internal(error.to_string()))?;
         let mut core = self.core.lock().await;
         let status = core
-            .reload(&self.paths.runtime_config, &config.core)
+            .reload(&self.paths.runtime_config, effective)
             .await
             .map_err(|error| {
                 ApiError::new(relaydeck_protocol::ErrorCode::Core, error.to_string())
@@ -576,13 +671,16 @@ impl Daemon {
             return Ok("core.next_start".to_string());
         }
         let config = self.raw_config().await;
+        let effective = self.ensure_core_available(&config).await?;
         let rendered = self
             .render(RenderRequest {
                 profile_id: None,
                 include_content: false,
             })
             .await?;
-        self.validate_rendered_config(&rendered.yaml, &config)
+        let mut validate_config = config.clone();
+        validate_config.core = effective;
+        self.validate_rendered_config(&rendered.yaml, &validate_config)
             .await?;
         self.store
             .write_runtime_config(&rendered.yaml)
@@ -647,8 +745,11 @@ impl Daemon {
     }
 
     pub async fn core_status(&self) -> CoreStatus {
+        let config = self.config.read().await;
         let mut core = self.core.lock().await;
-        core.status()
+        let mut status = core.status();
+        crate::core_manager::enrich_status(&self.paths, &config.core, &mut status);
+        status
     }
 
     pub async fn replace_engine(&self, kind: CoreKind) -> bool {
@@ -950,14 +1051,17 @@ impl Daemon {
 
         let previous_runtime = std::fs::read_to_string(&self.paths.runtime_config).ok();
         let rendered = self.render_with_config(&candidate, None)?;
-        self.validate_rendered_config(&rendered.yaml, &candidate)
+        let effective = self.ensure_core_available(&candidate).await?;
+        let mut validate_config = candidate.clone();
+        validate_config.core = effective.clone();
+        self.validate_rendered_config(&rendered.yaml, &validate_config)
             .await?;
         self.store
             .write_runtime_config(&rendered.yaml)
             .map_err(|error| ApiError::internal(error.to_string()))?;
         let reload_result = {
             let mut core = self.core.lock().await;
-            core.reload(&self.paths.runtime_config, &candidate.core)
+            core.reload(&self.paths.runtime_config, &effective)
                 .await
                 .map_err(|error| {
                     ApiError::new(relaydeck_protocol::ErrorCode::Core, error.to_string())
@@ -1337,6 +1441,7 @@ fn slugify(value: &str) -> String {
 
 fn core_process_changed(current: &AppConfig, incoming: &AppConfig) -> bool {
     current.core.binary != incoming.core.binary
+        || current.core.managed != incoming.core.managed
         || current.core.api_host != incoming.core.api_host
         || current.core.api_port != incoming.core.api_port
         || current.core.api_secret != incoming.core.api_secret
@@ -1347,10 +1452,64 @@ fn core_process_changed(current: &AppConfig, incoming: &AppConfig) -> bool {
 fn core_reload_relevant(config: &AppConfig) -> serde_json::Value {
     serde_json::json!({
         "network": config.network,
+        "dns": config.dns,
+        "geo": config.geo,
         "rules": config.rules,
         "profiles": config.profiles,
         "active_profile": config.active_profile,
         "proxy_selections": config.proxy_selections,
+    })
+}
+
+fn onboarding_status(paths: &Paths, store: &ConfigStore, config: &AppConfig) -> OnboardingStatus {
+    let core_done = config.core.kind == CoreKind::Fake
+        || crate::core_manager::resolve_core(paths, &config.core).is_some();
+    let profile_done = config
+        .selected_profile()
+        .and_then(|profile| profile.file.as_deref())
+        .and_then(|file| store.read_profile(file).ok())
+        .is_some_and(|content| profile_has_nodes(&content));
+    let steps = vec![
+        OnboardingStep {
+            id: "core".to_string(),
+            title: "准备 mihomo 内核".to_string(),
+            done: core_done,
+            hint: if core_done {
+                "内核已可用".to_string()
+            } else {
+                "在设置中安装托管 mihomo，或指定外部 binary".to_string()
+            },
+        },
+        OnboardingStep {
+            id: "profile".to_string(),
+            title: "导入并选中订阅".to_string(),
+            done: profile_done,
+            hint: if profile_done {
+                "当前 profile 已包含节点".to_string()
+            } else {
+                "导入订阅并选中包含 proxies 或 proxy-providers 的 profile".to_string()
+            },
+        },
+    ];
+    OnboardingStatus {
+        completed: steps.iter().all(|step| step.done),
+        steps,
+    }
+}
+
+fn profile_has_nodes(content: &str) -> bool {
+    let Ok(value) = serde_yaml_ng::from_str::<serde_yaml_ng::Value>(content) else {
+        return false;
+    };
+    ["proxies", "proxy-providers"].iter().any(|key| {
+        value
+            .get(*key)
+            .and_then(|value| value.as_mapping())
+            .is_some_and(|mapping| !mapping.is_empty())
+            || value
+                .get(*key)
+                .and_then(|value| value.as_sequence())
+                .is_some_and(|sequence| !sequence.is_empty())
     })
 }
 
@@ -1381,6 +1540,33 @@ mod tests {
         );
         let daemon = Daemon::load(paths, None).await.expect("load daemon");
         (root, daemon)
+    }
+
+    #[test]
+    fn connection_tracker_keeps_recent_closed_connections() {
+        let mut tracker = ConnectionTracker::default();
+        let connection = |id: &str, start: &str| RuntimeConnection {
+            id: id.to_string(),
+            start: start.to_string(),
+            ..RuntimeConnection::default()
+        };
+        tracker.observe(&[connection("a", "1"), connection("b", "2")]);
+        let closed = tracker.observe(&[connection("b", "2")]);
+        assert_eq!(closed.len(), 1);
+        assert_eq!(closed[0].id, "a");
+        let closed = tracker.observe(&[]);
+        assert_eq!(closed.len(), 2);
+        assert_eq!(closed[0].id, "b");
+    }
+
+    #[test]
+    fn profile_nodes_accept_sequences_and_provider_maps() {
+        assert!(profile_has_nodes("proxies:\n  - name: node\n"));
+        assert!(profile_has_nodes(
+            "proxy-providers:\n  remote:\n    type: http\n"
+        ));
+        assert!(!profile_has_nodes("proxies: []\n"));
+        assert!(!profile_has_nodes("not yaml: ["));
     }
 
     #[tokio::test]

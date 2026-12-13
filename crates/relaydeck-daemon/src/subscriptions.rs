@@ -122,6 +122,9 @@ impl Daemon {
                 profile.updated_at = Some(now);
                 profile.etag = etag;
                 profile.last_modified = last_modified;
+                if subscription_userinfo.is_some() {
+                    profile.subscription_userinfo = subscription_userinfo.clone();
+                }
             }
             config.last_subscription_update = Some(now);
             self.store
@@ -194,5 +197,105 @@ impl Daemon {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::Router;
+    use axum::http::header;
+    use axum::response::IntoResponse;
+    use axum::routing::get;
+    use relaydeck_config::Paths;
+    use relaydeck_protocol::{ProfileCreateRequest, ProfileKind, ProfileUpdateRequest};
+    use std::sync::Arc;
+    use tokio::net::TcpListener;
+
+    async fn test_daemon() -> (tempfile::TempDir, Arc<Daemon>) {
+        let root = tempfile::tempdir().expect("temp");
+        let paths = Paths::from_dirs(
+            root.path().join("config"),
+            root.path().join("data"),
+            root.path().join("state"),
+            root.path().join("run"),
+        );
+        let daemon = Daemon::load(paths, None).await.expect("daemon");
+        (root, daemon)
+    }
+
+    async fn with_userinfo() -> impl IntoResponse {
+        (
+            [(
+                header::HeaderName::from_static("subscription-userinfo"),
+                "upload=1; download=2; total=3; expire=1700000000",
+            )],
+            "proxies: []\n",
+        )
+    }
+
+    async fn without_userinfo() -> impl IntoResponse {
+        "proxies: []\n"
+    }
+
+    #[tokio::test]
+    async fn keeps_userinfo_when_later_response_omits_header() {
+        let (_root, daemon) = test_daemon().await;
+        let listener = match TcpListener::bind("127.0.0.1:0").await {
+            Ok(listener) => listener,
+            Err(error) => {
+                eprintln!("skipping subscription userinfo fixture: {error}");
+                return;
+            }
+        };
+        let address = listener.local_addr().expect("addr");
+        let app = Router::new()
+            .route("/with", get(with_userinfo))
+            .route("/without", get(without_userinfo));
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.expect("serve");
+        });
+
+        let profile = daemon
+            .create_profile(ProfileCreateRequest {
+                name: "userinfo".into(),
+                kind: ProfileKind::Subscription,
+                url: Some(format!("http://{address}/with")),
+                content: None,
+                interval_minutes: Some(60),
+            })
+            .await
+            .expect("create profile");
+        let first = daemon
+            .update_subscription(&profile.id)
+            .await
+            .expect("first update");
+        assert!(first.subscription_userinfo.is_some());
+
+        daemon
+            .update_profile(ProfileUpdateRequest {
+                id: profile.id.clone(),
+                name: None,
+                url: Some(format!("http://{address}/without")),
+                interval_minutes: None,
+                auto_update: None,
+            })
+            .await
+            .expect("update url");
+        let second = daemon
+            .update_subscription(&profile.id)
+            .await
+            .expect("second update");
+        assert!(second.subscription_userinfo.is_none());
+        let config = daemon.raw_config().await;
+        let stored = config
+            .profiles
+            .iter()
+            .find(|candidate| candidate.id == profile.id)
+            .expect("profile");
+        assert_eq!(
+            stored.subscription_userinfo.as_deref(),
+            Some("upload=1; download=2; total=3; expire=1700000000")
+        );
     }
 }

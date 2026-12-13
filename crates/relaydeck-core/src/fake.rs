@@ -41,6 +41,7 @@ impl CoreEngine for FakeCore {
             version: Some("fake-0.1".to_string()),
             message: format!("fake core running with {}", config_path.display()),
             last_error: None,
+            ..CoreStatus::default()
         };
         Ok(self.status.clone())
     }
@@ -53,6 +54,7 @@ impl CoreEngine for FakeCore {
             version: None,
             message: "fake core is stopped".to_string(),
             last_error: None,
+            ..CoreStatus::default()
         };
         Ok(self.status.clone())
     }

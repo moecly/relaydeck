@@ -1,4 +1,5 @@
 use std::path::Path;
+use std::path::PathBuf;
 
 use async_trait::async_trait;
 use relaydeck_protocol::{CoreConfig, CoreKind, CoreState, CoreStatus};
@@ -71,8 +72,10 @@ impl CoreEngine for MihomoCore {
 
         self.status.state = CoreState::Starting;
         self.status.message = "starting mihomo".to_string();
+        let core_home = core_home(config_path);
+        std::fs::create_dir_all(&core_home)?;
         let mut command = Command::new(&config.binary);
-        command.arg("-f").arg(config_path);
+        command.arg("-d").arg(&core_home).arg("-f").arg(config_path);
         command.args(&config.args);
         command.stdin(std::process::Stdio::null());
         command.stdout(std::process::Stdio::inherit());
@@ -85,6 +88,9 @@ impl CoreEngine for MihomoCore {
                 self.status = CoreStatus {
                     state: CoreState::Running,
                     kind: CoreKind::Mihomo,
+                    binary: Some(config.binary.clone()),
+                    managed: config.managed,
+                    channel: config.channel.clone(),
                     pid,
                     version: None,
                     message: format!("mihomo running with {}", config_path.display()),
@@ -112,6 +118,9 @@ impl CoreEngine for MihomoCore {
         self.status = CoreStatus {
             state: CoreState::Stopped,
             kind: CoreKind::Mihomo,
+            binary: self.status.binary.clone(),
+            managed: self.status.managed,
+            channel: self.status.channel.clone(),
             pid: None,
             version: None,
             message: "mihomo is stopped".to_string(),
@@ -137,8 +146,12 @@ impl CoreEngine for MihomoCore {
         if !config.validate_config || config.binary.trim().is_empty() {
             return Ok(());
         }
+        let core_home = core_home(config_path);
+        std::fs::create_dir_all(&core_home)?;
         let mut command = Command::new(&config.binary);
         command
+            .arg("-d")
+            .arg(&core_home)
             .arg("-t")
             .arg("-f")
             .arg(config_path)
@@ -164,6 +177,13 @@ impl CoreEngine for MihomoCore {
             "mihomo -t rejected the configuration: {detail}"
         )))
     }
+}
+
+fn core_home(config_path: &Path) -> PathBuf {
+    config_path
+        .parent()
+        .map(|parent| parent.join("core-home"))
+        .unwrap_or_else(|| PathBuf::from("core-home"))
 }
 
 impl Drop for MihomoCore {

@@ -10,11 +10,14 @@ use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use relaydeck_protocol::{
-    ApiError, ApiResult, AppConfig, ConfigUpdateResult, ErrorCode, ProfileCreateRequest,
-    ProfileUpdateRequest, RenderRequest, RpcRequest, RpcResponse, RulesUpdateRequest,
-    RuntimeCloseResult, RuntimeConnections, RuntimeHealth, RuntimeMode, RuntimeProxies,
-    RuntimeSelectRequest, RuntimeSelectionResult, RuntimeVersion, SystemProxyUpdateRequest,
-    TunConfig, TunUpdateRequest, WebDavConfig, method,
+    ApiError, ApiResult, AppConfig, ConfigUpdateResult, CoreInstallRequest, CoreRollbackRequest,
+    CoreUpdateStatus, ErrorCode, GeoStatus, GeoUpdateResult, ProfileCreateRequest,
+    ProfileImportRequest, ProfileImportResult, ProfileUpdateRequest, RenderRequest, RpcRequest,
+    RpcResponse, RulesUpdateRequest, RuntimeCloseResult, RuntimeConnections, RuntimeDelayRequest,
+    RuntimeDelayResult, RuntimeHealth, RuntimeMode, RuntimeProviderRefreshRequest,
+    RuntimeProviders, RuntimeProxies, RuntimeSelectRequest, RuntimeSelectionResult, RuntimeVersion,
+    SystemProxyUpdateRequest, TunConfig, TunPermissionStatus, TunUpdateRequest, WebDavConfig,
+    method,
 };
 use serde::Deserialize;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -249,6 +252,7 @@ fn api_router() -> Router<Arc<Daemon>> {
         .route("/config", get(http_config).put(http_update_config))
         .route("/config/render", post(http_render))
         .route("/profiles", get(http_profiles).post(http_create_profile))
+        .route("/profiles/import", post(http_import_profile))
         .route("/profiles/{id}", delete(http_delete_profile))
         .route("/profiles/{id}/select", post(http_select_profile))
         .route(
@@ -263,10 +267,21 @@ fn api_router() -> Router<Arc<Daemon>> {
         .route("/core/stop", post(http_core_stop))
         .route("/core/reload", post(http_core_reload))
         .route("/core/status", get(http_core_status))
+        .route("/core/update", get(http_core_update_status))
+        .route("/core/update/check", post(http_check_core_update))
+        .route("/core/install", post(http_install_core))
+        .route("/core/rollback", post(http_rollback_core))
+        .route("/core/tun-permission", get(http_tun_permission))
         .route("/runtime/version", get(http_runtime_version))
         .route("/runtime/health", get(http_runtime_health))
         .route("/runtime/proxies", get(http_runtime_proxies))
         .route("/runtime/proxies/select", post(http_runtime_select_proxy))
+        .route("/runtime/delay", post(http_runtime_delay))
+        .route("/runtime/providers", get(http_runtime_providers))
+        .route(
+            "/runtime/providers/refresh",
+            post(http_runtime_provider_refresh),
+        )
         .route(
             "/runtime/mode",
             get(http_runtime_mode).put(http_runtime_set_mode),
@@ -295,6 +310,9 @@ fn api_router() -> Router<Arc<Daemon>> {
         .route("/updates/install", post(http_update_install))
         .route("/updates/rollback", post(http_update_rollback))
         .route("/helper", get(http_helper_status))
+        .route("/geo", get(http_geo_status))
+        .route("/geo/update", post(http_geo_update))
+        .route("/geo/rollback", post(http_geo_rollback))
         .route("/events", get(http_events))
 }
 
@@ -356,6 +374,10 @@ async fn dispatch_rpc(daemon: &Arc<Daemon>, request: RpcRequest) -> ApiResult<se
             to_value(daemon.render(render).await?)
         }
         method::PROFILES_LIST => to_value(daemon.list_profiles().await),
+        method::PROFILE_IMPORT => {
+            let import = request.decode_params::<ProfileImportRequest>()?;
+            to_value(daemon.import_profile(import).await?)
+        }
         method::PROFILE_CREATE => {
             let create = request.decode_params::<ProfileCreateRequest>()?;
             to_value(daemon.create_profile(create).await?)
@@ -400,6 +422,17 @@ async fn dispatch_rpc(daemon: &Arc<Daemon>, request: RpcRequest) -> ApiResult<se
         method::CORE_STOP => to_value(daemon.stop_core().await?),
         method::CORE_RELOAD => to_value(daemon.reload_core().await?),
         method::CORE_STATUS => to_value(daemon.core_status().await),
+        method::CORE_UPDATE_CHECK => to_value(daemon.check_core_update().await?),
+        method::CORE_INSTALL => {
+            let install = request.decode_params::<CoreInstallRequest>()?;
+            to_value(daemon.install_core(install).await?)
+        }
+        method::CORE_ROLLBACK => {
+            let rollback = request.decode_params::<CoreRollbackRequest>()?;
+            to_value(daemon.rollback_core(rollback).await?)
+        }
+        method::CORE_UPDATE_STATUS => to_value(daemon.core_update_status().await),
+        method::CORE_TUN_PERMISSION => to_value(daemon.tun_permission().await),
         method::RUNTIME_VERSION => to_value(daemon.runtime_version().await?),
         method::RUNTIME_HEALTH => to_value(daemon.runtime_health().await?),
         method::RUNTIME_PROXIES => to_value(daemon.runtime_proxies().await?),
@@ -420,6 +453,18 @@ async fn dispatch_rpc(daemon: &Arc<Daemon>, request: RpcRequest) -> ApiResult<se
         method::RUNTIME_CONNECTIONS_CLOSE_ALL => {
             to_value(daemon.close_all_runtime_connections().await?)
         }
+        method::RUNTIME_DELAY => {
+            let delay = request.decode_params::<RuntimeDelayRequest>()?;
+            to_value(daemon.runtime_delay(delay).await?)
+        }
+        method::RUNTIME_PROVIDERS => to_value(daemon.runtime_providers().await?),
+        method::RUNTIME_PROVIDER_REFRESH => {
+            let refresh = request.decode_params::<RuntimeProviderRefreshRequest>()?;
+            to_value(daemon.refresh_runtime_provider(refresh).await?)
+        }
+        method::GEO_STATUS => to_value(daemon.geo_status().await),
+        method::GEO_UPDATE => to_value(daemon.update_geo().await?),
+        method::GEO_ROLLBACK => to_value(daemon.rollback_geo().await?),
         method::TUN_GET => to_value(daemon.raw_config().await.tun),
         method::TUN_UPDATE => {
             let update = request.decode_params::<TunUpdateRequest>()?;
@@ -567,6 +612,22 @@ async fn http_create_profile(
     Ok(Json(
         daemon
             .create_profile(request)
+            .await
+            .map_err(error_response)?,
+    ))
+}
+
+async fn http_import_profile(
+    State(daemon): State<Arc<Daemon>>,
+    headers: HeaderMap,
+    Json(request): Json<ProfileImportRequest>,
+) -> Result<Json<ProfileImportResult>, (StatusCode, Json<ApiError>)> {
+    require_auth(&daemon, &headers)
+        .await
+        .map_err(error_response)?;
+    Ok(Json(
+        daemon
+            .import_profile(request)
             .await
             .map_err(error_response)?,
     ))
@@ -738,6 +799,67 @@ async fn http_core_status(
     Ok(Json(daemon.core_status().await))
 }
 
+async fn http_core_update_status(
+    State(daemon): State<Arc<Daemon>>,
+    headers: HeaderMap,
+) -> Result<Json<CoreUpdateStatus>, (StatusCode, Json<ApiError>)> {
+    require_auth(&daemon, &headers)
+        .await
+        .map_err(error_response)?;
+    Ok(Json(daemon.core_update_status().await))
+}
+
+async fn http_check_core_update(
+    State(daemon): State<Arc<Daemon>>,
+    headers: HeaderMap,
+) -> Result<Json<CoreUpdateStatus>, (StatusCode, Json<ApiError>)> {
+    require_auth(&daemon, &headers)
+        .await
+        .map_err(error_response)?;
+    Ok(Json(
+        daemon.check_core_update().await.map_err(error_response)?,
+    ))
+}
+
+async fn http_install_core(
+    State(daemon): State<Arc<Daemon>>,
+    headers: HeaderMap,
+    Json(request): Json<CoreInstallRequest>,
+) -> Result<Json<CoreUpdateStatus>, (StatusCode, Json<ApiError>)> {
+    require_auth(&daemon, &headers)
+        .await
+        .map_err(error_response)?;
+    Ok(Json(
+        daemon.install_core(request).await.map_err(error_response)?,
+    ))
+}
+
+async fn http_rollback_core(
+    State(daemon): State<Arc<Daemon>>,
+    headers: HeaderMap,
+    Json(request): Json<CoreRollbackRequest>,
+) -> Result<Json<CoreUpdateStatus>, (StatusCode, Json<ApiError>)> {
+    require_auth(&daemon, &headers)
+        .await
+        .map_err(error_response)?;
+    Ok(Json(
+        daemon
+            .rollback_core(request)
+            .await
+            .map_err(error_response)?,
+    ))
+}
+
+async fn http_tun_permission(
+    State(daemon): State<Arc<Daemon>>,
+    headers: HeaderMap,
+) -> Result<Json<TunPermissionStatus>, (StatusCode, Json<ApiError>)> {
+    require_auth(&daemon, &headers)
+        .await
+        .map_err(error_response)?;
+    Ok(Json(daemon.tun_permission().await))
+}
+
 async fn http_runtime_version(
     State(daemon): State<Arc<Daemon>>,
     headers: HeaderMap,
@@ -783,6 +905,50 @@ async fn http_runtime_select_proxy(
     Ok(Json(
         daemon
             .select_runtime_proxy(request)
+            .await
+            .map_err(error_response)?,
+    ))
+}
+
+async fn http_runtime_delay(
+    State(daemon): State<Arc<Daemon>>,
+    headers: HeaderMap,
+    Json(request): Json<RuntimeDelayRequest>,
+) -> Result<Json<RuntimeDelayResult>, (StatusCode, Json<ApiError>)> {
+    require_auth(&daemon, &headers)
+        .await
+        .map_err(error_response)?;
+    Ok(Json(
+        daemon
+            .runtime_delay(request)
+            .await
+            .map_err(error_response)?,
+    ))
+}
+
+async fn http_runtime_providers(
+    State(daemon): State<Arc<Daemon>>,
+    headers: HeaderMap,
+) -> Result<Json<RuntimeProviders>, (StatusCode, Json<ApiError>)> {
+    require_auth(&daemon, &headers)
+        .await
+        .map_err(error_response)?;
+    Ok(Json(
+        daemon.runtime_providers().await.map_err(error_response)?,
+    ))
+}
+
+async fn http_runtime_provider_refresh(
+    State(daemon): State<Arc<Daemon>>,
+    headers: HeaderMap,
+    Json(request): Json<RuntimeProviderRefreshRequest>,
+) -> Result<Json<RuntimeProviders>, (StatusCode, Json<ApiError>)> {
+    require_auth(&daemon, &headers)
+        .await
+        .map_err(error_response)?;
+    Ok(Json(
+        daemon
+            .refresh_runtime_provider(request)
             .await
             .map_err(error_response)?,
     ))
@@ -1125,6 +1291,36 @@ async fn http_helper_status(
         .await
         .map_err(error_response)?;
     Ok(Json(daemon.helper_status().await))
+}
+
+async fn http_geo_status(
+    State(daemon): State<Arc<Daemon>>,
+    headers: HeaderMap,
+) -> Result<Json<GeoStatus>, (StatusCode, Json<ApiError>)> {
+    require_auth(&daemon, &headers)
+        .await
+        .map_err(error_response)?;
+    Ok(Json(daemon.geo_status().await))
+}
+
+async fn http_geo_update(
+    State(daemon): State<Arc<Daemon>>,
+    headers: HeaderMap,
+) -> Result<Json<GeoUpdateResult>, (StatusCode, Json<ApiError>)> {
+    require_auth(&daemon, &headers)
+        .await
+        .map_err(error_response)?;
+    Ok(Json(daemon.update_geo().await.map_err(error_response)?))
+}
+
+async fn http_geo_rollback(
+    State(daemon): State<Arc<Daemon>>,
+    headers: HeaderMap,
+) -> Result<Json<GeoStatus>, (StatusCode, Json<ApiError>)> {
+    require_auth(&daemon, &headers)
+        .await
+        .map_err(error_response)?;
+    Ok(Json(daemon.rollback_geo().await.map_err(error_response)?))
 }
 
 async fn http_events(

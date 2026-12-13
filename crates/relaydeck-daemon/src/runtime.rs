@@ -2,7 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use relaydeck_protocol::{
     ApiError, ApiResult, AppConfig, ErrorCode, RuntimeCloseResult, RuntimeConnections,
-    RuntimeHealth, RuntimeMode, RuntimeProxies, RuntimeProxyNode, RuntimeRule,
+    RuntimeDelayRequest, RuntimeDelayResult, RuntimeHealth, RuntimeMode,
+    RuntimeProviderRefreshRequest, RuntimeProviders, RuntimeProxies, RuntimeProxyNode, RuntimeRule,
     RuntimeSelectRequest, RuntimeSelectionResult, RuntimeVersion,
 };
 use relaydeck_runtime::{RuntimeClient, RuntimeError, build_proxy_view};
@@ -92,10 +93,74 @@ impl Daemon {
 
     pub async fn runtime_connections(&self) -> ApiResult<RuntimeConnections> {
         let config = self.raw_config().await;
-        self.runtime_client(&config)?
+        let mut connections = self
+            .runtime_client(&config)?
             .connections()
             .await
+            .map_err(runtime_error)?;
+        connections.closed = self
+            .connections
+            .lock()
+            .await
+            .observe(&connections.connections);
+        Ok(connections)
+    }
+
+    pub async fn runtime_delay(
+        &self,
+        request: RuntimeDelayRequest,
+    ) -> ApiResult<RuntimeDelayResult> {
+        if request.name.trim().is_empty() {
+            return Err(ApiError::bad_request("proxy name must not be empty"));
+        }
+        let config = self.raw_config().await;
+        let client = self.runtime_client(&config)?;
+        let url = request.url.as_deref().unwrap_or_default();
+        let timeout = request.timeout_ms.unwrap_or(5_000);
+        let result = if request.group {
+            client.group_delay(&request.name, url, timeout).await
+        } else {
+            client.proxy_delay(&request.name, url, timeout).await
+        };
+        Ok(match result {
+            Ok(delay) => RuntimeDelayResult {
+                name: request.name,
+                delay,
+                error: None,
+            },
+            Err(error) => RuntimeDelayResult {
+                name: request.name,
+                delay: 0,
+                error: Some(error.to_string()),
+            },
+        })
+    }
+
+    pub async fn runtime_providers(&self) -> ApiResult<RuntimeProviders> {
+        let config = self.raw_config().await;
+        self.runtime_client(&config)?
+            .providers()
+            .await
             .map_err(runtime_error)
+    }
+
+    pub async fn refresh_runtime_provider(
+        &self,
+        request: RuntimeProviderRefreshRequest,
+    ) -> ApiResult<RuntimeProviders> {
+        if !matches!(request.kind.as_str(), "proxy" | "rule") {
+            return Err(ApiError::bad_request("provider kind must be proxy or rule"));
+        }
+        if request.name.trim().is_empty() {
+            return Err(ApiError::bad_request("provider name must not be empty"));
+        }
+        let config = self.raw_config().await;
+        let client = self.runtime_client(&config)?;
+        client
+            .refresh_provider(&request.kind, &request.name)
+            .await
+            .map_err(runtime_error)?;
+        client.providers().await.map_err(runtime_error)
     }
 
     pub async fn close_runtime_connection(&self, id: &str) -> ApiResult<RuntimeCloseResult> {
