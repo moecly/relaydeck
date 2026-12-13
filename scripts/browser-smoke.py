@@ -620,6 +620,9 @@ def main():
         marionette.wait_text("运行概览")
         checks.append(("overview-onboarding", marionette.wait_text("首次启动")))
         checks.append(
+            ("overview-subscription-quota", marionette.wait_text("订阅配额"))
+        )
+        checks.append(
             (
                 "theme-persistence",
                 marionette.script(

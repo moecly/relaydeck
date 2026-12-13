@@ -29,6 +29,26 @@ export function formatDate(value: string | null | undefined) {
   return date.toLocaleString();
 }
 
+export function formatBytes(bytes: number) {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+  const index = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
+  return `${(bytes / 1024 ** index).toFixed(index === 0 ? 0 : 1)} ${units[index]}`;
+}
+
+export function parseSubscriptionUserinfo(raw: string | null | undefined) {
+  if (!raw) return null;
+  const values: Record<string, number> = {};
+  for (const part of raw.split(";")) {
+    const [key, value] = part.split("=").map((item) => item.trim());
+    if (!key || !value) continue;
+    const parsed = Number(value);
+    if (Number.isFinite(parsed)) values[key] = parsed;
+  }
+  if (!values.total && !values.upload && !values.download) return null;
+  return values;
+}
+
 export function coreTone(state: string): Tone {
   if (state === "running") return "success";
   if (state === "starting" || state === "stopping") return "info";

@@ -21,16 +21,11 @@ import { Icon } from "./icons";
 import {
   clampText,
   coreTone,
+  formatBytes,
   formatDate,
   formatUptime,
+  parseSubscriptionUserinfo,
 } from "../format";
-
-function formatBytes(bytes: number) {
-  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
-  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
-  const index = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
-  return `${(bytes / 1024 ** index).toFixed(index === 0 ? 0 : 1)} ${units[index]}`;
-}
 
 export function StatusPage({
   status,
@@ -90,6 +85,7 @@ export function StatusPage({
   }
 
   const active = profiles.find((profile) => profile.id === status.active_profile);
+  const quota = parseSubscriptionUserinfo(active?.subscription_userinfo);
   const recentEvents = events.slice(-8).reverse();
 
   return (
@@ -144,6 +140,17 @@ export function StatusPage({
           <span className="stat-note">{status.profile_count} profiles</span>
           <span className="stat-note">
             update: {updateStatus ? updateStatus.state : "unknown"}
+          </span>
+          <span className="stat-note">
+            {quota
+              ? `订阅 ↓ ${formatBytes(quota.download ?? 0)} · ↑ ${formatBytes(
+                  quota.upload ?? 0,
+                )}${quota.total ? ` / ${formatBytes(quota.total)}` : ""}${
+                  quota.expire
+                    ? ` · 到期 ${formatDate(new Date(quota.expire * 1000).toISOString())}`
+                    : ""
+                }`
+              : "订阅配额未上报"}
           </span>
         </Card>
 

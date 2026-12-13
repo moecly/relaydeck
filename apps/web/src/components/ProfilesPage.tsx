@@ -1,7 +1,13 @@
 import { useEffect, useState } from "react";
 import { api } from "../api/client";
 import type { AppConfig, Profile, ProfileKind } from "../api/types";
-import { errorMessage, formatDate, profileKindTone } from "../format";
+import {
+  errorMessage,
+  formatBytes,
+  formatDate,
+  parseSubscriptionUserinfo,
+  profileKindTone,
+} from "../format";
 import { ConfirmDialog, Modal } from "./Modal";
 import { Icon } from "./icons";
 import {
@@ -17,26 +23,6 @@ import {
 import { SelectField } from "./SelectField";
 
 const DEFAULT_CONTENT = "proxies: []\n";
-
-function formatBytes(bytes: number) {
-  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
-  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
-  const index = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
-  return `${(bytes / 1024 ** index).toFixed(index === 0 ? 0 : 1)} ${units[index]}`;
-}
-
-function parseUserinfo(raw: string | null) {
-  if (!raw) return null;
-  const values: Record<string, number> = {};
-  for (const part of raw.split(";")) {
-    const [key, value] = part.split("=").map((item) => item.trim());
-    if (!key || !value) continue;
-    const parsed = Number(value);
-    if (Number.isFinite(parsed)) values[key] = parsed;
-  }
-  if (!values.total && !values.upload && !values.download) return null;
-  return values;
-}
 
 export function ProfilesPage({
   profiles,
@@ -406,7 +392,7 @@ export function ProfilesPage({
           <div className="profile-list">
             {profiles.map((profile) => {
               const rowBusy = busy === profile.id;
-              const quota = parseUserinfo(profile.subscription_userinfo);
+              const quota = parseSubscriptionUserinfo(profile.subscription_userinfo);
               return (
                 <div className="profile-row" key={profile.id}>
                   <div className="profile-main">
