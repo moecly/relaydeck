@@ -309,18 +309,29 @@ async fn install_manifest(
     let result = async {
         download_asset(client, &manifest.asset, &archive).await?;
         extract_binary(&archive, &staging.join("mihomo"), &manifest.asset.name)?;
-        if target.exists() {
+        let backup = if target.exists() {
             let backup = root.join(format!(".old-{}", uuid::Uuid::new_v4()));
             std::fs::rename(&target, &backup)?;
-            if let Err(error) = std::fs::rename(&staging, &target) {
-                let _ = std::fs::rename(&backup, &target);
-                return Err(CoreManagerError::Io(error));
-            }
-            let _ = std::fs::remove_dir_all(&backup);
+            Some(backup)
         } else {
-            std::fs::rename(&staging, &target)?;
+            None
+        };
+        if let Err(error) = std::fs::rename(&staging, &target) {
+            if let Some(backup) = &backup {
+                let _ = std::fs::rename(backup, &target);
+            }
+            return Err(CoreManagerError::Io(error));
         }
-        switch_current(paths, &target)?;
+        if let Err(error) = switch_current(paths, &target) {
+            let _ = std::fs::remove_dir_all(&target);
+            if let Some(backup) = &backup {
+                let _ = std::fs::rename(backup, &target);
+            }
+            return Err(error);
+        }
+        if let Some(backup) = backup {
+            let _ = std::fs::remove_dir_all(&backup);
+        }
         Ok(())
     }
     .await;
@@ -362,6 +373,23 @@ pub(crate) fn rollback(
     }
     switch_current(paths, &target_dir)?;
     Ok(status_for(paths, config, &target))
+}
+
+pub(crate) fn activate_version(paths: &Paths, version: &str) -> Result<()> {
+    let version = safe_version(version)?;
+    let target = managed_root(paths).join(&version);
+    if !target.join("mihomo").is_file() {
+        return Err(CoreManagerError::NotInstalled);
+    }
+    switch_current(paths, &target)
+}
+
+pub(crate) fn deactivate_current(paths: &Paths) -> Result<()> {
+    match std::fs::remove_file(current_link(paths)) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(CoreManagerError::Io(error)),
+    }
 }
 
 pub(crate) fn tun_permission(paths: &Paths, config: &CoreConfig) -> TunPermissionStatus {
@@ -1007,5 +1035,23 @@ mod tests {
         let status = rollback(&paths, &config, None).expect("rollback");
         assert_eq!(status.current_version.as_deref(), Some("1.0.0"));
         assert!(rollback(&paths, &config, Some("../../etc")).is_err());
+    }
+
+    #[test]
+    fn activate_and_deactivate_managed_version() {
+        let (_root, paths) = test_paths();
+        let root = managed_root(&paths);
+        let version = root.join("1.0.0");
+        std::fs::create_dir_all(&version).expect("version dir");
+        std::fs::write(version.join("mihomo"), b"#!/bin/sh\nexit 0\n").expect("binary");
+
+        activate_version(&paths, "1.0.0").expect("activate");
+        assert_eq!(current_version(&paths).as_deref(), Some("1.0.0"));
+        assert!(current_link(&paths).join("mihomo").is_file());
+
+        deactivate_current(&paths).expect("deactivate");
+        assert!(!current_link(&paths).exists());
+        deactivate_current(&paths).expect("deactivate missing link");
+        assert!(activate_version(&paths, "9.9.9").is_err());
     }
 }
