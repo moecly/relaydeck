@@ -20,6 +20,7 @@ pub mod method {
     pub const PROFILE_SELECT: &str = "profile.select";
     pub const PROFILE_CONTENT_GET: &str = "profile.content.get";
     pub const PROFILE_CONTENT_UPDATE: &str = "profile.content.update";
+    pub const PROFILE_IMPORT: &str = "profile.import";
 
     pub const SUBSCRIPTION_UPDATE: &str = "subscription.update";
     pub const SUBSCRIPTION_UPDATE_ALL: &str = "subscription.update_all";
@@ -31,6 +32,11 @@ pub mod method {
     pub const CORE_STOP: &str = "core.stop";
     pub const CORE_RELOAD: &str = "core.reload";
     pub const CORE_STATUS: &str = "core.status";
+    pub const CORE_UPDATE_CHECK: &str = "core.update.check";
+    pub const CORE_INSTALL: &str = "core.install";
+    pub const CORE_ROLLBACK: &str = "core.rollback";
+    pub const CORE_UPDATE_STATUS: &str = "core.update.status";
+    pub const CORE_TUN_PERMISSION: &str = "core.tun.permission";
 
     pub const TUN_GET: &str = "tun.get";
     pub const TUN_UPDATE: &str = "tun.update";
@@ -57,6 +63,13 @@ pub mod method {
     pub const RUNTIME_CONNECTIONS_CLOSE_ALL: &str = "runtime.connections.close_all";
     pub const RUNTIME_VERSION: &str = "runtime.version";
     pub const RUNTIME_HEALTH: &str = "runtime.health";
+    pub const RUNTIME_DELAY: &str = "runtime.delay";
+    pub const RUNTIME_PROVIDERS: &str = "runtime.providers";
+    pub const RUNTIME_PROVIDER_REFRESH: &str = "runtime.provider.refresh";
+
+    pub const GEO_STATUS: &str = "geo.status";
+    pub const GEO_UPDATE: &str = "geo.update";
+    pub const GEO_ROLLBACK: &str = "geo.rollback";
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

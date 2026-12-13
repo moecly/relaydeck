@@ -64,6 +64,14 @@ fn default_update_channel() -> String {
     "stable".to_string()
 }
 
+fn default_core_managed() -> bool {
+    true
+}
+
+fn default_core_auto_install() -> bool {
+    true
+}
+
 fn default_manifest_url() -> String {
     String::new()
 }
@@ -91,6 +99,46 @@ fn default_backup_keep() -> usize {
 
 fn default_backup_iterations() -> u32 {
     200_000
+}
+
+fn default_dns_listen() -> String {
+    "0.0.0.0:1053".to_string()
+}
+
+fn default_dns_enhanced_mode() -> String {
+    "fake-ip".to_string()
+}
+
+fn default_dns_fake_ip_range() -> String {
+    "198.18.0.1/16".to_string()
+}
+
+fn default_dns_default_nameserver() -> Vec<String> {
+    vec!["223.5.5.5".to_string(), "119.29.29.29".to_string()]
+}
+
+fn default_dns_nameserver() -> Vec<String> {
+    vec![
+        "https://doh.pub/dns-query".to_string(),
+        "https://dns.alidns.com/dns-query".to_string(),
+    ]
+}
+
+fn default_geoip_url() -> String {
+    "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.dat".to_string()
+}
+
+fn default_geosite_url() -> String {
+    "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat".to_string()
+}
+
+fn default_mmdb_url() -> String {
+    "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/country.mmdb".to_string()
+}
+
+fn default_asn_url() -> String {
+    "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/GeoLite2-ASN.mmdb"
+        .to_string()
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -169,6 +217,14 @@ pub enum SystemProxyBackend {
 pub struct CoreConfig {
     #[serde(default)]
     pub kind: CoreKind,
+    #[serde(default = "default_core_managed")]
+    pub managed: bool,
+    #[serde(default = "default_update_channel")]
+    pub channel: String,
+    #[serde(default = "default_manifest_url")]
+    pub manifest_url: String,
+    #[serde(default = "default_core_auto_install")]
+    pub auto_install: bool,
     #[serde(default)]
     pub binary: String,
     #[serde(default = "default_api_port")]
@@ -197,12 +253,16 @@ impl Default for CoreConfig {
     fn default() -> Self {
         Self {
             kind: default_core_kind(),
+            managed: default_core_managed(),
+            channel: default_update_channel(),
+            manifest_url: default_manifest_url(),
+            auto_install: default_core_auto_install(),
             binary: "mihomo".to_string(),
             api_port: default_api_port(),
             api_host: "127.0.0.1".to_string(),
             api_secret: String::new(),
             unix_socket: None,
-            auto_start: false,
+            auto_start: true,
             auto_restart: true,
             auto_close_connection: true,
             auto_switch_selector_group: true,
@@ -442,6 +502,108 @@ impl Default for UpdateConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DnsFallbackFilter {
+    #[serde(default)]
+    pub geoip: bool,
+    #[serde(default)]
+    pub geoip_code: String,
+    #[serde(default)]
+    pub ipcidr: Vec<String>,
+    #[serde(default)]
+    pub domain: Vec<String>,
+}
+
+impl Default for DnsFallbackFilter {
+    fn default() -> Self {
+        Self {
+            geoip: true,
+            geoip_code: "CN".to_string(),
+            ipcidr: Vec::new(),
+            domain: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DnsConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_dns_listen")]
+    pub listen: String,
+    #[serde(default)]
+    pub ipv6: bool,
+    #[serde(default = "default_dns_enhanced_mode")]
+    pub enhanced_mode: String,
+    #[serde(default = "default_dns_fake_ip_range")]
+    pub fake_ip_range: String,
+    #[serde(default)]
+    pub fake_ip_filter: Vec<String>,
+    #[serde(default = "default_dns_default_nameserver")]
+    pub default_nameserver: Vec<String>,
+    #[serde(default = "default_dns_nameserver")]
+    pub nameserver: Vec<String>,
+    #[serde(default)]
+    pub fallback: Vec<String>,
+    #[serde(default)]
+    pub fallback_filter: DnsFallbackFilter,
+    #[serde(default)]
+    pub nameserver_policy: BTreeMap<String, Vec<String>>,
+    #[serde(default = "default_true")]
+    pub use_hosts: bool,
+    #[serde(default)]
+    pub respect_rules: bool,
+    #[serde(default)]
+    pub proxy_server_nameserver: Vec<String>,
+}
+
+impl Default for DnsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            listen: default_dns_listen(),
+            ipv6: false,
+            enhanced_mode: default_dns_enhanced_mode(),
+            fake_ip_range: default_dns_fake_ip_range(),
+            fake_ip_filter: Vec::new(),
+            default_nameserver: default_dns_default_nameserver(),
+            nameserver: default_dns_nameserver(),
+            fallback: Vec::new(),
+            fallback_filter: DnsFallbackFilter::default(),
+            nameserver_policy: BTreeMap::new(),
+            use_hosts: true,
+            respect_rules: false,
+            proxy_server_nameserver: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GeoConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_geoip_url")]
+    pub geoip_url: String,
+    #[serde(default = "default_geosite_url")]
+    pub geosite_url: String,
+    #[serde(default = "default_mmdb_url")]
+    pub mmdb_url: String,
+    #[serde(default = "default_asn_url")]
+    pub asn_url: String,
+}
+
+impl Default for GeoConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            geoip_url: default_geoip_url(),
+            geosite_url: default_geosite_url(),
+            mmdb_url: default_mmdb_url(),
+            asn_url: default_asn_url(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Profile {
     pub id: String,
     pub name: String,
@@ -463,6 +625,8 @@ pub struct Profile {
     pub auto_update: bool,
     #[serde(default)]
     pub selected: bool,
+    #[serde(default)]
+    pub subscription_userinfo: Option<String>,
 }
 
 impl Profile {
@@ -479,6 +643,7 @@ impl Profile {
             interval_minutes: default_interval(),
             auto_update: false,
             selected: false,
+            subscription_userinfo: None,
         }
     }
 
@@ -499,6 +664,7 @@ impl Profile {
             interval_minutes: default_interval(),
             auto_update: true,
             selected: false,
+            subscription_userinfo: None,
         }
     }
 }
@@ -545,7 +711,9 @@ pub struct AppConfig {
     pub version: u32,
     pub core: CoreConfig,
     pub network: NetworkConfig,
+    pub dns: DnsConfig,
     pub tun: TunConfig,
+    pub geo: GeoConfig,
     pub system_proxy: SystemProxyConfig,
     pub web: WebConfig,
     pub webdav: WebDavConfig,
@@ -574,6 +742,7 @@ impl Default for AppConfig {
             interval_minutes: default_interval(),
             auto_update: false,
             selected: true,
+            subscription_userinfo: None,
         };
         let merge = Profile {
             id: uuid::Uuid::new_v4().to_string(),
@@ -587,6 +756,7 @@ impl Default for AppConfig {
             interval_minutes: 0,
             auto_update: false,
             selected: false,
+            subscription_userinfo: None,
         };
         let script = Profile {
             id: uuid::Uuid::new_v4().to_string(),
@@ -600,12 +770,15 @@ impl Default for AppConfig {
             interval_minutes: 0,
             auto_update: false,
             selected: false,
+            subscription_userinfo: None,
         };
         Self {
             version: default_version(),
             core: CoreConfig::default(),
             network: NetworkConfig::default(),
+            dns: DnsConfig::default(),
             tun: TunConfig::default(),
+            geo: GeoConfig::default(),
             system_proxy: SystemProxyConfig::default(),
             web: WebConfig::default(),
             webdav: WebDavConfig::default(),
@@ -740,6 +913,12 @@ pub struct CoreStatus {
     #[serde(default)]
     pub kind: CoreKind,
     #[serde(default)]
+    pub binary: Option<String>,
+    #[serde(default = "default_core_managed")]
+    pub managed: bool,
+    #[serde(default = "default_update_channel")]
+    pub channel: String,
+    #[serde(default)]
     pub pid: Option<u32>,
     #[serde(default)]
     pub version: Option<String>,
@@ -754,12 +933,98 @@ impl Default for CoreStatus {
         Self {
             state: CoreState::Stopped,
             kind: default_core_kind(),
+            binary: None,
+            managed: default_core_managed(),
+            channel: default_update_channel(),
             pid: None,
             version: None,
             message: "core is stopped".to_string(),
             last_error: None,
         }
     }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CoreVersionInfo {
+    pub version: String,
+    pub path: String,
+    #[serde(default)]
+    pub active: bool,
+    #[serde(default)]
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CoreUpdateStatus {
+    #[serde(default)]
+    pub state: UpdateState,
+    #[serde(default)]
+    pub managed: bool,
+    #[serde(default)]
+    pub channel: String,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub binary: Option<String>,
+    #[serde(default)]
+    pub current_version: Option<String>,
+    #[serde(default)]
+    pub available_version: Option<String>,
+    #[serde(default)]
+    pub last_checked: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub versions: Vec<CoreVersionInfo>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CoreInstallRequest {
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub force: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CoreRollbackRequest {
+    #[serde(default)]
+    pub version: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TunPermissionStatus {
+    #[serde(default)]
+    pub binary: Option<String>,
+    #[serde(default)]
+    pub root: bool,
+    #[serde(default)]
+    pub cap_net_admin: bool,
+    #[serde(default)]
+    pub cap_net_raw: bool,
+    #[serde(default)]
+    pub supported: bool,
+    #[serde(default)]
+    pub command: Option<String>,
+    #[serde(default)]
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct OnboardingStep {
+    pub id: String,
+    pub title: String,
+    pub done: bool,
+    #[serde(default)]
+    pub hint: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct OnboardingStatus {
+    #[serde(default)]
+    pub completed: bool,
+    #[serde(default)]
+    pub steps: Vec<OnboardingStep>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -778,6 +1043,8 @@ pub struct DaemonStatus {
     pub last_error: Option<String>,
     #[serde(default)]
     pub last_apply: Option<ApplyReport>,
+    #[serde(default)]
+    pub onboarding: OnboardingStatus,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1072,6 +1339,55 @@ pub struct RuntimeConnections {
     pub memory: u64,
     #[serde(default)]
     pub connections: Vec<RuntimeConnection>,
+    #[serde(default)]
+    pub closed: Vec<RuntimeConnection>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RuntimeDelayRequest {
+    pub name: String,
+    #[serde(default)]
+    pub group: bool,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub timeout_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RuntimeDelayResult {
+    pub name: String,
+    #[serde(default)]
+    pub delay: u64,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RuntimeProvider {
+    pub name: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub vehicle_type: String,
+    #[serde(default)]
+    pub updated_at: Option<String>,
+    #[serde(default)]
+    pub item_count: usize,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RuntimeProviders {
+    #[serde(default)]
+    pub proxies: Vec<RuntimeProvider>,
+    #[serde(default)]
+    pub rules: Vec<RuntimeProvider>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RuntimeProviderRefreshRequest {
+    pub kind: String,
+    pub name: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -1176,6 +1492,31 @@ pub struct ProfileContent {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProfileImportRequest {
+    #[serde(default)]
+    pub name: Option<String>,
+    pub url: String,
+    #[serde(default)]
+    pub interval_minutes: Option<u64>,
+    #[serde(default = "default_true")]
+    pub select: bool,
+    #[serde(default)]
+    pub start_core: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProfileImportResult {
+    pub profile: Profile,
+    pub update: SubscriptionUpdateResult,
+    #[serde(default)]
+    pub selected: bool,
+    #[serde(default)]
+    pub core_started: bool,
+    #[serde(default)]
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RulesUpdateRequest {
     pub rules: Vec<Rule>,
 }
@@ -1255,4 +1596,37 @@ pub struct HelperStatus {
     pub tun_supported: bool,
     pub system_proxy_supported: bool,
     pub message: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GeoFileInfo {
+    pub name: String,
+    pub path: String,
+    #[serde(default)]
+    pub present: bool,
+    #[serde(default)]
+    pub size: u64,
+    #[serde(default)]
+    pub updated_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub backup: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GeoStatus {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub all_present: bool,
+    #[serde(default)]
+    pub files: Vec<GeoFileInfo>,
+    #[serde(default)]
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GeoUpdateResult {
+    pub status: GeoStatus,
+    #[serde(default)]
+    pub updated: Vec<String>,
 }
