@@ -1,9 +1,13 @@
+import { useEffect, useState } from "react";
+import { api } from "../api/client";
 import type {
   AppConfig,
   DaemonEvent,
   DaemonStatus,
   HelperStatus,
   Profile,
+  RuntimeConnections,
+  RuntimeHealth,
   UpdateStatus,
 } from "../api/types";
 import {
@@ -20,6 +24,13 @@ import {
   formatDate,
   formatUptime,
 } from "../format";
+
+function formatBytes(bytes: number) {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+  const index = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
+  return `${(bytes / 1024 ** index).toFixed(index === 0 ? 0 : 1)} ${units[index]}`;
+}
 
 export function StatusPage({
   status,
@@ -40,6 +51,32 @@ export function StatusPage({
   busy: boolean;
   onCore: (action: "start" | "stop" | "reload") => Promise<void>;
 }) {
+  const [runtimeHealth, setRuntimeHealth] = useState<RuntimeHealth | null>(null);
+  const [runtimeConnections, setRuntimeConnections] =
+    useState<RuntimeConnections | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    async function loadRuntime() {
+      try {
+        const health = await api.runtimeHealth();
+        if (!cancelled) setRuntimeHealth(health);
+        if (health.ready) {
+          const connections = await api.runtimeConnections();
+          if (!cancelled) setRuntimeConnections(connections);
+        }
+      } catch {
+        if (!cancelled) setRuntimeConnections(null);
+      }
+    }
+    void loadRuntime();
+    const timer = window.setInterval(() => void loadRuntime(), 5000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, []);
+
   if (!status) {
     return (
       <Card>
@@ -86,6 +123,10 @@ export function StatusPage({
             {status.core.pid ? ` · pid ${status.core.pid}` : ""}
           </span>
           <span className="stat-note">{status.core.message || "—"}</span>
+          <span className="stat-note mono truncate">
+            {status.core.binary ?? "binary not resolved"} ·{" "}
+            {status.core.managed ? status.core.channel : "external"}
+          </span>
         </Card>
 
         <Card className="stat-card">
@@ -105,7 +146,49 @@ export function StatusPage({
             update: {updateStatus ? updateStatus.state : "unknown"}
           </span>
         </Card>
+
+        <Card className="stat-card">
+          <span className="stat-label">Runtime</span>
+          <strong className="stat-value">
+            {runtimeHealth?.ready ? runtimeHealth.version ?? "ready" : "offline"}
+          </strong>
+          <span className="stat-note">
+            {runtimeConnections?.connections.length ?? 0} connections · ↓{" "}
+            {formatBytes(runtimeConnections?.downloadTotal ?? 0)} · ↑{" "}
+            {formatBytes(runtimeConnections?.uploadTotal ?? 0)}
+          </span>
+          <span className="stat-note">
+            TUN {config?.tun.enabled ? "on" : "off"} ·{" "}
+            {runtimeHealth?.mode ?? "mode unknown"}
+          </span>
+        </Card>
       </div>
+
+      <Card
+        actions={
+          <Badge tone={status.onboarding.completed ? "success" : "warning"}>
+            {status.onboarding.steps.filter((step) => step.done).length}/
+            {status.onboarding.steps.length}
+          </Badge>
+        }
+        icon="activity"
+        subtitle="新机器按顺序完成内核与订阅后即可启动代理。"
+        title="首次启动"
+      >
+        <div className="onboarding-list">
+          {status.onboarding.steps.map((step, index) => (
+            <div className="onboarding-step" key={step.id}>
+              <Badge tone={step.done ? "success" : "warning"}>
+                {step.done ? "done" : `step ${index + 1}`}
+              </Badge>
+              <div>
+                <strong>{step.title}</strong>
+                <p className="muted">{step.hint}</p>
+              </div>
+            </div>
+          ))}
+        </div>
+      </Card>
 
       <div className="two-column">
         <Card

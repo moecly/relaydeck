@@ -8,6 +8,8 @@ import {
 import type {
   AppConfig,
   CoreConfig,
+  DnsConfig,
+  GeoConfig,
   HelperStatus,
   NetworkConfig,
   SystemProxyConfig,
@@ -32,8 +34,22 @@ import {
   Toggle,
 } from "./primitives";
 import { SelectField } from "./SelectField";
+import {
+  CoreManagerCard,
+  DnsSettingsCard,
+  GeoSettingsCard,
+  TunPermissionCard,
+} from "./OutOfBoxSettings";
 
-type Section = "core" | "web" | "tun" | "proxy" | "webdav" | "updates";
+type Section =
+  | "core"
+  | "web"
+  | "tun"
+  | "proxy"
+  | "dns"
+  | "geo"
+  | "webdav"
+  | "updates";
 type ConfirmAction = "restore" | "rollback" | "reset" | null;
 
 const SECTION_LABELS: Record<Section, string> = {
@@ -41,6 +57,8 @@ const SECTION_LABELS: Record<Section, string> = {
   web: "WebUI",
   tun: "TUN",
   proxy: "系统代理",
+  dns: "DNS",
+  geo: "Geo",
   webdav: "WebDAV",
   updates: "自动更新",
 };
@@ -91,6 +109,8 @@ export function SettingsPage({
     JSON.stringify(config.network),
   );
   const tunDraft = useDraft<TunConfig>(config.tun, JSON.stringify(config.tun));
+  const dnsDraft = useDraft<DnsConfig>(config.dns, JSON.stringify(config.dns));
+  const geoDraft = useDraft<GeoConfig>(config.geo, JSON.stringify(config.geo));
   const proxyDraft = useDraft<SystemProxyConfig>(
     config.system_proxy,
     JSON.stringify(config.system_proxy),
@@ -117,10 +137,19 @@ export function SettingsPage({
   const webDirty = webDraft.dirty;
   const tunDirty = tunDraft.dirty;
   const proxyDirty = proxyDraft.dirty;
+  const dnsDirty = dnsDraft.dirty;
+  const geoDirty = geoDraft.dirty;
   const webdavDirty = webdavDraft.dirty;
   const updatesDirty = updatesDraft.dirty;
   const anyDirty =
-    coreDirty || webDirty || tunDirty || proxyDirty || webdavDirty || updatesDirty;
+    coreDirty ||
+    webDirty ||
+    tunDirty ||
+    proxyDirty ||
+    dnsDirty ||
+    geoDirty ||
+    webdavDirty ||
+    updatesDirty;
   const actionBusy = action !== null || saving !== null;
 
   useEffect(() => {
@@ -153,6 +182,8 @@ export function SettingsPage({
     webDraft.reset();
     tunDraft.reset();
     resetProxy();
+    dnsDraft.reset();
+    geoDraft.reset();
     webdavDraft.reset();
     updatesDraft.reset();
     setSaveError(null);
@@ -177,8 +208,16 @@ export function SettingsPage({
     let currentSection: Section = "core";
     let effectsNote = "";
     try {
-      if (coreDirty || webDirty || updatesDirty) {
-        currentSection = coreDirty ? "core" : webDirty ? "web" : "updates";
+      if (coreDirty || webDirty || updatesDirty || dnsDirty || geoDirty) {
+        currentSection = coreDirty
+          ? "core"
+          : webDirty
+            ? "web"
+            : dnsDirty
+              ? "dns"
+              : geoDirty
+                ? "geo"
+                : "updates";
         const latest = await api.config();
         const next: AppConfig = { ...latest };
         if (coreDirty) {
@@ -187,6 +226,8 @@ export function SettingsPage({
         }
         if (webDirty) next.web = webDraft.value;
         if (updatesDirty) next.updates = updatesDraft.value;
+        if (dnsDirty) next.dns = dnsDraft.value;
+        if (geoDirty) next.geo = geoDraft.value;
         const result = await api.updateConfig(next);
         const applied = result.applied.length
           ? `；已应用 ${result.applied.join("、")}`
@@ -207,6 +248,14 @@ export function SettingsPage({
         if (updatesDirty) {
           updatesDraft.markSaved(updatesDraft.value);
           completed.push(SECTION_LABELS.updates);
+        }
+        if (dnsDirty) {
+          dnsDraft.markSaved(dnsDraft.value);
+          completed.push(SECTION_LABELS.dns);
+        }
+        if (geoDirty) {
+          geoDraft.markSaved(geoDraft.value);
+          completed.push(SECTION_LABELS.geo);
         }
       }
 
@@ -348,6 +397,8 @@ export function SettingsPage({
     webDirty && SECTION_LABELS.web,
     tunDirty && SECTION_LABELS.tun,
     proxyDirty && SECTION_LABELS.proxy,
+    dnsDirty && SECTION_LABELS.dns,
+    geoDirty && SECTION_LABELS.geo,
     webdavDirty && SECTION_LABELS.webdav,
     updatesDirty && SECTION_LABELS.updates,
   ].filter((value): value is string => Boolean(value));
@@ -464,6 +515,50 @@ export function SettingsPage({
                 value={coreDraft.value.binary}
               />
             </Field>
+            <Toggle
+              checked={coreDraft.value.managed}
+              label="使用托管内核"
+              onChange={(checked) =>
+                coreDraft.update((current) => ({ ...current, managed: checked }))
+              }
+            />
+            <Field htmlFor="settings-core-channel" label="内核通道">
+              <SelectField
+                id="settings-core-channel"
+                onChange={(value) =>
+                  coreDraft.update((current) => ({ ...current, channel: value }))
+                }
+                options={[
+                  { value: "stable", label: "stable" },
+                  { value: "beta", label: "beta" },
+                ]}
+                value={coreDraft.value.channel}
+              />
+            </Field>
+            <Field
+              hint="留空使用 mihomo GitHub release；自定义 manifest 需包含 version/assets/sha256。"
+              htmlFor="settings-core-manifest"
+              label="内核 manifest URL"
+            >
+              <input
+                className="input mono"
+                id="settings-core-manifest"
+                onChange={(event) =>
+                  coreDraft.update((current) => ({
+                    ...current,
+                    manifest_url: event.target.value,
+                  }))
+                }
+                value={coreDraft.value.manifest_url}
+              />
+            </Field>
+            <Toggle
+              checked={coreDraft.value.auto_install}
+              label="显式启动时自动安装缺失内核"
+              onChange={(checked) =>
+                coreDraft.update((current) => ({ ...current, auto_install: checked }))
+              }
+            />
             <Field htmlFor="settings-api-host" label="API host">
               <input
                 className="input mono"
@@ -503,6 +598,34 @@ export function SettingsPage({
                   }))
                 }
                 value={networkDraft.value.mixed_port}
+              />
+            </Field>
+            <Field htmlFor="settings-socks-port" label="SOCKS port">
+              <input
+                className="input mono"
+                id="settings-socks-port"
+                type="number"
+                onChange={(event) =>
+                  networkDraft.update((current) => ({
+                    ...current,
+                    socks_port: Number(event.target.value),
+                  }))
+                }
+                value={networkDraft.value.socks_port}
+              />
+            </Field>
+            <Field htmlFor="settings-http-port" label="HTTP port">
+              <input
+                className="input mono"
+                id="settings-http-port"
+                type="number"
+                onChange={(event) =>
+                  networkDraft.update((current) => ({
+                    ...current,
+                    http_port: Number(event.target.value),
+                  }))
+                }
+                value={networkDraft.value.http_port}
               />
             </Field>
             <Field htmlFor="settings-mode" label="Mode">
@@ -586,9 +709,42 @@ export function SettingsPage({
                 networkDraft.update((current) => ({ ...current, allow_lan: checked }))
               }
             />
+            <Toggle
+              checked={networkDraft.value.ipv6}
+              label="启用 IPv6"
+              onChange={(checked) =>
+                networkDraft.update((current) => ({ ...current, ipv6: checked }))
+              }
+            />
+            <Toggle
+              checked={networkDraft.value.unified_delay}
+              label="unified-delay"
+              onChange={(checked) =>
+                networkDraft.update((current) => ({
+                  ...current,
+                  unified_delay: checked,
+                }))
+              }
+            />
+            <Toggle
+              checked={networkDraft.value.external_controller}
+              label="启用 external-controller"
+              onChange={(checked) =>
+                networkDraft.update((current) => ({
+                  ...current,
+                  external_controller: checked,
+                }))
+              }
+            />
           </div>
         </fieldset>
       </Card>
+
+      <CoreManagerCard
+        config={config}
+        onNotice={onNotice}
+        onRefresh={onRefresh}
+      />
 
       <Card
         actions={
@@ -967,6 +1123,26 @@ export function SettingsPage({
           </fieldset>
         </Card>
       </div>
+
+      <TunPermissionCard onError={onError} onNotice={onNotice} />
+
+      <DnsSettingsCard
+        dirty={dnsDirty}
+        disabled={saving === "all"}
+        onChange={dnsDraft.update}
+        onReset={dnsDraft.reset}
+        value={dnsDraft.value}
+      />
+
+      <GeoSettingsCard
+        dirty={geoDirty}
+        disabled={saving === "all"}
+        onChange={geoDraft.update}
+        onError={onError}
+        onNotice={onNotice}
+        onReset={geoDraft.reset}
+        value={geoDraft.value}
+      />
 
       <Card
         actions={

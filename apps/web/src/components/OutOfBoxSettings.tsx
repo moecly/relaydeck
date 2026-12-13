@@ -1,0 +1,853 @@
+import { useEffect, useState } from "react";
+import { api } from "../api/client";
+import type {
+  AppConfig,
+  CoreUpdateStatus,
+  DnsConfig,
+  GeoConfig,
+  GeoStatus,
+  TunPermissionStatus,
+} from "../api/types";
+import { errorMessage } from "../format";
+import { Icon } from "./icons";
+import {
+  Badge,
+  Banner,
+  Button,
+  Card,
+  Field,
+  Toggle,
+} from "./primitives";
+import { SelectField } from "./SelectField";
+
+function coreStateTone(state: CoreUpdateStatus["state"]) {
+  if (state === "failed") return "danger" as const;
+  if (state === "available") return "warning" as const;
+  if (state === "up_to_date" || state === "ready") return "success" as const;
+  return "neutral" as const;
+}
+
+export function CoreManagerCard({
+  config,
+  onRefresh,
+  onNotice,
+}: {
+  config: AppConfig;
+  onRefresh: () => Promise<void>;
+  onNotice: (message: string) => void;
+}) {
+  const [status, setStatus] = useState<CoreUpdateStatus | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  async function load() {
+    try {
+      setStatus(await api.coreUpdateStatus());
+      setError(null);
+    } catch (nextError) {
+      setError(errorMessage(nextError));
+    }
+  }
+
+  useEffect(() => {
+    void load();
+  }, []);
+
+  async function check() {
+    setBusy("check");
+    setError(null);
+    try {
+      const next = await api.checkCoreUpdate();
+      setStatus(next);
+      onNotice(
+        next.available_version
+          ? `可用内核版本 ${next.available_version}`
+          : "内核检查完成",
+      );
+    } catch (nextError) {
+      setError(errorMessage(nextError));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function install(force: boolean) {
+    setBusy(force ? "reinstall" : "install");
+    setError(null);
+    try {
+      const next = await api.installCore({ version: null, force });
+      setStatus(next);
+      await onRefresh();
+      onNotice(`内核已安装：${next.current_version ?? "unknown"}`);
+    } catch (nextError) {
+      setError(errorMessage(nextError));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function rollback() {
+    setBusy("rollback");
+    setError(null);
+    try {
+      const next = await api.rollbackCore({ version: null });
+      setStatus(next);
+      await onRefresh();
+      onNotice(`内核已回滚：${next.current_version ?? "unknown"}`);
+    } catch (nextError) {
+      setError(errorMessage(nextError));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  const hasRollback = (status?.versions.length ?? 0) > 1;
+
+  return (
+    <Card
+      actions={
+        <div className="button-row">
+          <Badge tone={coreStateTone(status?.state ?? "idle")}>
+            {status?.state ?? "idle"}
+          </Badge>
+          <Button
+            disabled={busy !== null}
+            icon={<Icon name="refresh" size={14} />}
+            onClick={() => void check()}
+            size="sm"
+            variant="secondary"
+          >
+            检查更新
+          </Button>
+        </div>
+      }
+      icon="download"
+      subtitle="运行时下载并校验 mihomo；仓库和安装包不携带 GPL 二进制。默认 stable。"
+      title="托管内核"
+    >
+      {error && (
+        <Banner onDismiss={() => setError(null)} title="内核操作失败" tone="danger">
+          {error}
+        </Banner>
+      )}
+      <dl className="kv">
+        <div>
+          <dt>source</dt>
+          <dd>
+            <Badge tone={status?.source === "managed" ? "success" : "neutral"}>
+              {status?.source ?? "unknown"}
+            </Badge>
+          </dd>
+        </div>
+        <div>
+          <dt>current</dt>
+          <dd className="mono">{status?.current_version ?? "未安装"}</dd>
+        </div>
+        <div>
+          <dt>available</dt>
+          <dd className="mono">{status?.available_version ?? "—"}</dd>
+        </div>
+        <div>
+          <dt>binary</dt>
+          <dd className="mono truncate">{status?.binary ?? "—"}</dd>
+        </div>
+        <div>
+          <dt>managed</dt>
+          <dd>{config.core.managed ? "on" : "off"} · {config.core.channel}</dd>
+        </div>
+        <div>
+          <dt>last check</dt>
+          <dd>{status?.last_checked ?? "—"}</dd>
+        </div>
+      </dl>
+      <div className="button-row">
+        <Button
+          disabled={busy !== null || !config.core.managed}
+          loading={busy === "install"}
+          onClick={() => void install(false)}
+          size="sm"
+          variant="primary"
+        >
+          {status?.current_version ? "安装 / 更新" : "安装 stable"}
+        </Button>
+        <Button
+          disabled={busy !== null || !config.core.managed}
+          loading={busy === "reinstall"}
+          onClick={() => void install(true)}
+          size="sm"
+          variant="secondary"
+        >
+          强制重装
+        </Button>
+        <Button
+          disabled={busy !== null || !hasRollback}
+          loading={busy === "rollback"}
+          onClick={() => void rollback()}
+          size="sm"
+          variant="secondary"
+        >
+          回滚上一版本
+        </Button>
+      </div>
+      {!config.core.managed && (
+        <p className="section-note">
+          当前关闭了 managed；请在 Core 与网络分区启用托管内核，或使用外部 binary。
+        </p>
+      )}
+      {status && status.versions.length > 0 && (
+        <div className="table-wrap">
+          <table className="data-table">
+            <thead>
+              <tr>
+                <th>版本</th>
+                <th>大小</th>
+                <th>状态</th>
+                <th>路径</th>
+              </tr>
+            </thead>
+            <tbody>
+              {status.versions.map((version) => (
+                <tr key={version.version}>
+                  <td className="mono">{version.version}</td>
+                  <td className="mono">{formatSize(version.size)}</td>
+                  <td>
+                    <Badge tone={version.active ? "success" : "neutral"}>
+                      {version.active ? "active" : "installed"}
+                    </Badge>
+                  </td>
+                  <td className="mono truncate">{version.path}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </Card>
+  );
+}
+
+export function TunPermissionCard({
+  onError,
+  onNotice,
+}: {
+  onError: (message: string) => void;
+  onNotice: (message: string) => void;
+}) {
+  const [status, setStatus] = useState<TunPermissionStatus | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  async function load() {
+    setBusy(true);
+    try {
+      setStatus(await api.tunPermission());
+    } catch (error) {
+      onError(errorMessage(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  useEffect(() => {
+    void load();
+  }, []);
+
+  async function copy() {
+    if (!status?.command) return;
+    try {
+      await navigator.clipboard.writeText(status.command);
+      onNotice("授权命令已复制");
+    } catch (error) {
+      onError(errorMessage(error));
+    }
+  }
+
+  const ready =
+    status?.root || (status?.cap_net_admin && status?.cap_net_raw);
+
+  return (
+    <Card
+      actions={
+        <Button
+          disabled={busy}
+          icon={<Icon name="refresh" size={14} />}
+          loading={busy}
+          onClick={() => void load()}
+          size="sm"
+          variant="secondary"
+        >
+          重新检测
+        </Button>
+      }
+      icon="shield"
+      subtitle="daemon 不自动提权；只展示固定 setcap 命令，由用户确认执行。"
+      title="TUN 按需授权"
+    >
+      <div className="section-toggle-head">
+        <Badge tone={ready ? "success" : "warning"}>
+          {ready ? "capability ready" : "authorization required"}
+        </Badge>
+        <span className="muted">{status?.message ?? "检测中…"}</span>
+      </div>
+      <dl className="kv">
+        <div>
+          <dt>binary</dt>
+          <dd className="mono truncate">{status?.binary ?? "未安装"}</dd>
+        </div>
+        <div>
+          <dt>CAP_NET_ADMIN</dt>
+          <dd>{status?.cap_net_admin ? "yes" : "no"}</dd>
+        </div>
+        <div>
+          <dt>CAP_NET_RAW</dt>
+          <dd>{status?.cap_net_raw ? "yes" : "no"}</dd>
+        </div>
+        <div>
+          <dt>root</dt>
+          <dd>{status?.root ? "yes" : "no"}</dd>
+        </div>
+      </dl>
+      {status?.command && (
+        <>
+          <pre className="mono command-block">{status.command}</pre>
+          <div className="button-row">
+            <Button onClick={() => void copy()} size="sm" variant="secondary">
+              复制命令
+            </Button>
+          </div>
+          <p className="section-note">
+            在终端执行后点击“重新检测”。授权只作用于当前 mihomo 二进制；升级内核后需要重新执行。
+          </p>
+        </>
+      )}
+    </Card>
+  );
+}
+
+function StringListEditor({
+  values,
+  onChange,
+  placeholder,
+  addLabel,
+}: {
+  values: string[];
+  onChange: (values: string[]) => void;
+  placeholder?: string;
+  addLabel: string;
+}) {
+  return (
+    <div className="list-editor">
+      {values.map((value, index) => (
+        <div className="list-editor-row" key={index}>
+          <input
+            className="input mono"
+            onChange={(event) =>
+              onChange(
+                values.map((item, itemIndex) =>
+                  itemIndex === index ? event.target.value : item,
+                ),
+              )
+            }
+            placeholder={placeholder}
+            value={value}
+          />
+          <Button
+            onClick={() => onChange(values.filter((_, itemIndex) => itemIndex !== index))}
+            size="sm"
+            variant="ghost"
+          >
+            删除
+          </Button>
+        </div>
+      ))}
+      <Button
+        onClick={() => onChange([...values, ""])}
+        size="sm"
+        variant="secondary"
+      >
+        {addLabel}
+      </Button>
+    </div>
+  );
+}
+
+export function DnsSettingsCard({
+  value,
+  dirty,
+  disabled,
+  onReset,
+  onChange,
+}: {
+  value: DnsConfig;
+  dirty: boolean;
+  disabled: boolean;
+  onReset: () => void;
+  onChange: (updater: (current: DnsConfig) => DnsConfig) => void;
+}) {
+  const [policyText, setPolicyText] = useState(() =>
+    formatPolicy(value.nameserver_policy),
+  );
+
+  useEffect(() => {
+    setPolicyText(formatPolicy(value.nameserver_policy));
+  }, [value.nameserver_policy]);
+
+  function commitPolicy(text: string) {
+    setPolicyText(text);
+    onChange((current) => ({
+      ...current,
+      nameserver_policy: parsePolicy(text),
+    }));
+  }
+
+  return (
+    <Card
+      actions={
+        <div className="button-row">
+          <Badge tone={dirty ? "warning" : "neutral"}>
+            {dirty ? "unsaved" : "saved"}
+          </Badge>
+          <Button disabled={!dirty || disabled} onClick={onReset} size="sm" variant="secondary">
+            重置
+          </Button>
+        </div>
+      }
+      icon="server"
+      subtitle="关闭时保留 profile 原有 DNS；启用后由 daemon 在 Merge/Script 之后覆盖。"
+      title="DNS"
+    >
+      <div className="section-toggle-head">
+        <Toggle
+          checked={value.enabled}
+          label="接管 DNS"
+          onChange={(checked) =>
+            onChange((current) => ({ ...current, enabled: checked }))
+          }
+        />
+        <Badge tone={value.enabled ? "success" : "neutral"}>
+          {value.enabled ? "managed" : "profile"}
+        </Badge>
+      </div>
+      <fieldset className="settings-fieldset" disabled={disabled}>
+        <div className="form-grid three">
+          <Field htmlFor="settings-dns-listen" label="Listen">
+            <input
+              className="input mono"
+              id="settings-dns-listen"
+              onChange={(event) =>
+                onChange((current) => ({ ...current, listen: event.target.value }))
+              }
+              value={value.listen}
+            />
+          </Field>
+          <Field htmlFor="settings-dns-mode" label="Enhanced mode">
+            <SelectField
+              id="settings-dns-mode"
+              onChange={(next) =>
+                onChange((current) => ({ ...current, enhanced_mode: next }))
+              }
+              options={[
+                { value: "fake-ip", label: "fake-ip" },
+                { value: "redir-host", label: "redir-host" },
+              ]}
+              value={value.enhanced_mode}
+            />
+          </Field>
+          <Field htmlFor="settings-dns-range" label="Fake-IP range">
+            <input
+              className="input mono"
+              id="settings-dns-range"
+              onChange={(event) =>
+                onChange((current) => ({
+                  ...current,
+                  fake_ip_range: event.target.value,
+                }))
+              }
+              value={value.fake_ip_range}
+            />
+          </Field>
+          <Toggle
+            checked={value.ipv6}
+            label="DNS IPv6"
+            onChange={(checked) => onChange((current) => ({ ...current, ipv6: checked }))}
+          />
+          <Toggle
+            checked={value.use_hosts}
+            label="使用 hosts"
+            onChange={(checked) =>
+              onChange((current) => ({ ...current, use_hosts: checked }))
+            }
+          />
+          <Toggle
+            checked={value.respect_rules}
+            label="遵循 rules"
+            onChange={(checked) =>
+              onChange((current) => ({ ...current, respect_rules: checked }))
+            }
+          />
+        </div>
+
+        <div className="form-grid">
+          <Field className="span-full" hint="每行一个服务器；daemon 会拒绝空列表。" label="Nameserver">
+            <StringListEditor
+              addLabel="添加 nameserver"
+              onChange={(values) =>
+                onChange((current) => ({ ...current, nameserver: values }))
+              }
+              placeholder="https://doh.example/dns-query"
+              values={value.nameserver}
+            />
+          </Field>
+          <Field className="span-full" label="Default nameserver">
+            <StringListEditor
+              addLabel="添加 default nameserver"
+              onChange={(values) =>
+                onChange((current) => ({ ...current, default_nameserver: values }))
+              }
+              placeholder="223.5.5.5"
+              values={value.default_nameserver}
+            />
+          </Field>
+          <Field className="span-full" label="Fallback">
+            <StringListEditor
+              addLabel="添加 fallback"
+              onChange={(values) =>
+                onChange((current) => ({ ...current, fallback: values }))
+              }
+              placeholder="tls://1.1.1.1:853"
+              values={value.fallback}
+            />
+          </Field>
+          <Field className="span-full" label="Fake-IP filter">
+            <StringListEditor
+              addLabel="添加过滤规则"
+              onChange={(values) =>
+                onChange((current) => ({ ...current, fake_ip_filter: values }))
+              }
+              placeholder="*.lan"
+              values={value.fake_ip_filter}
+            />
+          </Field>
+          <Field className="span-full" label="Proxy server nameserver">
+            <StringListEditor
+              addLabel="添加代理服务器 DNS"
+              onChange={(values) =>
+                onChange((current) => ({
+                  ...current,
+                  proxy_server_nameserver: values,
+                }))
+              }
+              placeholder="223.5.5.5"
+              values={value.proxy_server_nameserver}
+            />
+          </Field>
+        </div>
+
+        <div className="section-divider" />
+        <div className="form-grid three">
+          <Toggle
+            checked={value.fallback_filter.geoip}
+            label="fallback-filter geoip"
+            onChange={(checked) =>
+              onChange((current) => ({
+                ...current,
+                fallback_filter: { ...current.fallback_filter, geoip: checked },
+              }))
+            }
+          />
+          <Field htmlFor="settings-dns-geoip-code" label="GeoIP code">
+            <input
+              className="input mono"
+              id="settings-dns-geoip-code"
+              onChange={(event) =>
+                onChange((current) => ({
+                  ...current,
+                  fallback_filter: {
+                    ...current.fallback_filter,
+                    geoip_code: event.target.value,
+                  },
+                }))
+              }
+              value={value.fallback_filter.geoip_code}
+            />
+          </Field>
+        </div>
+        <div className="form-grid">
+          <Field className="span-full" label="fallback-filter ipcidr">
+            <StringListEditor
+              addLabel="添加 CIDR"
+              onChange={(values) =>
+                onChange((current) => ({
+                  ...current,
+                  fallback_filter: {
+                    ...current.fallback_filter,
+                    ipcidr: values,
+                  },
+                }))
+              }
+              placeholder="240.0.0.0/4"
+              values={value.fallback_filter.ipcidr}
+            />
+          </Field>
+          <Field className="span-full" label="fallback-filter domain">
+            <StringListEditor
+              addLabel="添加域名"
+              onChange={(values) =>
+                onChange((current) => ({
+                  ...current,
+                  fallback_filter: {
+                    ...current.fallback_filter,
+                    domain: values,
+                  },
+                }))
+              }
+              placeholder="+.example.com"
+              values={value.fallback_filter.domain}
+            />
+          </Field>
+          <Field
+            className="span-full"
+            hint="每行 domain=server1,server2；保存时由 daemon 校验。"
+            htmlFor="settings-dns-policy"
+            label="Nameserver policy"
+          >
+            <textarea
+              className="input mono textarea"
+              id="settings-dns-policy"
+              onBlur={(event) => commitPolicy(event.target.value)}
+              onChange={(event) => setPolicyText(event.target.value)}
+              rows={4}
+              value={policyText}
+            />
+          </Field>
+        </div>
+      </fieldset>
+    </Card>
+  );
+}
+
+export function GeoSettingsCard({
+  value,
+  dirty,
+  disabled,
+  onReset,
+  onChange,
+  onError,
+  onNotice,
+}: {
+  value: GeoConfig;
+  dirty: boolean;
+  disabled: boolean;
+  onReset: () => void;
+  onChange: (updater: (current: GeoConfig) => GeoConfig) => void;
+  onError: (message: string) => void;
+  onNotice: (message: string) => void;
+}) {
+  const [status, setStatus] = useState<GeoStatus | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  async function load() {
+    try {
+      setStatus(await api.geoStatus());
+    } catch (nextError) {
+      setError(errorMessage(nextError));
+    }
+  }
+
+  useEffect(() => {
+    void load();
+  }, []);
+
+  async function update() {
+    setBusy("update");
+    setError(null);
+    try {
+      const result = await api.updateGeo();
+      setStatus(result.status);
+      onNotice(`Geo 已更新：${result.updated.join("、")}`);
+    } catch (nextError) {
+      setError(errorMessage(nextError));
+      onError(errorMessage(nextError));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function rollback() {
+    setBusy("rollback");
+    setError(null);
+    try {
+      setStatus(await api.rollbackGeo());
+      onNotice("Geo 已回滚到上一份数据");
+    } catch (nextError) {
+      setError(errorMessage(nextError));
+      onError(errorMessage(nextError));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  return (
+    <Card
+      actions={
+        <div className="button-row">
+          <Badge tone={status?.all_present ? "success" : "warning"}>
+            {status?.all_present ? "ready" : "incomplete"}
+          </Badge>
+          <Button
+            disabled={!dirty || disabled}
+            onClick={onReset}
+            size="sm"
+            variant="secondary"
+          >
+            重置
+          </Button>
+          <Button disabled={busy !== null} onClick={() => void load()} size="sm" variant="secondary">
+            刷新状态
+          </Button>
+        </div>
+      }
+      icon="cloud"
+      subtitle="Geo 文件写入 mihomo -d home；关闭时不修改 profile 的 geodata 字段。"
+      title="Geo 数据"
+    >
+      {error && (
+        <Banner onDismiss={() => setError(null)} title="Geo 操作失败" tone="danger">
+          {error}
+        </Banner>
+      )}
+      <div className="section-toggle-head">
+        <Toggle
+          checked={value.enabled}
+          label="启用托管 Geo"
+          onChange={(checked) =>
+            onChange((current) => ({ ...current, enabled: checked }))
+          }
+        />
+        <Badge tone={status?.enabled ? "success" : "neutral"}>
+          {status?.message ?? "status unknown"}
+        </Badge>
+      </div>
+      <fieldset className="settings-fieldset" disabled={disabled}>
+        <div className="form-grid three">
+          <Field className="span-full" htmlFor="settings-geo-geoip" label="GeoIP URL">
+            <input
+              className="input mono"
+              id="settings-geo-geoip"
+              onChange={(event) =>
+                onChange((current) => ({ ...current, geoip_url: event.target.value }))
+              }
+              value={value.geoip_url}
+            />
+          </Field>
+          <Field className="span-full" htmlFor="settings-geo-geosite" label="GeoSite URL">
+            <input
+              className="input mono"
+              id="settings-geo-geosite"
+              onChange={(event) =>
+                onChange((current) => ({ ...current, geosite_url: event.target.value }))
+              }
+              value={value.geosite_url}
+            />
+          </Field>
+          <Field className="span-full" htmlFor="settings-geo-mmdb" label="Country MMDB URL">
+            <input
+              className="input mono"
+              id="settings-geo-mmdb"
+              onChange={(event) =>
+                onChange((current) => ({ ...current, mmdb_url: event.target.value }))
+              }
+              value={value.mmdb_url}
+            />
+          </Field>
+          <Field className="span-full" htmlFor="settings-geo-asn" label="ASN MMDB URL">
+            <input
+              className="input mono"
+              id="settings-geo-asn"
+              onChange={(event) =>
+                onChange((current) => ({ ...current, asn_url: event.target.value }))
+              }
+              value={value.asn_url}
+            />
+          </Field>
+        </div>
+      </fieldset>
+      <div className="button-row">
+        <Button
+          disabled={busy !== null || dirty || !value.enabled}
+          loading={busy === "update"}
+          onClick={() => void update()}
+          size="sm"
+          variant="primary"
+        >
+          下载并替换
+        </Button>
+        <Button
+          disabled={busy !== null || !status?.files.some((file) => file.backup)}
+          loading={busy === "rollback"}
+          onClick={() => void rollback()}
+          size="sm"
+          variant="secondary"
+        >
+          回滚 Geo
+        </Button>
+      </div>
+      {dirty && <p className="section-note">先保存 Geo 设置，再下载数据。</p>}
+      {status && status.files.length > 0 && (
+        <div className="table-wrap">
+          <table className="data-table">
+            <thead>
+              <tr>
+                <th>文件</th>
+                <th>状态</th>
+                <th>大小</th>
+                <th>备份</th>
+              </tr>
+            </thead>
+            <tbody>
+              {status.files.map((file) => (
+                <tr key={file.name}>
+                  <td className="mono">{file.name}</td>
+                  <td>
+                    <Badge tone={file.present ? "success" : "warning"}>
+                      {file.present ? "present" : "missing"}
+                    </Badge>
+                  </td>
+                  <td className="mono">{formatSize(file.size)}</td>
+                  <td>{file.backup ? "yes" : "no"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </Card>
+  );
+}
+
+function formatSize(bytes: number) {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  const units = ["B", "KiB", "MiB", "GiB"];
+  const index = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
+  return `${(bytes / 1024 ** index).toFixed(index === 0 ? 0 : 1)} ${units[index]}`;
+}
+
+function formatPolicy(policy: Record<string, string[]>) {
+  return Object.entries(policy)
+    .map(([domain, servers]) => `${domain}=${servers.join(",")}`)
+    .join("\n");
+}
+
+function parsePolicy(text: string) {
+  const policy: Record<string, string[]> = {};
+  for (const line of text.split("\n")) {
+    const [domain, servers] = line.split("=");
+    if (!domain?.trim() || !servers?.trim()) continue;
+    const values = servers
+      .split(",")
+      .map((value) => value.trim())
+      .filter(Boolean);
+    if (values.length > 0) policy[domain.trim()] = values;
+  }
+  return policy;
+}

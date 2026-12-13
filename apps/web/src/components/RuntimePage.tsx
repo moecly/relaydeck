@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../api/client";
 import type {
   AppConfig,
@@ -6,6 +6,7 @@ import type {
   RuntimeHealth,
   RuntimeLogEntry,
   RuntimeProxies,
+  RuntimeProviders,
   RuntimeTraffic,
 } from "../api/types";
 import { errorMessage } from "../format";
@@ -54,12 +55,23 @@ export function RuntimePage({
   const [health, setHealth] = useState<RuntimeHealth | null>(null);
   const [traffic, setTraffic] = useState<RuntimeTraffic>({ up: 0, down: 0 });
   const [logs, setLogs] = useState<RuntimeLogEntry[]>([]);
+  const [logsPaused, setLogsPaused] = useState(false);
+  const [logFilter, setLogFilter] = useState("");
   const [level, setLevel] = useState("info");
   const [mode, setMode] = useState(config.network.mode);
+  const [providers, setProviders] = useState<RuntimeProviders | null>(null);
+  const [delays, setDelays] = useState<Record<string, string>>({});
+  const [connectionQuery, setConnectionQuery] = useState("");
+  const [showClosed, setShowClosed] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [trafficLive, setTrafficLive] = useState(false);
   const [logsLive, setLogsLive] = useState(false);
+  const pausedRef = useRef(logsPaused);
+
+  useEffect(() => {
+    pausedRef.current = logsPaused;
+  }, [logsPaused]);
 
   const unavailable = health !== null && !health.ready;
 
@@ -73,12 +85,14 @@ export function RuntimePage({
         setError(nextHealth.error ?? "external-controller is not ready");
         return;
       }
-      const [nextProxies, nextConnections] = await Promise.all([
+      const [nextProxies, nextConnections, nextProviders] = await Promise.all([
         api.runtimeProxies(),
         api.runtimeConnections(),
+        api.runtimeProviders().catch(() => null),
       ]);
       setProxies(nextProxies);
       setConnections(nextConnections);
+      if (nextProviders) setProviders(nextProviders);
       setMode(nextProxies.mode);
       setError(null);
     } catch (nextError) {
@@ -103,7 +117,10 @@ export function RuntimePage({
     setLogs([]);
     void api.streamRuntimeLogs(
       level,
-      (entry) => setLogs((current) => [...current.slice(-299), entry]),
+      (entry) => {
+        if (pausedRef.current) return;
+        setLogs((current) => [...current.slice(-299), entry]);
+      },
       controller.signal,
       setLogsLive,
     );
@@ -165,6 +182,39 @@ export function RuntimePage({
     }
   }
 
+  async function testDelay(name: string, group: boolean) {
+    setBusy(`delay:${name}`);
+    try {
+      const result = await api.runtimeDelay({ name, group });
+      setDelays((current) => ({
+        ...current,
+        [name]: result.error ? `失败: ${result.error}` : `${result.delay} ms`,
+      }));
+      if (result.error) {
+        setError(result.error);
+      } else {
+        await load();
+      }
+    } catch (nextError) {
+      setError(errorMessage(nextError));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function refreshProvider(kind: string, name: string) {
+    setBusy(`provider:${kind}:${name}`);
+    try {
+      setProviders(await api.refreshRuntimeProvider({ kind, name }));
+      await load();
+      onNotice(`provider ${name} 已刷新`);
+    } catch (nextError) {
+      setError(errorMessage(nextError));
+    } finally {
+      setBusy(null);
+    }
+  }
+
   if (error && unavailable) {
     return (
       <Card>
@@ -187,6 +237,26 @@ export function RuntimePage({
 
   const visibleGroups = proxies?.groups.filter((group) => !group.hidden) ?? [];
   const activeConnections = connections?.connections ?? [];
+  const closedConnections = connections?.closed ?? [];
+  const query = connectionQuery.trim().toLowerCase();
+  const filteredConnections = activeConnections.filter((connection) =>
+    query.length === 0
+      ? true
+      : [
+          connection.metadata.host,
+          connection.metadata.destinationIp,
+          connection.rule,
+          connection.chains.join(" "),
+        ]
+          .join(" ")
+          .toLowerCase()
+          .includes(query),
+  );
+  const filteredLogs = logs.filter((entry) =>
+    logFilter.trim().length === 0
+      ? true
+      : entry.payload.toLowerCase().includes(logFilter.trim().toLowerCase()),
+  );
 
   return (
     <div className="page-stack">
@@ -276,7 +346,30 @@ export function RuntimePage({
                       <strong>{group.name}</strong>
                       <span className="muted"> {group.kind}</span>
                     </div>
-                    <Badge tone="info">{group.now ?? "—"}</Badge>
+                    <div className="button-row">
+                      {delays[group.name] && (
+                        <Badge tone="info">{delays[group.name]}</Badge>
+                      )}
+                      <Badge tone="info">{group.now ?? "—"}</Badge>
+                      <Button
+                        disabled={busy === `delay:${group.name}`}
+                        onClick={() => void testDelay(group.name, true)}
+                        size="sm"
+                        variant="secondary"
+                      >
+                        整组测速
+                      </Button>
+                      {group.now && (
+                        <Button
+                          disabled={busy === `delay:${group.now}`}
+                          onClick={() => void testDelay(group.now!, false)}
+                          size="sm"
+                          variant="secondary"
+                        >
+                          当前节点测速
+                        </Button>
+                      )}
+                    </div>
                   </header>
                   {selector ? (
                     <div className="chip-row">
@@ -285,29 +378,53 @@ export function RuntimePage({
                         const delay = node ? lastDelay(node.history) : undefined;
                         const current = group.now === member;
                         return (
-                          <button
-                            key={member}
-                            className={`chip ${current ? "chip-active" : ""}`}
-                            disabled={busy === `select:${group.name}:${member}`}
-                            onClick={() => void selectNode(group.name, member)}
-                            title={node?.type}
-                          >
-                            <span>{member}</span>
-                            {delay !== undefined && (
-                              <Badge tone={delayTone(delay)}>{delay} ms</Badge>
-                            )}
-                          </button>
+                          <span className="chip-wrap" key={member}>
+                            <button
+                              className={`chip ${current ? "chip-active" : ""}`}
+                              disabled={busy === `select:${group.name}:${member}`}
+                              onClick={() => void selectNode(group.name, member)}
+                              title={node?.type}
+                            >
+                              <span>{member}</span>
+                              {delay !== undefined && (
+                                <Badge tone={delayTone(delay)}>{delay} ms</Badge>
+                              )}
+                              {delays[member] && (
+                                <Badge tone="info">{delays[member]}</Badge>
+                              )}
+                            </button>
+                            <button
+                              className="chip-delay"
+                              disabled={busy === `delay:${member}`}
+                              onClick={() => void testDelay(member, false)}
+                              title={`测试 ${member} 延迟`}
+                            >
+                              ⚡
+                            </button>
+                          </span>
                         );
                       })}
                     </div>
                   ) : (
                     <div className="chip-row">
                       {group.members.slice(0, 40).map((member) => (
-                        <span
-                          className={`chip ${group.now === member ? "chip-active" : ""}`}
-                          key={member}
-                        >
-                          {member}
+                        <span className="chip-wrap" key={member}>
+                          <span
+                            className={`chip ${group.now === member ? "chip-active" : ""}`}
+                          >
+                            {member}
+                            {delays[member] && (
+                              <Badge tone="info">{delays[member]}</Badge>
+                            )}
+                          </span>
+                          <button
+                            className="chip-delay"
+                            disabled={busy === `delay:${member}`}
+                            onClick={() => void testDelay(member, false)}
+                            title={`测试 ${member} 延迟`}
+                          >
+                            ⚡
+                          </button>
                         </span>
                       ))}
                       {group.members.length > 40 && (
@@ -323,20 +440,88 @@ export function RuntimePage({
       </Card>
 
       <Card
+        actions={<Badge tone="neutral">{(providers?.proxies.length ?? 0) + (providers?.rules.length ?? 0)} 个</Badge>}
+        icon="cloud"
+        subtitle="provider 内容由 mihomo 管理；daemon 只列出元数据并触发刷新。"
+        title="Provider"
+      >
+        {!providers || (providers.proxies.length === 0 && providers.rules.length === 0) ? (
+          <EmptyState title="没有 provider" hint="配置 proxy-providers 或 rule-providers 后会显示。" />
+        ) : (
+          <div className="table-wrap">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>类型</th>
+                  <th>名称</th>
+                  <th>vehicle</th>
+                  <th>条目</th>
+                  <th>更新时间</th>
+                  <th />
+                </tr>
+              </thead>
+              <tbody>
+                {[...providers.proxies, ...providers.rules].map((provider) => (
+                  <tr key={`${provider.kind}:${provider.name}`}>
+                    <td>
+                      <Badge tone={provider.kind === "proxy" ? "info" : "neutral"}>
+                        {provider.kind}
+                      </Badge>
+                    </td>
+                    <td className="mono">{provider.name}</td>
+                    <td className="mono">{provider.vehicle_type || "—"}</td>
+                    <td className="mono">{provider.item_count}</td>
+                    <td className="mono">{provider.updated_at ?? "—"}</td>
+                    <td>
+                      <Button
+                        disabled={busy === `provider:${provider.kind}:${provider.name}`}
+                        onClick={() =>
+                          void refreshProvider(provider.kind, provider.name)
+                        }
+                        size="sm"
+                        variant="secondary"
+                      >
+                        刷新
+                      </Button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+
+      <Card
         title="连接"
         subtitle="关闭连接会直接作用于 mihomo；失败只影响该条操作。"
         actions={
-          <Button
-            disabled={busy === "close-all" || activeConnections.length === 0}
-            onClick={() => void closeAll()}
-            size="sm"
-            variant="danger"
-          >
-            关闭全部
-          </Button>
+          <div className="button-row">
+            <input
+              className="input input-compact"
+              onChange={(event) => setConnectionQuery(event.target.value)}
+              placeholder="搜索 host / rule / chain"
+              value={connectionQuery}
+            />
+            <Button
+              onClick={() => setShowClosed((current) => !current)}
+              size="sm"
+              variant={showClosed ? "primary" : "secondary"}
+            >
+              历史 {closedConnections.length}
+            </Button>
+            <Button
+              disabled={busy === "close-all" || activeConnections.length === 0}
+              onClick={() => void closeAll()}
+              size="sm"
+              variant="danger"
+            >
+              关闭全部
+            </Button>
+          </div>
         }
       >
-        {activeConnections.length === 0 ? (
+        {filteredConnections.length === 0 ? (
           <EmptyState title="没有活动连接" hint="产生代理流量后会出现在这里。" />
         ) : (
           <div className="table-wrap">
@@ -351,7 +536,7 @@ export function RuntimePage({
                 </tr>
               </thead>
               <tbody>
-                {activeConnections.map((connection) => (
+                {filteredConnections.map((connection) => (
                   <tr key={connection.id}>
                     <td>
                       <strong>
@@ -388,33 +573,109 @@ export function RuntimePage({
             </table>
           </div>
         )}
+        {showClosed && (
+          <>
+            <div className="section-divider" />
+            {closedConnections.length === 0 ? (
+              <EmptyState
+                title="没有连接历史"
+                hint="daemon 会在轮询快照时保留最近 200 条已关闭连接。"
+              />
+            ) : (
+              <div className="table-wrap">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>目标</th>
+                      <th>链路</th>
+                      <th>规则</th>
+                      <th>流量</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {closedConnections
+                      .filter((connection) =>
+                        query.length === 0
+                          ? true
+                          : [
+                              connection.metadata.host,
+                              connection.metadata.destinationIp,
+                              connection.rule,
+                              connection.chains.join(" "),
+                            ]
+                              .join(" ")
+                              .toLowerCase()
+                              .includes(query),
+                      )
+                      .map((connection) => (
+                        <tr key={`closed:${connection.id}`}>
+                          <td>
+                            <strong>
+                              {connection.metadata.host ||
+                                `${connection.metadata.destinationIp}:${connection.metadata.destinationPort}`}
+                            </strong>
+                          </td>
+                          <td className="mono">
+                            {connection.chains.join(" → ") || "DIRECT"}
+                          </td>
+                          <td className="mono">{connection.rule || "—"}</td>
+                          <td className="mono">
+                            ↓ {formatBytes(connection.download)} · ↑{" "}
+                            {formatBytes(connection.upload)}
+                          </td>
+                        </tr>
+                      ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </>
+        )}
       </Card>
 
       <Card
         title="内核日志"
         subtitle="通过 mihomo /logs WebSocket 转发；只保留本页面最近 300 条。"
         actions={
-          <select
-            className="input input-compact"
-            value={level}
-            onChange={(event) => setLevel(event.target.value)}
-          >
-            <option value="error">error</option>
-            <option value="warning">warning</option>
-            <option value="info">info</option>
-            <option value="debug">debug</option>
-          </select>
+          <div className="button-row">
+            <input
+              className="input input-compact"
+              onChange={(event) => setLogFilter(event.target.value)}
+              placeholder="过滤日志"
+              value={logFilter}
+            />
+            <Button
+              onClick={() => setLogsPaused((current) => !current)}
+              size="sm"
+              variant={logsPaused ? "primary" : "secondary"}
+            >
+              {logsPaused ? "继续" : "暂停"}
+            </Button>
+            <Button onClick={() => setLogs([])} size="sm" variant="secondary">
+              清空
+            </Button>
+            <select
+              className="input input-compact"
+              value={level}
+              onChange={(event) => setLevel(event.target.value)}
+            >
+              <option value="error">error</option>
+              <option value="warning">warning</option>
+              <option value="info">info</option>
+              <option value="debug">debug</option>
+            </select>
+          </div>
         }
       >
-        {logs.length === 0 ? (
+        {filteredLogs.length === 0 ? (
           <EmptyState title="还没有日志" hint="mihomo 产生日志后会实时显示。" />
         ) : (
           <ul className="log-list">
-            {logs
+            {filteredLogs
               .slice()
               .reverse()
               .map((entry, index) => (
-                <li key={`${logs.length - index}-${entry.payload.slice(0, 16)}`}>
+                <li key={`${filteredLogs.length - index}-${entry.payload.slice(0, 16)}`}>
                   <Badge
                     tone={
                       entry.type === "error"

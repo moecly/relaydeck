@@ -2,28 +2,40 @@ import type {
   ApiErrorBody,
   AppConfig,
   ConfigUpdateResult,
+  CoreInstallRequest,
+  CoreRollbackRequest,
   CoreStatus,
+  CoreUpdateStatus,
   DaemonEvent,
   DaemonStatus,
   HelperStatus,
+  GeoStatus,
+  GeoUpdateResult,
   Profile,
   ProfileContent,
   ProfileCreateRequest,
+  ProfileImportRequest,
+  ProfileImportResult,
   ProfileUpdateRequest,
   RenderResult,
   Rule,
   RuntimeCloseResult,
   RuntimeConnections,
+  RuntimeDelayRequest,
+  RuntimeDelayResult,
   RuntimeHealth,
   RuntimeLogEntry,
   RuntimeMode,
   RuntimeProxies,
+  RuntimeProviderRefreshRequest,
+  RuntimeProviders,
   RuntimeSelectionResult,
   RuntimeTraffic,
   RuntimeVersion,
   SubscriptionUpdateResult,
   SystemProxyConfig,
   TunConfig,
+  TunPermissionStatus,
   UpdateStatus,
   WebDavConfig,
 } from "./types";
@@ -182,6 +194,13 @@ class ApiClient {
     });
   }
 
+  importProfile(request: ProfileImportRequest) {
+    return this.request<ProfileImportResult>("/api/v1/profiles/import", {
+      method: "POST",
+      body: JSON.stringify(request),
+    });
+  }
+
   deleteProfile(id: string) {
     return this.request<void>(`/api/v1/profiles/${encodeURIComponent(id)}`, {
       method: "DELETE",
@@ -261,6 +280,35 @@ class ApiClient {
     });
   }
 
+  coreUpdateStatus() {
+    return this.request<CoreUpdateStatus>("/api/v1/core/update");
+  }
+
+  checkCoreUpdate() {
+    return this.request<CoreUpdateStatus>("/api/v1/core/update/check", {
+      method: "POST",
+      body: JSON.stringify({}),
+    });
+  }
+
+  installCore(request: CoreInstallRequest) {
+    return this.request<CoreUpdateStatus>("/api/v1/core/install", {
+      method: "POST",
+      body: JSON.stringify(request),
+    });
+  }
+
+  rollbackCore(request: CoreRollbackRequest) {
+    return this.request<CoreUpdateStatus>("/api/v1/core/rollback", {
+      method: "POST",
+      body: JSON.stringify(request),
+    });
+  }
+
+  tunPermission() {
+    return this.request<TunPermissionStatus>("/api/v1/core/tun-permission");
+  }
+
   runtimeVersion() {
     return this.request<RuntimeVersion>("/api/v1/runtime/version");
   }
@@ -277,6 +325,24 @@ class ApiClient {
     return this.request<RuntimeSelectionResult>("/api/v1/runtime/proxies/select", {
       method: "POST",
       body: JSON.stringify({ group, name }),
+    });
+  }
+
+  runtimeDelay(request: RuntimeDelayRequest) {
+    return this.request<RuntimeDelayResult>("/api/v1/runtime/delay", {
+      method: "POST",
+      body: JSON.stringify(request),
+    });
+  }
+
+  runtimeProviders() {
+    return this.request<RuntimeProviders>("/api/v1/runtime/providers");
+  }
+
+  refreshRuntimeProvider(request: RuntimeProviderRefreshRequest) {
+    return this.request<RuntimeProviders>("/api/v1/runtime/providers/refresh", {
+      method: "POST",
+      body: JSON.stringify(request),
     });
   }
 
@@ -382,6 +448,24 @@ class ApiClient {
 
   rollbackUpdate() {
     return this.request<UpdateStatus>("/api/v1/updates/rollback", {
+      method: "POST",
+      body: JSON.stringify({}),
+    });
+  }
+
+  geoStatus() {
+    return this.request<GeoStatus>("/api/v1/geo");
+  }
+
+  updateGeo() {
+    return this.request<GeoUpdateResult>("/api/v1/geo/update", {
+      method: "POST",
+      body: JSON.stringify({}),
+    });
+  }
+
+  rollbackGeo() {
+    return this.request<GeoStatus>("/api/v1/geo/rollback", {
       method: "POST",
       body: JSON.stringify({}),
     });

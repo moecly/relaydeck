@@ -12,10 +12,31 @@ import {
   EmptyState,
   Field,
   PageHeader,
+  Toggle,
 } from "./primitives";
 import { SelectField } from "./SelectField";
 
 const DEFAULT_CONTENT = "proxies: []\n";
+
+function formatBytes(bytes: number) {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+  const index = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
+  return `${(bytes / 1024 ** index).toFixed(index === 0 ? 0 : 1)} ${units[index]}`;
+}
+
+function parseUserinfo(raw: string | null) {
+  if (!raw) return null;
+  const values: Record<string, number> = {};
+  for (const part of raw.split(";")) {
+    const [key, value] = part.split("=").map((item) => item.trim());
+    if (!key || !value) continue;
+    const parsed = Number(value);
+    if (Number.isFinite(parsed)) values[key] = parsed;
+  }
+  if (!values.total && !values.upload && !values.download) return null;
+  return values;
+}
 
 export function ProfilesPage({
   profiles,
@@ -49,6 +70,13 @@ export function ProfilesPage({
   const [editError, setEditError] = useState<string | null>(null);
   const [discard, setDiscard] = useState<"create" | "edit" | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Profile | null>(null);
+  const [importOpen, setImportOpen] = useState(false);
+  const [importUrl, setImportUrl] = useState("");
+  const [importName, setImportName] = useState("");
+  const [importInterval, setImportInterval] = useState(60);
+  const [importSelect, setImportSelect] = useState(true);
+  const [importStart, setImportStart] = useState(true);
+  const [importError, setImportError] = useState<string | null>(null);
 
   const createDirty =
     createOpen &&
@@ -95,6 +123,22 @@ export function ProfilesPage({
   function closeCreate() {
     setCreateOpen(false);
     resetCreate();
+  }
+
+  function openImport() {
+    setImportUrl("");
+    setImportName("");
+    setImportInterval(60);
+    setImportSelect(true);
+    setImportStart(true);
+    setImportError(null);
+    setImportOpen(true);
+  }
+
+  function closeImport() {
+    if (busy === "import") return;
+    setImportOpen(false);
+    setImportError(null);
   }
 
   function requestCloseCreate() {
@@ -214,6 +258,37 @@ export function ProfilesPage({
     }
   }
 
+  async function importSubscription(event: React.FormEvent) {
+    event.preventDefault();
+    if (!importUrl.trim()) {
+      setImportError("订阅 URL 不能为空");
+      return;
+    }
+    setBusy("import");
+    setImportError(null);
+    try {
+      const result = await api.importProfile({
+        name: importName.trim() || null,
+        url: importUrl.trim(),
+        interval_minutes: importInterval,
+        select: importSelect,
+        start_core: importStart,
+      });
+      setImportOpen(false);
+      await onRefresh();
+      onNotice(
+        `已导入 ${result.profile.name}（${formatBytes(result.update.bytes)}）${
+          result.core_started ? "，内核已启动" : ""
+        }`,
+      );
+      for (const warning of result.warnings) onError(warning);
+    } catch (error) {
+      setImportError(errorMessage(error));
+    } finally {
+      setBusy(null);
+    }
+  }
+
   async function openEditor(profile: Profile) {
     setBusy(profile.id);
     try {
@@ -272,6 +347,14 @@ export function ProfilesPage({
         actions={
           <div className="button-row">
             <Button
+              icon={<Icon name="download" size={15} />}
+              onClick={openImport}
+              size="sm"
+              variant="secondary"
+            >
+              导入订阅
+            </Button>
+            <Button
               icon={<Icon name="refresh" size={15} />}
               loading={busy === "all"}
               onClick={() => void updateAll()}
@@ -323,6 +406,7 @@ export function ProfilesPage({
           <div className="profile-list">
             {profiles.map((profile) => {
               const rowBusy = busy === profile.id;
+              const quota = parseUserinfo(profile.subscription_userinfo);
               return (
                 <div className="profile-row" key={profile.id}>
                   <div className="profile-main">
@@ -339,6 +423,20 @@ export function ProfilesPage({
                         <span>
                           every {profile.interval_minutes}m · auto{" "}
                           {profile.auto_update ? "on" : "off"}
+                        </span>
+                      )}
+                      {quota && (
+                        <span>
+                          ↓ {formatBytes(quota.download ?? 0)} · ↑{" "}
+                          {formatBytes(quota.upload ?? 0)}
+                          {quota.total
+                            ? ` / ${formatBytes(quota.total)}`
+                            : ""}
+                          {quota.expire
+                            ? ` · 到期 ${formatDate(
+                                new Date(quota.expire * 1000).toISOString(),
+                              )}`
+                            : ""}
                         </span>
                       )}
                     </div>
@@ -497,6 +595,88 @@ export function ProfilesPage({
             <div className="span-full">
               <Banner title="创建失败" tone="danger">
                 {createError}
+              </Banner>
+            </div>
+          )}
+        </form>
+      </Modal>
+
+      <Modal
+        description="一次完成创建、下载、校验、选中和应用；失败会删除刚创建的 profile。"
+        footer={
+          <>
+            <Button disabled={busy === "import"} onClick={closeImport} variant="secondary">
+              取消
+            </Button>
+            <Button
+              disabled={!importUrl.trim()}
+              form="import-profile-form"
+              loading={busy === "import"}
+              type="submit"
+              variant="primary"
+            >
+              导入并应用
+            </Button>
+          </>
+        }
+        onClose={closeImport}
+        open={importOpen}
+        size="lg"
+        title="导入订阅"
+      >
+        <form className="form-grid" id="import-profile-form" onSubmit={importSubscription}>
+          <Field
+            className="span-full"
+            hint="支持 Clash/mihomo YAML；内容会先写入 profile 再校验。"
+            htmlFor="import-url"
+            label="订阅 URL"
+          >
+            <input
+              autoFocus
+              className="input mono"
+              data-autofocus
+              id="import-url"
+              onChange={(event) => setImportUrl(event.target.value)}
+              placeholder="https://example.com/sub.yaml"
+              required
+              value={importUrl}
+            />
+          </Field>
+          <Field htmlFor="import-name" label="名称（可选）">
+            <input
+              className="input"
+              id="import-name"
+              onChange={(event) => setImportName(event.target.value)}
+              placeholder="留空使用订阅主机名"
+              value={importName}
+            />
+          </Field>
+          <Field htmlFor="import-interval" label="更新间隔（分钟）">
+            <input
+              className="input mono"
+              id="import-interval"
+              min={1}
+              onChange={(event) =>
+                setImportInterval(Math.max(1, Number(event.target.value)))
+              }
+              type="number"
+              value={importInterval}
+            />
+          </Field>
+          <Toggle
+            checked={importSelect}
+            label="导入后选中并应用"
+            onChange={setImportSelect}
+          />
+          <Toggle
+            checked={importStart}
+            label="应用后启动内核"
+            onChange={setImportStart}
+          />
+          {importError && (
+            <div className="span-full">
+              <Banner title="导入失败" tone="danger">
+                {importError}
               </Banner>
             </div>
           )}

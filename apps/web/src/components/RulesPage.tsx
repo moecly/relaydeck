@@ -66,6 +66,17 @@ export function RulesPage({
     setValidation(null);
   }
 
+  function moveRule(index: number, offset: number) {
+    const target = index + offset;
+    if (target < 0 || target >= draft.value.length) return;
+    draft.update((current) => {
+      const next = [...current];
+      [next[index], next[target]] = [next[target], next[index]];
+      return next;
+    });
+    setValidation(null);
+  }
+
   function confirmRemove() {
     if (!deleteTarget) return;
     draft.update((current) => current.filter((rule) => rule.id !== deleteTarget.rule.id));
@@ -186,6 +197,24 @@ export function RulesPage({
                     label="启用"
                     onChange={(checked) => updateRule(rule.id, { enabled: checked })}
                   />
+                </div>
+                <div className="button-row">
+                  <Button
+                    disabled={index === 0}
+                    onClick={() => moveRule(index, -1)}
+                    size="sm"
+                    variant="ghost"
+                  >
+                    上移
+                  </Button>
+                  <Button
+                    disabled={index === draft.value.length - 1}
+                    onClick={() => moveRule(index, 1)}
+                    size="sm"
+                    variant="ghost"
+                  >
+                    下移
+                  </Button>
                 </div>
                 <Button
                   className="btn-quiet-danger rule-delete"

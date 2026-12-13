@@ -31,6 +31,10 @@ export interface ApiErrorBody {
 
 export interface CoreConfig {
   kind: CoreKind;
+  managed: boolean;
+  channel: string;
+  manifest_url: string;
+  auto_install: boolean;
   binary: string;
   api_port: number;
   api_host: string;
@@ -42,6 +46,38 @@ export interface CoreConfig {
   auto_switch_selector_group: boolean;
   validate_config: boolean;
   args: string[];
+}
+
+export interface DnsFallbackFilter {
+  geoip: boolean;
+  geoip_code: string;
+  ipcidr: string[];
+  domain: string[];
+}
+
+export interface DnsConfig {
+  enabled: boolean;
+  listen: string;
+  ipv6: boolean;
+  enhanced_mode: string;
+  fake_ip_range: string;
+  fake_ip_filter: string[];
+  default_nameserver: string[];
+  nameserver: string[];
+  fallback: string[];
+  fallback_filter: DnsFallbackFilter;
+  nameserver_policy: Record<string, string[]>;
+  use_hosts: boolean;
+  respect_rules: boolean;
+  proxy_server_nameserver: string[];
+}
+
+export interface GeoConfig {
+  enabled: boolean;
+  geoip_url: string;
+  geosite_url: string;
+  mmdb_url: string;
+  asn_url: string;
 }
 
 export interface NetworkConfig {
@@ -137,13 +173,16 @@ export interface Profile {
   interval_minutes: number;
   auto_update: boolean;
   selected: boolean;
+  subscription_userinfo: string | null;
 }
 
 export interface AppConfig {
   version: number;
   core: CoreConfig;
   network: NetworkConfig;
+  dns: DnsConfig;
   tun: TunConfig;
+  geo: GeoConfig;
   system_proxy: SystemProxyConfig;
   web: WebConfig;
   webdav: WebDavConfig;
@@ -158,10 +197,64 @@ export interface AppConfig {
 export interface CoreStatus {
   state: CoreState;
   kind: CoreKind;
+  binary: string | null;
+  managed: boolean;
+  channel: string;
   pid: number | null;
   version: string | null;
   message: string;
   last_error: string | null;
+}
+
+export interface CoreVersionInfo {
+  version: string;
+  path: string;
+  active: boolean;
+  size: number;
+}
+
+export interface CoreUpdateStatus {
+  state: UpdateState;
+  managed: boolean;
+  channel: string;
+  source: string;
+  binary: string | null;
+  current_version: string | null;
+  available_version: string | null;
+  last_checked: string | null;
+  error: string | null;
+  versions: CoreVersionInfo[];
+}
+
+export interface CoreInstallRequest {
+  version?: string | null;
+  force: boolean;
+}
+
+export interface CoreRollbackRequest {
+  version?: string | null;
+}
+
+export interface TunPermissionStatus {
+  binary: string | null;
+  root: boolean;
+  cap_net_admin: boolean;
+  cap_net_raw: boolean;
+  supported: boolean;
+  command: string | null;
+  message: string;
+}
+
+export interface OnboardingStep {
+  id: string;
+  title: string;
+  done: boolean;
+  hint: string;
+}
+
+export interface OnboardingStatus {
+  completed: boolean;
+  steps: OnboardingStep[];
 }
 
 export interface WebRuntimeStatus {
@@ -185,6 +278,7 @@ export interface DaemonStatus {
   active_profile: string | null;
   last_error: string | null;
   last_apply: ApplyReport | null;
+  onboarding: OnboardingStatus;
 }
 
 export type ConfigEffectKind =
@@ -279,6 +373,22 @@ export interface ProfileCreateRequest {
   interval_minutes?: number;
 }
 
+export interface ProfileImportRequest {
+  name?: string | null;
+  url: string;
+  interval_minutes?: number | null;
+  select: boolean;
+  start_core: boolean;
+}
+
+export interface ProfileImportResult {
+  profile: Profile;
+  update: SubscriptionUpdateResult;
+  selected: boolean;
+  core_started: boolean;
+  warnings: string[];
+}
+
 export interface ProfileUpdateRequest {
   id: string;
   name?: string;
@@ -350,6 +460,38 @@ export interface RuntimeConnections {
   uploadTotal: number;
   memory: number;
   connections: RuntimeConnection[];
+  closed: RuntimeConnection[];
+}
+
+export interface RuntimeDelayRequest {
+  name: string;
+  group: boolean;
+  url?: string | null;
+  timeout_ms?: number | null;
+}
+
+export interface RuntimeDelayResult {
+  name: string;
+  delay: number;
+  error: string | null;
+}
+
+export interface RuntimeProvider {
+  name: string;
+  kind: string;
+  vehicle_type: string;
+  updated_at: string | null;
+  item_count: number;
+}
+
+export interface RuntimeProviders {
+  proxies: RuntimeProvider[];
+  rules: RuntimeProvider[];
+}
+
+export interface RuntimeProviderRefreshRequest {
+  kind: string;
+  name: string;
 }
 
 export interface RuntimeMode {
@@ -386,4 +528,25 @@ export interface RuntimeSelectionResult {
 
 export interface RuntimeCloseResult {
   closed: number;
+}
+
+export interface GeoFileInfo {
+  name: string;
+  path: string;
+  present: boolean;
+  size: number;
+  updated_at: string | null;
+  backup: boolean;
+}
+
+export interface GeoStatus {
+  enabled: boolean;
+  all_present: boolean;
+  files: GeoFileInfo[];
+  message: string;
+}
+
+export interface GeoUpdateResult {
+  status: GeoStatus;
+  updated: string[];
 }
