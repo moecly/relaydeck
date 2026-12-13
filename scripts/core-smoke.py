@@ -57,6 +57,10 @@ def main():
     args = parser.parse_args()
 
     home = Path(tempfile.mkdtemp(prefix="relaydeck-core-smoke-"))
+    if args.port != 6170:
+        config_path = home / ".config/relaydeck/config.yaml"
+        config_path.parent.mkdir(parents=True, exist_ok=True)
+        config_path.write_text(f"web:\n  port: {args.port}\n")
     daemon_log = open(home / "daemon.log", "wb")
     daemon = None
     checks = []
@@ -88,8 +92,12 @@ def main():
             }
         )
         config["network"]["mixed_port"] = 27890
-        config = api(config_url, token, "PUT", config)
+        config["dns"]["enabled"] = True
+        config["dns"]["listen"] = "127.0.0.1:11053"
+        updated = api(config_url, token, "PUT", config)
+        config = updated["config"]
         checks.append(("config-mihomo", config["core"]["kind"] == "mihomo"))
+        checks.append(("config-dns", config["dns"]["enabled"] is True))
 
         core_start = api(
             f"http://127.0.0.1:{args.port}/api/v1/core/start",
@@ -98,6 +106,8 @@ def main():
             {},
         )
         checks.append(("core-start", core_start["state"] == "running"))
+        core_home = home / ".local/share/relaydeck/runtime/core-home"
+        checks.append(("core-home", core_home.is_dir()))
         time.sleep(1)
         core_status = api(
             f"http://127.0.0.1:{args.port}/api/v1/core/status",
@@ -113,9 +123,15 @@ def main():
         )
         runtime = home / "runtime.yaml"
         runtime.write_text(rendered["yaml"])
+        checks.append(
+            (
+                "dns-rendered",
+                "dns:" in rendered["yaml"] and "listen: 127.0.0.1:11053" in rendered["yaml"],
+            )
+        )
         mihomo = find_mihomo(args.mihomo)
         test = subprocess.run(
-            [mihomo, "-t", "-f", str(runtime)],
+            [mihomo, "-d", str(core_home), "-t", "-f", str(runtime)],
             text=True,
             capture_output=True,
             timeout=30,
@@ -124,6 +140,28 @@ def main():
         if test.returncode != 0:
             print(test.stdout)
             print(test.stderr, file=sys.stderr)
+
+        tun = api(
+            f"http://127.0.0.1:{args.port}/api/v1/core/tun-permission",
+            token,
+        )
+        checks.append(
+            (
+                "tun-permission",
+                tun["binary"] == find_mihomo(args.mihomo)
+                and tun["command"].startswith("sudo setcap cap_net_admin,cap_net_raw+ep "),
+            )
+        )
+        core_update = api(
+            f"http://127.0.0.1:{args.port}/api/v1/core/update",
+            token,
+        )
+        checks.append(
+            (
+                "core-update-status",
+                core_update["managed"] is True and core_update["source"] == "external",
+            )
+        )
 
         core_reload = api(
             f"http://127.0.0.1:{args.port}/api/v1/core/reload",

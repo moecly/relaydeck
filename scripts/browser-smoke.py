@@ -618,6 +618,7 @@ def main():
             marionette.screenshot(screenshot_dir / "overview-dark.png")
         marionette.navigate(f"http://127.0.0.1:{args.port}/")
         marionette.wait_text("运行概览")
+        checks.append(("overview-onboarding", marionette.wait_text("首次启动")))
         checks.append(
             (
                 "theme-persistence",
@@ -648,6 +649,24 @@ def main():
                 is True,
             )
         )
+        marionette.click_text("导入订阅", exact=True)
+        marionette.wait_text("一次完成创建、下载、校验、选中和应用")
+        checks.append(
+            (
+                "profile-import-modal",
+                marionette.script(
+                    """
+                    const dialog = document.querySelector("dialog[open]");
+                    return Boolean(dialog) &&
+                      dialog.innerText.includes("订阅 URL") &&
+                      dialog.innerText.includes("导入后选中并应用");
+                    """
+                )
+                is True,
+            )
+        )
+        marionette.click_text("取消", exact=True)
+        time.sleep(0.2)
         time.sleep(0.2)
         if screenshot_dir:
             marionette.screenshot(screenshot_dir / "profiles-desktop.png")
@@ -791,6 +810,21 @@ def main():
 
         marionette.click_text("设置")
         marionette.wait_text("运行设置")
+        checks.append(
+            (
+                "settings-p6-cards",
+                marionette.script(
+                    """
+                    const text = document.body.innerText;
+                    return text.includes("托管内核") &&
+                      text.includes("TUN 按需授权") &&
+                      text.includes("DNS") &&
+                      text.includes("Geo 数据");
+                    """
+                )
+                is True,
+            )
+        )
         mixed_port = 20000 + run_id % 20000
         marionette.wait_script(
             """
