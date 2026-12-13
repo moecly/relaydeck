@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use relaydeck_protocol::{AppConfig, Profile};
+use relaydeck_protocol::{AppConfig, DnsConfig, GeoConfig, Profile};
 use rhai::{Dynamic, Engine, Map, Scope};
 use serde_yaml_ng::{Mapping, Value};
 
@@ -38,6 +38,8 @@ pub fn render_mihomo_config(inputs: &RenderInputs) -> Result<RenderedConfig> {
 
     apply_rules(&mut config, &inputs.app);
     apply_control_plane(&mut config, &inputs.app);
+    apply_dns(&mut config, &inputs.app)?;
+    apply_geo(&mut config, &inputs.app)?;
     apply_tun(&mut config, &inputs.app)?;
 
     if config.get("proxies").is_none() {
@@ -217,6 +219,212 @@ fn apply_tun(config: &mut Mapping, app: &AppConfig) -> Result<()> {
     }
     config.insert(Value::String("tun".into()), Value::Mapping(tun));
     Ok(())
+}
+
+fn apply_dns(config: &mut Mapping, app: &AppConfig) -> Result<()> {
+    let source = &app.dns;
+    validate_dns(source)?;
+    if !source.enabled {
+        return Ok(());
+    }
+
+    let mut dns = Mapping::new();
+    insert(&mut dns, "enable", Value::Bool(true));
+    insert(&mut dns, "listen", Value::String(source.listen.clone()));
+    insert(&mut dns, "ipv6", Value::Bool(source.ipv6));
+    insert(
+        &mut dns,
+        "enhanced-mode",
+        Value::String(source.enhanced_mode.clone()),
+    );
+    if source.enhanced_mode == "fake-ip" {
+        insert(
+            &mut dns,
+            "fake-ip-range",
+            Value::String(source.fake_ip_range.clone()),
+        );
+        if !source.fake_ip_filter.is_empty() {
+            insert(
+                &mut dns,
+                "fake-ip-filter",
+                string_sequence(&source.fake_ip_filter),
+            );
+        }
+    }
+    insert(
+        &mut dns,
+        "default-nameserver",
+        string_sequence(&source.default_nameserver),
+    );
+    insert(&mut dns, "nameserver", string_sequence(&source.nameserver));
+    if !source.fallback.is_empty() {
+        insert(&mut dns, "fallback", string_sequence(&source.fallback));
+    }
+    let mut fallback_filter = Mapping::new();
+    insert(
+        &mut fallback_filter,
+        "geoip",
+        Value::Bool(source.fallback_filter.geoip),
+    );
+    if source.fallback_filter.geoip && !source.fallback_filter.geoip_code.is_empty() {
+        insert(
+            &mut fallback_filter,
+            "geoip-code",
+            Value::String(source.fallback_filter.geoip_code.clone()),
+        );
+    }
+    if !source.fallback_filter.ipcidr.is_empty() {
+        insert(
+            &mut fallback_filter,
+            "ipcidr",
+            string_sequence(&source.fallback_filter.ipcidr),
+        );
+    }
+    if !source.fallback_filter.domain.is_empty() {
+        insert(
+            &mut fallback_filter,
+            "domain",
+            string_sequence(&source.fallback_filter.domain),
+        );
+    }
+    insert(&mut dns, "fallback-filter", Value::Mapping(fallback_filter));
+    if !source.nameserver_policy.is_empty() {
+        let mut policy = Mapping::new();
+        for (domain, servers) in &source.nameserver_policy {
+            insert(&mut policy, domain, string_sequence(servers));
+        }
+        insert(&mut dns, "nameserver-policy", Value::Mapping(policy));
+    }
+    insert(&mut dns, "use-hosts", Value::Bool(source.use_hosts));
+    insert(&mut dns, "respect-rules", Value::Bool(source.respect_rules));
+    if !source.proxy_server_nameserver.is_empty() {
+        insert(
+            &mut dns,
+            "proxy-server-nameserver",
+            string_sequence(&source.proxy_server_nameserver),
+        );
+    }
+    config.insert(Value::String("dns".into()), Value::Mapping(dns));
+    Ok(())
+}
+
+fn apply_geo(config: &mut Mapping, app: &AppConfig) -> Result<()> {
+    validate_geo(&app.geo)?;
+    if !app.geo.enabled {
+        return Ok(());
+    }
+    insert(config, "geodata-mode", Value::Bool(true));
+    insert(
+        config,
+        "geodata-loader",
+        Value::String("standard".to_string()),
+    );
+    insert(config, "geo-auto-update", Value::Bool(false));
+    Ok(())
+}
+
+pub fn validate_dns(source: &DnsConfig) -> Result<()> {
+    if !source.enabled {
+        return Ok(());
+    }
+    if !matches!(source.enhanced_mode.as_str(), "fake-ip" | "redir-host") {
+        return Err(ConfigError::Invalid(format!(
+            "dns.enhanced_mode must be fake-ip or redir-host: {}",
+            source.enhanced_mode
+        )));
+    }
+    validate_listen(&source.listen)?;
+    validate_cidr(&source.fake_ip_range, "dns.fake_ip_range")?;
+    if source.nameserver.is_empty() {
+        return Err(ConfigError::Invalid(
+            "dns.nameserver must contain at least one server".into(),
+        ));
+    }
+    if source.default_nameserver.is_empty() {
+        return Err(ConfigError::Invalid(
+            "dns.default_nameserver must contain at least one server".into(),
+        ));
+    }
+    for value in &source.fallback_filter.ipcidr {
+        validate_cidr(value, "dns.fallback_filter.ipcidr")?;
+    }
+    for (domain, servers) in &source.nameserver_policy {
+        if domain.trim().is_empty() {
+            return Err(ConfigError::Invalid(
+                "dns.nameserver_policy contains an empty domain".into(),
+            ));
+        }
+        if servers.is_empty() {
+            return Err(ConfigError::Invalid(format!(
+                "dns.nameserver_policy for {domain} has no servers"
+            )));
+        }
+    }
+    Ok(())
+}
+
+pub fn validate_geo(geo: &GeoConfig) -> Result<()> {
+    if !geo.enabled {
+        return Ok(());
+    }
+    for (label, url) in [
+        ("geo.geoip_url", &geo.geoip_url),
+        ("geo.geosite_url", &geo.geosite_url),
+        ("geo.mmdb_url", &geo.mmdb_url),
+        ("geo.asn_url", &geo.asn_url),
+    ] {
+        let url = url.trim();
+        if !(url.starts_with("http://") || url.starts_with("https://")) || url.len() <= 8 {
+            return Err(ConfigError::Invalid(format!(
+                "{label} must be an http(s) URL"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn validate_listen(value: &str) -> Result<()> {
+    let (host, port) = value
+        .rsplit_once(':')
+        .ok_or_else(|| ConfigError::Invalid(format!("dns.listen must be host:port: {value}")))?;
+    if host.trim().is_empty() {
+        return Err(ConfigError::Invalid(format!(
+            "dns.listen has an empty host: {value}"
+        )));
+    }
+    port.parse::<u16>()
+        .map_err(|_| ConfigError::Invalid(format!("dns.listen has an invalid port: {value}")))?;
+    Ok(())
+}
+
+fn validate_cidr(value: &str, label: &str) -> Result<()> {
+    use std::net::IpAddr;
+    let value = value.trim();
+    let (address, prefix) = value
+        .split_once('/')
+        .ok_or_else(|| ConfigError::Invalid(format!("{label} is not a CIDR: {value}")))?;
+    let address: IpAddr = address
+        .parse()
+        .map_err(|_| ConfigError::Invalid(format!("{label} is not an IP address: {value}")))?;
+    let prefix: u8 = prefix
+        .parse()
+        .map_err(|_| ConfigError::Invalid(format!("{label} has an invalid prefix: {value}")))?;
+    let maximum = if address.is_ipv4() { 32 } else { 128 };
+    if prefix > maximum {
+        return Err(ConfigError::Invalid(format!(
+            "{label} prefix exceeds /{maximum}: {value}"
+        )));
+    }
+    Ok(())
+}
+
+fn string_sequence(values: &[String]) -> Value {
+    Value::Sequence(
+        values
+            .iter()
+            .map(|value| Value::String(value.clone()))
+            .collect(),
+    )
 }
 
 fn validate_route_exclude_address(values: &[String]) -> Result<()> {
@@ -550,5 +758,88 @@ mod tests {
         assert!(render_from_parts(&app, &profile(), "proxies: []\n", "", "").is_err());
         app.tun.route_exclude_address = vec!["10.0.0.1".into()];
         assert!(render_from_parts(&app, &profile(), "proxies: []\n", "", "").is_ok());
+    }
+
+    #[test]
+    fn disabled_dns_and_geo_leave_profile_values_untouched() {
+        let app = AppConfig::default();
+        let rendered = render_from_parts(
+            &app,
+            &profile(),
+            "proxies: []\ndns:\n  enable: true\n  nameserver: [9.9.9.9]\ngeodata-mode: false\n",
+            "",
+            "",
+        )
+        .expect("render succeeds");
+        let value: Value = serde_yaml_ng::from_str(&rendered.yaml).expect("valid yaml");
+        assert_eq!(value["dns"]["enable"], Value::Bool(true));
+        assert_eq!(
+            value["dns"]["nameserver"][0],
+            Value::String("9.9.9.9".into())
+        );
+        assert_eq!(value["geodata-mode"], Value::Bool(false));
+    }
+
+    #[test]
+    fn enabled_dns_overrides_profile_after_merge_and_script() {
+        let mut app = AppConfig::default();
+        app.dns.enabled = true;
+        app.dns.nameserver = vec!["https://dns.example/query".into()];
+        app.dns.fallback = vec!["tls://1.1.1.1:853".into()];
+        app.dns.nameserver_policy.insert(
+            "+.example.com".into(),
+            vec!["https://policy.example/query".into()],
+        );
+        let rendered = render_from_parts(
+            &app,
+            &profile(),
+            "proxies: []\ndns:\n  enable: false\n  nameserver: [9.9.9.9]\n",
+            "dns:\n  nameserver: [8.8.8.8]\n",
+            r#"set_path(config, "dns.nameserver", ["https://script.example/query"]);"#,
+        )
+        .expect("render succeeds");
+        let value: Value = serde_yaml_ng::from_str(&rendered.yaml).expect("valid yaml");
+        assert_eq!(value["dns"]["enable"], Value::Bool(true));
+        assert_eq!(
+            value["dns"]["nameserver"][0],
+            Value::String("https://dns.example/query".into())
+        );
+        assert_eq!(
+            value["dns"]["fallback"][0],
+            Value::String("tls://1.1.1.1:853".into())
+        );
+        assert_eq!(
+            value["dns"]["nameserver-policy"]["+.example.com"][0],
+            Value::String("https://policy.example/query".into())
+        );
+    }
+
+    #[test]
+    fn invalid_dns_values_are_rejected() {
+        let mut app = AppConfig::default();
+        app.dns.enabled = true;
+        app.dns.enhanced_mode = "turbo".into();
+        assert!(render_from_parts(&app, &profile(), "proxies: []\n", "", "").is_err());
+        app.dns.enhanced_mode = "fake-ip".into();
+        app.dns.fake_ip_range = "not-a-cidr".into();
+        assert!(render_from_parts(&app, &profile(), "proxies: []\n", "", "").is_err());
+        app.dns.fake_ip_range = "198.18.0.1/16".into();
+        app.dns.listen = "127.0.0.1".into();
+        assert!(render_from_parts(&app, &profile(), "proxies: []\n", "", "").is_err());
+        app.dns.listen = "127.0.0.1:1053".into();
+        app.dns.nameserver.clear();
+        assert!(render_from_parts(&app, &profile(), "proxies: []\n", "", "").is_err());
+    }
+
+    #[test]
+    fn enabled_geo_writes_managed_geodata_fields() {
+        let mut app = AppConfig::default();
+        app.geo.enabled = true;
+        let rendered =
+            render_from_parts(&app, &profile(), "proxies: []\n", "", "").expect("render succeeds");
+        let value: Value = serde_yaml_ng::from_str(&rendered.yaml).expect("valid yaml");
+        assert_eq!(value["geodata-mode"], Value::Bool(true));
+        assert_eq!(value["geodata-loader"], Value::String("standard".into()));
+        assert_eq!(value["geo-auto-update"], Value::Bool(false));
     }
 }

@@ -86,6 +86,7 @@ impl Paths {
             &self.state_dir,
             &self.runtime_dir,
             &self.profiles_dir,
+            &self.core_home(),
             self.runtime_config
                 .parent()
                 .ok_or_else(|| ConfigError::Invalid("runtime config has no parent".into()))?,
@@ -93,6 +94,13 @@ impl Paths {
             std::fs::create_dir_all(dir)?;
         }
         Ok(())
+    }
+
+    pub fn core_home(&self) -> PathBuf {
+        self.runtime_config
+            .parent()
+            .map(|parent| parent.join("core-home"))
+            .unwrap_or_else(|| self.data_dir.join("core-home"))
     }
 
     pub fn profile_path(&self, file: &str) -> Result<PathBuf> {
