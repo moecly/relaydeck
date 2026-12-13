@@ -9,9 +9,9 @@ use std::pin::Pin;
 use std::time::Duration;
 
 use relaydeck_protocol::{
-    AppConfig, CoreKind, RuntimeConnections, RuntimeLogEntry, RuntimeMode, RuntimeProxies,
-    RuntimeProxyGroup, RuntimeProxyHistory, RuntimeProxyNode, RuntimeRule, RuntimeRules,
-    RuntimeTraffic, RuntimeVersion,
+    AppConfig, CoreKind, RuntimeConnections, RuntimeLogEntry, RuntimeMode, RuntimeProvider,
+    RuntimeProviders, RuntimeProxies, RuntimeProxyGroup, RuntimeProxyHistory, RuntimeProxyNode,
+    RuntimeRule, RuntimeRules, RuntimeTraffic, RuntimeVersion,
 };
 use reqwest::header::{AUTHORIZATION, HeaderValue};
 use serde::de::DeserializeOwned;
@@ -160,6 +160,116 @@ impl RuntimeClient {
             .await
     }
 
+    pub async fn proxy_delay(&self, name: &str, url: &str, timeout_ms: u64) -> RuntimeResult<u64> {
+        let value = self
+            .delay_value(
+                &format!("/proxies/{}/delay", encode_segment(name)),
+                url,
+                timeout_ms,
+            )
+            .await?;
+        value
+            .get("delay")
+            .and_then(serde_json::Value::as_u64)
+            .ok_or_else(|| RuntimeError::Protocol("delay response has no delay".into()))
+    }
+
+    pub async fn group_delay(&self, name: &str, url: &str, timeout_ms: u64) -> RuntimeResult<u64> {
+        let value = self
+            .delay_value(
+                &format!("/group/{}/delay", encode_segment(name)),
+                url,
+                timeout_ms,
+            )
+            .await?;
+        if let Some(delay) = value.get("delay").and_then(serde_json::Value::as_u64) {
+            return Ok(delay);
+        }
+        let delays = value
+            .as_object()
+            .map(|object| {
+                object
+                    .values()
+                    .filter_map(serde_json::Value::as_u64)
+                    .filter(|delay| *delay > 0)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        if delays.is_empty() {
+            return Err(RuntimeError::Protocol(
+                "group delay response has no delays".into(),
+            ));
+        }
+        Ok(delays.iter().sum::<u64>() / delays.len() as u64)
+    }
+
+    pub async fn providers(&self) -> RuntimeResult<RuntimeProviders> {
+        #[derive(serde::Deserialize)]
+        struct Response {
+            #[serde(default)]
+            providers: BTreeMap<String, ProviderEntry>,
+        }
+        #[derive(serde::Deserialize)]
+        struct ProviderEntry {
+            #[serde(default)]
+            name: String,
+            #[serde(rename = "type", default)]
+            kind: String,
+            #[serde(rename = "vehicleType", default)]
+            vehicle_type: String,
+            #[serde(rename = "updatedAt", default)]
+            updated_at: Option<String>,
+            #[serde(default)]
+            proxies: Vec<serde_json::Value>,
+            #[serde(rename = "ruleCount", default)]
+            rule_count: usize,
+        }
+        let proxies: Response = self.get("/providers/proxies").await?;
+        let rules: Response = self.get("/providers/rules").await?;
+        let convert = |providers: BTreeMap<String, ProviderEntry>, kind: &str| {
+            providers
+                .into_iter()
+                .map(|(name, provider)| RuntimeProvider {
+                    name: if provider.name.is_empty() {
+                        name
+                    } else {
+                        provider.name
+                    },
+                    kind: kind.to_string(),
+                    vehicle_type: if provider.vehicle_type.is_empty() {
+                        provider.kind
+                    } else {
+                        provider.vehicle_type
+                    },
+                    updated_at: provider.updated_at,
+                    item_count: provider.proxies.len().max(provider.rule_count),
+                })
+                .collect::<Vec<_>>()
+        };
+        Ok(RuntimeProviders {
+            proxies: convert(proxies.providers, "proxy"),
+            rules: convert(rules.providers, "rule"),
+        })
+    }
+
+    pub async fn refresh_provider(&self, kind: &str, name: &str) -> RuntimeResult<()> {
+        let collection = match kind {
+            "proxy" => "proxies",
+            "rule" => "rules",
+            _ => {
+                return Err(RuntimeError::Protocol(format!(
+                    "unsupported provider kind: {kind}"
+                )));
+            }
+        };
+        self.send(
+            reqwest::Method::PUT,
+            &format!("/providers/{collection}/{}", encode_segment(name)),
+            None,
+        )
+        .await
+    }
+
     pub async fn reload_config(&self, path: &str) -> RuntimeResult<()> {
         self.send(
             reqwest::Method::PUT,
@@ -183,6 +293,29 @@ impl RuntimeClient {
 
     async fn get<T: DeserializeOwned>(&self, path: &str) -> RuntimeResult<T> {
         let mut request = self.http.get(self.url(path));
+        if !self.secret.is_empty() {
+            request = request.header(AUTHORIZATION, format!("Bearer {}", self.secret));
+        }
+        let response = request.send().await?;
+        self.decode(response).await
+    }
+
+    async fn delay_value(
+        &self,
+        path: &str,
+        url: &str,
+        timeout_ms: u64,
+    ) -> RuntimeResult<serde_json::Value> {
+        let timeout = timeout_ms.clamp(1_000, 30_000);
+        let url = if url.trim().is_empty() {
+            "https://www.gstatic.com/generate_204"
+        } else {
+            url.trim()
+        };
+        let mut request = self
+            .http
+            .get(self.url(path))
+            .query(&[("timeout", timeout.to_string()), ("url", url.to_string())]);
         if !self.secret.is_empty() {
             request = request.header(AUTHORIZATION, format!("Bearer {}", self.secret));
         }
@@ -379,7 +512,7 @@ fn truncate(value: &str, limit: usize) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::extract::State;
+    use axum::extract::{Path, Query, State};
     use axum::http::{HeaderMap, StatusCode};
     use axum::routing::{delete, get, put};
     use axum::{Json, Router};
@@ -534,6 +667,63 @@ mod tests {
         Ok(StatusCode::NO_CONTENT)
     }
 
+    async fn fixture_proxy_delay(
+        headers: HeaderMap,
+        Path(name): Path<String>,
+        Query(params): Query<std::collections::HashMap<String, String>>,
+    ) -> Result<Json<serde_json::Value>, StatusCode> {
+        auth(&headers)?;
+        assert_eq!(params.get("timeout").map(String::as_str), Some("5000"));
+        assert!(params.contains_key("url"));
+        Ok(Json(
+            serde_json::json!({"delay": if name == "Node" { 42 } else { 7 }}),
+        ))
+    }
+
+    async fn fixture_group_delay(
+        headers: HeaderMap,
+        Path(_name): Path<String>,
+    ) -> Result<Json<serde_json::Value>, StatusCode> {
+        auth(&headers)?;
+        Ok(Json(
+            serde_json::json!({"Node": 40, "Other": 60, "Dead": 0}),
+        ))
+    }
+
+    async fn fixture_proxy_providers(
+        headers: HeaderMap,
+    ) -> Result<Json<serde_json::Value>, StatusCode> {
+        auth(&headers)?;
+        Ok(Json(serde_json::json!({
+            "providers": {
+                "remote": {
+                    "name": "remote",
+                    "type": "Proxy",
+                    "vehicleType": "HTTP",
+                    "updatedAt": "2026-12-13T00:00:00Z",
+                    "proxies": [{"name": "Node"}, {"name": "Other"}]
+                }
+            }
+        })))
+    }
+
+    async fn fixture_rule_providers(
+        headers: HeaderMap,
+    ) -> Result<Json<serde_json::Value>, StatusCode> {
+        auth(&headers)?;
+        Ok(Json(serde_json::json!({
+            "providers": {
+                "ruleset": {
+                    "name": "ruleset",
+                    "type": "Rule",
+                    "vehicleType": "File",
+                    "updatedAt": "2026-12-13T00:00:00Z",
+                    "ruleCount": 12
+                }
+            }
+        })))
+    }
+
     async fn fixture_listener() -> Option<TcpListener> {
         match TcpListener::bind("127.0.0.1:0").await {
             Ok(listener) => Some(listener),
@@ -554,6 +744,12 @@ mod tests {
             .route("/version", get(fixture_version))
             .route("/proxies", get(fixture_proxies))
             .route("/proxies/{name}", put(fixture_ok))
+            .route("/proxies/{name}/delay", get(fixture_proxy_delay))
+            .route("/group/{name}/delay", get(fixture_group_delay))
+            .route("/providers/proxies", get(fixture_proxy_providers))
+            .route("/providers/rules", get(fixture_rule_providers))
+            .route("/providers/proxies/{name}", put(fixture_ok))
+            .route("/providers/rules/{name}", put(fixture_ok))
             .route("/connections", get(fixture_connections).delete(fixture_ok))
             .route("/connections/{id}", delete(fixture_ok))
             .route("/configs", get(fixture_mode).patch(fixture_ok))
@@ -579,6 +775,27 @@ mod tests {
         assert_eq!(connections.connections[0].metadata.host, "example.com");
         client.close_connection("conn-1").await.expect("close one");
         client.close_all_connections().await.expect("close all");
+        assert_eq!(
+            client.proxy_delay("Node", "", 5_000).await.expect("delay"),
+            42
+        );
+        assert_eq!(
+            client
+                .group_delay("Auto", "https://example.test", 5_000)
+                .await
+                .expect("group delay"),
+            50
+        );
+        let providers = client.providers().await.expect("providers");
+        assert_eq!(providers.proxies[0].name, "remote");
+        assert_eq!(providers.proxies[0].vehicle_type, "HTTP");
+        assert_eq!(providers.proxies[0].item_count, 2);
+        assert_eq!(providers.rules[0].name, "ruleset");
+        assert_eq!(providers.rules[0].item_count, 12);
+        client
+            .refresh_provider("proxy", "remote")
+            .await
+            .expect("refresh provider");
 
         server.abort();
     }
