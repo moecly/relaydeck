@@ -6,10 +6,13 @@ use relaydeck_client::Client;
 use relaydeck_config::{ConfigStore, Paths};
 use relaydeck_helper::{HelperClient, HelperRequest};
 use relaydeck_protocol::{
-    AppConfig, ConfigUpdateResult, CoreStatus, DaemonStatus, ProfileCreateRequest, ProfileKind,
-    ProfileUpdateRequest, RenderRequest, RenderResult, Rule, RulesUpdateRequest,
-    RuntimeCloseResult, RuntimeConnections, RuntimeHealth, RuntimeMode, RuntimeProxies,
-    RuntimeSelectRequest, RuntimeSelectionResult, SystemProxyUpdateRequest, TunUpdateRequest,
+    AppConfig, ConfigUpdateResult, CoreInstallRequest, CoreRollbackRequest, CoreStatus,
+    CoreUpdateStatus, DaemonStatus, GeoStatus, GeoUpdateResult, ProfileCreateRequest,
+    ProfileImportRequest, ProfileImportResult, ProfileKind, ProfileUpdateRequest, RenderRequest,
+    RenderResult, Rule, RulesUpdateRequest, RuntimeCloseResult, RuntimeConnections,
+    RuntimeDelayRequest, RuntimeDelayResult, RuntimeHealth, RuntimeMode,
+    RuntimeProviderRefreshRequest, RuntimeProviders, RuntimeProxies, RuntimeSelectRequest,
+    RuntimeSelectionResult, SystemProxyUpdateRequest, TunPermissionStatus, TunUpdateRequest,
     UpdateStatus, WebDavBackupRequest, WebDavRestoreRequest, method,
 };
 use serde_json::Value;
@@ -43,8 +46,9 @@ enum Command {
     Rules(RulesArgs),
     Core(CoreArgs),
     Runtime(RuntimeArgs),
-    Tun(ToggleArgs),
+    Tun(TunArgs),
     Proxy(ToggleArgs),
+    Geo(GeoArgs),
     Webdav(WebdavArgs),
     Update(UpdateArgs),
     Helper,
@@ -88,6 +92,16 @@ enum ConfigCommand {
         ipv6: Option<bool>,
         #[arg(long)]
         unified_delay: Option<bool>,
+        #[arg(long)]
+        dns_enabled: Option<bool>,
+        #[arg(long)]
+        dns_listen: Option<String>,
+        #[arg(long)]
+        dns_mode: Option<String>,
+        #[arg(long)]
+        dns_nameserver: Option<String>,
+        #[arg(long)]
+        geo_enabled: Option<bool>,
     },
 }
 
@@ -134,6 +148,17 @@ enum ProfileCommand {
         interval: Option<u64>,
         #[arg(long)]
         auto_update: Option<bool>,
+    },
+    Import {
+        url: String,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long)]
+        interval: Option<u64>,
+        #[arg(long)]
+        no_select: bool,
+        #[arg(long)]
+        start: bool,
     },
 }
 
@@ -196,6 +221,20 @@ enum RuntimeCommand {
     Close {
         id: Option<String>,
     },
+    Delay {
+        name: String,
+        #[arg(long)]
+        group: bool,
+        #[arg(long)]
+        url: Option<String>,
+        #[arg(long)]
+        timeout: Option<u64>,
+    },
+    Providers,
+    RefreshProvider {
+        kind: String,
+        name: String,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -204,6 +243,16 @@ enum CoreCommand {
     Stop,
     Reload,
     Status,
+    Check,
+    UpdateStatus,
+    Install {
+        version: Option<String>,
+        #[arg(long)]
+        force: bool,
+    },
+    Rollback {
+        version: Option<String>,
+    },
 }
 
 #[derive(Debug, Args)]
@@ -217,6 +266,36 @@ enum ToggleCommand {
     On,
     Off,
     Status,
+}
+
+#[derive(Debug, Args)]
+struct TunArgs {
+    #[command(subcommand)]
+    command: TunCommand,
+}
+
+#[derive(Debug, Subcommand)]
+enum TunCommand {
+    On,
+    Off,
+    Status,
+    Authorize {
+        #[arg(long)]
+        apply: bool,
+    },
+}
+
+#[derive(Debug, Args)]
+struct GeoArgs {
+    #[command(subcommand)]
+    command: GeoCommand,
+}
+
+#[derive(Debug, Subcommand)]
+enum GeoCommand {
+    Status,
+    Update,
+    Rollback,
 }
 
 #[derive(Debug, Args)]
@@ -331,6 +410,11 @@ async fn main() -> anyhow::Result<()> {
                 log_level,
                 ipv6,
                 unified_delay,
+                dns_enabled,
+                dns_listen,
+                dns_mode,
+                dns_nameserver,
+                geo_enabled,
             } => {
                 if mixed_port.is_none()
                     && socks_port.is_none()
@@ -340,6 +424,11 @@ async fn main() -> anyhow::Result<()> {
                     && log_level.is_none()
                     && ipv6.is_none()
                     && unified_delay.is_none()
+                    && dns_enabled.is_none()
+                    && dns_listen.is_none()
+                    && dns_mode.is_none()
+                    && dns_nameserver.is_none()
+                    && geo_enabled.is_none()
                 {
                     anyhow::bail!("config set requires at least one field flag");
                 }
@@ -367,6 +456,26 @@ async fn main() -> anyhow::Result<()> {
                 }
                 if let Some(value) = unified_delay {
                     config.network.unified_delay = value;
+                }
+                if let Some(value) = dns_enabled {
+                    config.dns.enabled = value;
+                }
+                if let Some(value) = dns_listen {
+                    config.dns.listen = value;
+                }
+                if let Some(value) = dns_mode {
+                    config.dns.enhanced_mode = value;
+                }
+                if let Some(value) = dns_nameserver {
+                    config.dns.nameserver = value
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty())
+                        .map(str::to_string)
+                        .collect();
+                }
+                if let Some(value) = geo_enabled {
+                    config.geo.enabled = value;
                 }
                 let result: ConfigUpdateResult =
                     client.call(method::CONFIG_UPDATE, &config).await?;
@@ -396,6 +505,7 @@ async fn main() -> anyhow::Result<()> {
         Command::Runtime(args) => handle_runtime(&client, cli.json, args).await?,
         Command::Tun(args) => handle_tun(&client, cli.json, args).await?,
         Command::Proxy(args) => handle_proxy(&client, cli.json, args).await?,
+        Command::Geo(args) => handle_geo(&client, cli.json, args).await?,
         Command::Webdav(args) => handle_webdav(&client, cli.json, args).await?,
         Command::Update(args) => handle_update(&client, cli.json, args).await?,
         Command::Helper => {
@@ -521,6 +631,42 @@ async fn handle_profile(client: &Client, json: bool, args: ProfileArgs) -> anyho
                 .await?;
             print_json(json, &profile)?;
         }
+        ProfileCommand::Import {
+            url,
+            name,
+            interval,
+            no_select,
+            start,
+        } => {
+            let result: ProfileImportResult = client
+                .call(
+                    method::PROFILE_IMPORT,
+                    &ProfileImportRequest {
+                        name,
+                        url,
+                        interval_minutes: interval,
+                        select: !no_select,
+                        start_core: start,
+                    },
+                )
+                .await?;
+            if json {
+                print_json(true, &result)?;
+            } else {
+                println!(
+                    "imported {} ({} bytes){}",
+                    result.profile.name,
+                    result.update.bytes,
+                    if result.selected { "; selected" } else { "" }
+                );
+                if result.core_started {
+                    println!("core started");
+                }
+                for warning in &result.warnings {
+                    println!("warning: {warning}");
+                }
+            }
+        }
     }
     Ok(())
 }
@@ -568,17 +714,70 @@ async fn handle_rules(client: &Client, json: bool, args: RulesArgs) -> anyhow::R
 }
 
 async fn handle_core(client: &Client, json: bool, args: CoreArgs) -> anyhow::Result<()> {
-    let (method, label) = match args.command {
-        CoreCommand::Start => (method::CORE_START, "start"),
-        CoreCommand::Stop => (method::CORE_STOP, "stop"),
-        CoreCommand::Reload => (method::CORE_RELOAD, "reload"),
-        CoreCommand::Status => (method::CORE_STATUS, "status"),
-    };
+    match args.command {
+        CoreCommand::Start => print_core_status(client, json, method::CORE_START, "start").await?,
+        CoreCommand::Stop => print_core_status(client, json, method::CORE_STOP, "stop").await?,
+        CoreCommand::Reload => {
+            print_core_status(client, json, method::CORE_RELOAD, "reload").await?
+        }
+        CoreCommand::Status => {
+            print_core_status(client, json, method::CORE_STATUS, "status").await?
+        }
+        CoreCommand::Check => {
+            let status: CoreUpdateStatus =
+                client.call(method::CORE_UPDATE_CHECK, &Value::Null).await?;
+            print_core_update(json, "check", &status)?;
+        }
+        CoreCommand::UpdateStatus => {
+            let status: CoreUpdateStatus = client
+                .call(method::CORE_UPDATE_STATUS, &Value::Null)
+                .await?;
+            print_core_update(json, "status", &status)?;
+        }
+        CoreCommand::Install { version, force } => {
+            let status: CoreUpdateStatus = client
+                .call(method::CORE_INSTALL, &CoreInstallRequest { version, force })
+                .await?;
+            print_core_update(json, "install", &status)?;
+        }
+        CoreCommand::Rollback { version } => {
+            let status: CoreUpdateStatus = client
+                .call(method::CORE_ROLLBACK, &CoreRollbackRequest { version })
+                .await?;
+            print_core_update(json, "rollback", &status)?;
+        }
+    }
+    Ok(())
+}
+
+async fn print_core_status(
+    client: &Client,
+    json: bool,
+    method: &str,
+    label: &str,
+) -> anyhow::Result<()> {
     let status: CoreStatus = client.call(method, &Value::Null).await?;
     if json {
         print_json(true, &status)?;
     } else {
         println!("{label}: {:?} {}", status.state, status.message);
+    }
+    Ok(())
+}
+
+fn print_core_update(json: bool, label: &str, status: &CoreUpdateStatus) -> anyhow::Result<()> {
+    if json {
+        return print_json(true, status);
+    }
+    println!(
+        "{label}: {:?} source={} current={} available={}",
+        status.state,
+        status.source,
+        status.current_version.as_deref().unwrap_or("-"),
+        status.available_version.as_deref().unwrap_or("-")
+    );
+    if let Some(error) = &status.error {
+        println!("error: {error}");
     }
     Ok(())
 }
@@ -735,17 +934,72 @@ async fn handle_runtime(client: &Client, json: bool, args: RuntimeArgs) -> anyho
                 println!("closed {}", result.closed);
             }
         }
+        RuntimeCommand::Delay {
+            name,
+            group,
+            url,
+            timeout,
+        } => {
+            let result: RuntimeDelayResult = client
+                .call(
+                    method::RUNTIME_DELAY,
+                    &RuntimeDelayRequest {
+                        name,
+                        group,
+                        url,
+                        timeout_ms: timeout,
+                    },
+                )
+                .await?;
+            if json {
+                print_json(true, &result)?;
+            } else if let Some(error) = &result.error {
+                println!("{}: failed: {error}", result.name);
+            } else {
+                println!("{}: {} ms", result.name, result.delay);
+            }
+            if let Some(error) = result.error {
+                anyhow::bail!("delay test failed: {error}");
+            }
+        }
+        RuntimeCommand::Providers => {
+            let providers: RuntimeProviders =
+                client.call(method::RUNTIME_PROVIDERS, &Value::Null).await?;
+            if json {
+                print_json(true, &providers)?;
+            } else {
+                for provider in providers.proxies.iter().chain(providers.rules.iter()) {
+                    println!(
+                        "{} {} [{}] items={} updated={}",
+                        provider.kind,
+                        provider.name,
+                        provider.vehicle_type,
+                        provider.item_count,
+                        provider.updated_at.as_deref().unwrap_or("-")
+                    );
+                }
+            }
+        }
+        RuntimeCommand::RefreshProvider { kind, name } => {
+            let providers: RuntimeProviders = client
+                .call(
+                    method::RUNTIME_PROVIDER_REFRESH,
+                    &RuntimeProviderRefreshRequest { kind, name },
+                )
+                .await?;
+            print_json(json, &providers)?;
+        }
     }
     Ok(())
 }
 
-async fn handle_tun(client: &Client, json: bool, args: ToggleArgs) -> anyhow::Result<()> {
+async fn handle_tun(client: &Client, json: bool, args: TunArgs) -> anyhow::Result<()> {
     match args.command {
-        ToggleCommand::Status => {
+        TunCommand::Status => {
             let status: Value = client.call(method::TUN_GET, &Value::Null).await?;
             print_json(json, &status)?;
         }
-        ToggleCommand::On => {
+        TunCommand::On => {
             let status: Value = client
                 .call(
                     method::TUN_UPDATE,
@@ -757,7 +1011,7 @@ async fn handle_tun(client: &Client, json: bool, args: ToggleArgs) -> anyhow::Re
                 .await?;
             print_json(json, &status)?;
         }
-        ToggleCommand::Off => {
+        TunCommand::Off => {
             let status: Value = client
                 .call(
                     method::TUN_UPDATE,
@@ -769,6 +1023,87 @@ async fn handle_tun(client: &Client, json: bool, args: ToggleArgs) -> anyhow::Re
                 .await?;
             print_json(json, &status)?;
         }
+        TunCommand::Authorize { apply } => {
+            let status: TunPermissionStatus = client
+                .call(method::CORE_TUN_PERMISSION, &Value::Null)
+                .await?;
+            if json {
+                print_json(true, &status)?;
+            } else {
+                println!("{}", status.message);
+                if let Some(binary) = &status.binary {
+                    println!("binary: {binary}");
+                }
+                if let Some(command) = &status.command {
+                    println!("command: {command}");
+                }
+                println!(
+                    "cap_net_admin={} cap_net_raw={} root={}",
+                    status.cap_net_admin, status.cap_net_raw, status.root
+                );
+            }
+            if apply {
+                if status.root || (status.cap_net_admin && status.cap_net_raw) {
+                    println!("TUN capabilities are already available");
+                    return Ok(());
+                }
+                let binary = status
+                    .binary
+                    .as_deref()
+                    .ok_or_else(|| anyhow::anyhow!("mihomo binary is not installed"))?;
+                let exit = std::process::Command::new("sudo")
+                    .args(["setcap", "cap_net_admin,cap_net_raw+ep", binary])
+                    .status()
+                    .context("failed to run sudo setcap")?;
+                if !exit.success() {
+                    anyhow::bail!("sudo setcap exited with {exit}");
+                }
+                let status: TunPermissionStatus = client
+                    .call(method::CORE_TUN_PERMISSION, &Value::Null)
+                    .await?;
+                print_json(json, &status)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn handle_geo(client: &Client, json: bool, args: GeoArgs) -> anyhow::Result<()> {
+    match args.command {
+        GeoCommand::Status => {
+            let status: GeoStatus = client.call(method::GEO_STATUS, &Value::Null).await?;
+            print_geo(json, &status)?;
+        }
+        GeoCommand::Update => {
+            let result: GeoUpdateResult = client.call(method::GEO_UPDATE, &Value::Null).await?;
+            if json {
+                print_json(true, &result)?;
+            } else {
+                println!("updated: {}", result.updated.join(", "));
+                print_geo(false, &result.status)?;
+            }
+        }
+        GeoCommand::Rollback => {
+            let status: GeoStatus = client.call(method::GEO_ROLLBACK, &Value::Null).await?;
+            print_geo(json, &status)?;
+        }
+    }
+    Ok(())
+}
+
+fn print_geo(json: bool, status: &GeoStatus) -> anyhow::Result<()> {
+    if json {
+        return print_json(true, status);
+    }
+    println!(
+        "enabled={} ready={} {}",
+        status.enabled, status.all_present, status.message
+    );
+    for file in &status.files {
+        println!(
+            "  {} present={} size={} backup={}",
+            file.name, file.present, file.size, file.backup
+        );
     }
     Ok(())
 }
