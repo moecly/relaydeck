@@ -1,19 +1,21 @@
-import { useState } from "react";
-import { api, ApiError } from "../api/client";
+import { useEffect, useState } from "react";
+import { api } from "../api/client";
 import type { AppConfig, Profile, ProfileKind } from "../api/types";
+import { errorMessage, formatDate, profileKindTone } from "../format";
+import { ConfirmDialog, Modal } from "./Modal";
+import { Icon } from "./icons";
 import {
   Badge,
+  Banner,
+  Button,
   Card,
   EmptyState,
   Field,
-  formatDate,
-  profileKindTone,
-} from "./ui";
+  PageHeader,
+} from "./primitives";
+import { SelectField } from "./SelectField";
 
-function errorMessage(error: unknown) {
-  if (error instanceof ApiError) return `${error.code}: ${error.message}`;
-  return error instanceof Error ? error.message : "操作失败";
-}
+const DEFAULT_CONTENT = "proxies: []\n";
 
 export function ProfilesPage({
   profiles,
@@ -21,46 +23,133 @@ export function ProfilesPage({
   onRefresh,
   onError,
   onNotice,
+  onDirtyChange,
 }: {
   profiles: Profile[];
   config: AppConfig | null;
   onRefresh: () => Promise<void>;
   onError: (message: string) => void;
   onNotice: (message: string) => void;
+  onDirtyChange: (dirty: boolean) => void;
 }) {
   const [createOpen, setCreateOpen] = useState(false);
   const [name, setName] = useState("");
   const [kind, setKind] = useState<ProfileKind>("local");
   const [url, setUrl] = useState("");
   const [intervalMinutes, setIntervalMinutes] = useState(60);
-  const [content, setContent] = useState("proxies: []\n");
+  const [content, setContent] = useState(DEFAULT_CONTENT);
+  const [createError, setCreateError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [editing, setEditing] = useState<Profile | null>(null);
   const [editContent, setEditContent] = useState("");
+  const [editOriginal, setEditOriginal] = useState("");
   const [editUrl, setEditUrl] = useState("");
   const [editInterval, setEditInterval] = useState(60);
   const [editAutoUpdate, setEditAutoUpdate] = useState(true);
+  const [editError, setEditError] = useState<string | null>(null);
+  const [discard, setDiscard] = useState<"create" | "edit" | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<Profile | null>(null);
+
+  const createDirty =
+    createOpen &&
+    (kind === "subscription"
+      ? name.trim() !== "" || url.trim() !== "" || intervalMinutes !== 60
+      : name.trim() !== "" || content !== DEFAULT_CONTENT);
+  const editDirty =
+    editing !== null &&
+    (editContent !== editOriginal ||
+      (editing.kind === "subscription" &&
+        (editUrl.trim() !== (editing.url ?? "") ||
+          editInterval !== editing.interval_minutes ||
+          editAutoUpdate !== editing.auto_update)));
+  const activeProfileName = config?.active_profile
+    ? profiles.find((profile) => profile.id === config.active_profile)?.name ??
+      config.active_profile
+    : "未选择";
+
+  useEffect(() => {
+    onDirtyChange(createDirty || editDirty);
+  }, [createDirty, editDirty, onDirtyChange]);
+
+  useEffect(
+    () => () => {
+      onDirtyChange(false);
+    },
+    [onDirtyChange],
+  );
+
+  function resetCreate() {
+    setName("");
+    setKind("local");
+    setUrl("");
+    setIntervalMinutes(60);
+    setContent(DEFAULT_CONTENT);
+    setCreateError(null);
+  }
+
+  function openCreate() {
+    resetCreate();
+    setCreateOpen(true);
+  }
+
+  function closeCreate() {
+    setCreateOpen(false);
+    resetCreate();
+  }
+
+  function requestCloseCreate() {
+    if (busy === "create") return;
+    if (createDirty) {
+      setDiscard("create");
+      return;
+    }
+    closeCreate();
+  }
+
+  function closeEditor() {
+    setEditing(null);
+    setEditContent("");
+    setEditOriginal("");
+    setEditUrl("");
+    setEditInterval(60);
+    setEditAutoUpdate(true);
+    setEditError(null);
+  }
+
+  function requestCloseEditor() {
+    if (editing && busy === editing.id) return;
+    if (editDirty) {
+      setDiscard("edit");
+      return;
+    }
+    closeEditor();
+  }
 
   async function createProfile(event: React.FormEvent) {
     event.preventDefault();
+    if (!name.trim()) {
+      setCreateError("名称不能为空");
+      return;
+    }
+    if (kind === "subscription" && !url.trim()) {
+      setCreateError("订阅 URL 不能为空");
+      return;
+    }
     setBusy("create");
+    setCreateError(null);
     try {
       await api.createProfile({
-        name: name.trim(),
-        kind,
-        url: kind === "subscription" ? url.trim() : undefined,
         content: kind === "local" ? content : undefined,
         interval_minutes: kind === "subscription" ? intervalMinutes : undefined,
+        kind,
+        name: name.trim(),
+        url: kind === "subscription" ? url.trim() : undefined,
       });
-      setCreateOpen(false);
-      setName("");
-      setUrl("");
-      setIntervalMinutes(60);
-      setContent("proxies: []\n");
+      closeCreate();
       await onRefresh();
       onNotice("profile 已创建");
     } catch (error) {
-      onError(errorMessage(error));
+      setCreateError(errorMessage(error));
     } finally {
       setBusy(null);
     }
@@ -79,11 +168,13 @@ export function ProfilesPage({
     }
   }
 
-  async function deleteProfile(profile: Profile) {
-    if (!window.confirm(`删除 profile「${profile.name}」？`)) return;
+  async function confirmDelete() {
+    if (!deleteTarget) return;
+    const profile = deleteTarget;
     setBusy(profile.id);
     try {
       await api.deleteProfile(profile.id);
+      setDeleteTarget(null);
       await onRefresh();
       onNotice("profile 已删除");
     } catch (error) {
@@ -129,9 +220,11 @@ export function ProfilesPage({
       const result = await api.profileContent(profile.id);
       setEditing(profile);
       setEditContent(result.content);
+      setEditOriginal(result.content);
       setEditUrl(profile.url ?? "");
       setEditInterval(profile.interval_minutes);
       setEditAutoUpdate(profile.auto_update);
+      setEditError(null);
     } catch (error) {
       onError(errorMessage(error));
     } finally {
@@ -142,17 +235,18 @@ export function ProfilesPage({
   async function saveContent() {
     if (!editing) return;
     setBusy(editing.id);
+    setEditError(null);
     try {
       if (editing.kind === "subscription") {
         await api.updateProfile({
-          id: editing.id,
-          url: editUrl.trim(),
-          interval_minutes: editInterval,
           auto_update: editAutoUpdate,
+          id: editing.id,
+          interval_minutes: editInterval,
+          url: editUrl.trim(),
         });
       }
       await api.updateProfileContent(editing.id, editContent);
-      setEditing(null);
+      closeEditor();
       await onRefresh();
       onNotice(
         editing.kind === "subscription"
@@ -160,242 +254,363 @@ export function ProfilesPage({
           : "profile 内容已保存",
       );
     } catch (error) {
-      onError(errorMessage(error));
+      setEditError(errorMessage(error));
     } finally {
       setBusy(null);
     }
   }
 
+  function confirmDiscard() {
+    if (discard === "create") closeCreate();
+    if (discard === "edit") closeEditor();
+    setDiscard(null);
+  }
+
   return (
     <div className="page-stack">
-      <div className="hero">
-        <div>
-          <span className="eyebrow">PROFILES</span>
-          <h1>Profile 与订阅</h1>
-          <p className="muted">
-            基础 profile 决定代理内容；Merge 与 Script 按顺序叠加，控制面字段始终由 daemon 覆盖。
-          </p>
-        </div>
-        <div className="button-row">
-          <button className="btn" onClick={() => void updateAll()} disabled={busy === "all"}>
-            更新全部订阅
-          </button>
-          <button className="btn btn-primary" onClick={() => setCreateOpen(true)}>
-            新建 profile
-          </button>
-        </div>
-      </div>
+      <PageHeader
+        actions={
+          <div className="button-row">
+            <Button
+              icon={<Icon name="refresh" size={15} />}
+              loading={busy === "all"}
+              onClick={() => void updateAll()}
+              size="sm"
+              variant="secondary"
+            >
+              更新全部订阅
+            </Button>
+            <Button
+              icon={<Icon name="plus" size={15} />}
+              onClick={openCreate}
+              size="sm"
+              variant="primary"
+            >
+              新建 profile
+            </Button>
+          </div>
+        }
+        description="基础 profile 决定代理内容；Merge 与 Script 按顺序叠加，控制面字段始终由 daemon 覆盖。"
+        eyebrow="PROFILES"
+        meta={
+          config ? (
+            <span>
+              当前激活：<strong>{activeProfileName}</strong>
+            </span>
+          ) : undefined
+        }
+        title="Profile 与订阅"
+      />
 
       <Card
+        actions={<Badge tone="neutral">{profiles.length} 个</Badge>}
+        icon="profiles"
+        subtitle="订阅更新和内容写入都只通过 daemon API 完成。"
         title="Profile 列表"
-        subtitle={config ? `当前激活：${config.active_profile ?? "未选择"}` : undefined}
       >
         {profiles.length === 0 ? (
-          <EmptyState title="没有 profile" hint="创建一个本地 profile 或添加订阅。" />
+          <EmptyState
+            action={
+              <Button onClick={openCreate} variant="primary">
+                新建第一个 profile
+              </Button>
+            }
+            hint="创建一个本地 profile 或添加订阅。"
+            icon="profiles"
+            title="没有 profile"
+          />
         ) : (
           <div className="profile-list">
-            {profiles.map((profile) => (
-              <div
-                className={`profile-row ${profile.selected ? "selected" : ""}`}
-                key={profile.id}
-              >
-                <div className="profile-main">
-                  <div className="profile-title">
-                    <strong>{profile.name}</strong>
-                    <Badge tone={profileKindTone(profile.kind)}>{profile.kind}</Badge>
-                    {profile.selected && <Badge tone="green">active</Badge>}
+            {profiles.map((profile) => {
+              const rowBusy = busy === profile.id;
+              return (
+                <div className="profile-row" key={profile.id}>
+                  <div className="profile-main">
+                    <div className="profile-title">
+                      <strong>{profile.name}</strong>
+                      <Badge tone={profileKindTone(profile.kind)}>{profile.kind}</Badge>
+                      {profile.selected && <Badge tone="success">active</Badge>}
+                    </div>
+                    <div className="profile-meta">
+                      <span className="mono">{profile.file ?? "no file"}</span>
+                      {profile.url && <span className="mono truncate">{profile.url}</span>}
+                      <span>updated {formatDate(profile.updated_at)}</span>
+                      {profile.kind === "subscription" && (
+                        <span>
+                          every {profile.interval_minutes}m · auto{" "}
+                          {profile.auto_update ? "on" : "off"}
+                        </span>
+                      )}
+                    </div>
                   </div>
-                  <div className="profile-meta">
-                    <span className="mono">{profile.file ?? "no file"}</span>
-                    {profile.url && <span className="mono truncate">{profile.url}</span>}
-                    <span>updated {formatDate(profile.updated_at)}</span>
-                    {profile.kind === "subscription" && (
-                      <span>
-                        every {profile.interval_minutes}m · auto {profile.auto_update ? "on" : "off"}
-                      </span>
-                    )}
-                  </div>
-                </div>
-                <div className="profile-actions">
-                  <button
-                    className="btn btn-small"
-                    disabled={busy === profile.id || profile.selected}
-                    onClick={() => void selectProfile(profile)}
-                  >
-                    选择
-                  </button>
-                  <button
-                    className="btn btn-small"
-                    disabled={busy === profile.id}
-                    onClick={() => void openEditor(profile)}
-                  >
-                    内容
-                  </button>
-                  {profile.kind === "subscription" && (
-                    <button
-                      className="btn btn-small"
-                      disabled={busy === profile.id}
-                      onClick={() => void updateSubscription(profile)}
+                  <div className="profile-actions">
+                    <Button
+                      disabled={rowBusy || profile.selected}
+                      onClick={() => void selectProfile(profile)}
+                      size="sm"
+                      variant="secondary"
                     >
-                      更新
-                    </button>
-                  )}
-                  <button
-                    className="btn btn-small btn-danger"
-                    disabled={busy === profile.id || profile.selected}
-                    onClick={() => void deleteProfile(profile)}
-                  >
-                    删除
-                  </button>
+                      选择
+                    </Button>
+                    <Button
+                      disabled={rowBusy}
+                      icon={<Icon name="edit" size={14} />}
+                      onClick={() => void openEditor(profile)}
+                      size="sm"
+                      variant="secondary"
+                    >
+                      内容
+                    </Button>
+                    {profile.kind === "subscription" && (
+                      <Button
+                        disabled={rowBusy}
+                        icon={<Icon name="refresh" size={14} />}
+                        onClick={() => void updateSubscription(profile)}
+                        size="sm"
+                        variant="secondary"
+                      >
+                        更新
+                      </Button>
+                    )}
+                    <Button
+                      className="btn-quiet-danger"
+                      disabled={rowBusy || profile.selected}
+                      icon={<Icon name="trash" size={14} />}
+                      onClick={() => setDeleteTarget(profile)}
+                      size="sm"
+                      variant="ghost"
+                    >
+                      删除
+                    </Button>
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </Card>
 
-      {createOpen && (
-        <div className="modal-backdrop" onClick={() => setCreateOpen(false)}>
-          <div className="modal" onClick={(event) => event.stopPropagation()}>
-            <div className="modal-head">
-              <h2>新建 profile</h2>
-              <button className="btn btn-small" onClick={() => setCreateOpen(false)}>
-                关闭
-              </button>
-            </div>
-            <form onSubmit={createProfile} className="form-grid">
-              <Field label="名称">
+      <Modal
+        description="Merge/Script 由默认配置创建，不在 UI 中新增。"
+        footer={
+          <>
+            <Button
+              disabled={busy === "create"}
+              onClick={requestCloseCreate}
+              variant="secondary"
+            >
+              取消
+            </Button>
+            <Button
+              disabled={
+                !name.trim() || (kind === "subscription" && !url.trim())
+              }
+              form="create-profile-form"
+              loading={busy === "create"}
+              type="submit"
+              variant="primary"
+            >
+              创建
+            </Button>
+          </>
+        }
+        onClose={requestCloseCreate}
+        open={createOpen}
+        size="lg"
+        title="新建 profile"
+      >
+        <form className="form-grid" id="create-profile-form" onSubmit={createProfile}>
+          <Field htmlFor="profile-name" label="名称">
+            <input
+              autoFocus
+              className="input"
+              data-autofocus
+              id="profile-name"
+              onChange={(event) => setName(event.target.value)}
+              required
+              value={name}
+            />
+          </Field>
+          <Field htmlFor="profile-kind" label="类型">
+            <SelectField
+              id="profile-kind"
+              onChange={(next) => setKind(next)}
+              options={[
+                { value: "local", label: "local" },
+                { value: "subscription", label: "subscription" },
+              ]}
+              value={kind}
+            />
+          </Field>
+          {kind === "subscription" ? (
+            <>
+              <Field
+                className="span-full"
+                hint="订阅会由 daemon 定期更新；URL 只保存在 daemon 配置中。"
+                htmlFor="profile-url"
+                label="订阅 URL"
+              >
                 <input
-                  className="input"
-                  value={name}
-                  onChange={(event) => setName(event.target.value)}
+                  className="input mono"
+                  id="profile-url"
+                  onChange={(event) => setUrl(event.target.value)}
+                  placeholder="https://example.com/sub.yaml"
                   required
+                  value={url}
                 />
               </Field>
-              <Field label="类型" hint="Merge/Script 由默认配置创建，不在 UI 中新增。">
-                <select
-                  className="input"
-                  value={kind}
-                  onChange={(event) => setKind(event.target.value as ProfileKind)}
-                >
-                  <option value="local">local</option>
-                  <option value="subscription">subscription</option>
-                </select>
-              </Field>
-              {kind === "subscription" ? (
-                <>
-                  <Field label="订阅 URL">
-                    <input
-                      className="input mono"
-                      value={url}
-                      onChange={(event) => setUrl(event.target.value)}
-                      placeholder="https://example.com/sub.yaml"
-                      required
-                    />
-                  </Field>
-                  <Field label="更新间隔（分钟）" hint="按分钟保存；后端调度按到期时间更新。">
-                    <input
-                      className="input mono"
-                      type="number"
-                      min={1}
-                      value={intervalMinutes}
-                      onChange={(event) =>
-                        setIntervalMinutes(Math.max(1, Number(event.target.value)))
-                      }
-                    />
-                  </Field>
-                </>
-              ) : (
-                <Field label="初始 YAML">
-                  <textarea
-                    className="input textarea mono"
-                    value={content}
-                    onChange={(event) => setContent(event.target.value)}
-                    rows={12}
-                    spellCheck={false}
-                  />
-                </Field>
-              )}
-              <div className="modal-actions">
-                <button type="button" className="btn" onClick={() => setCreateOpen(false)}>
-                  取消
-                </button>
-                <button className="btn btn-primary" disabled={busy === "create"}>
-                  {busy === "create" ? "创建中…" : "创建"}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {editing && (
-        <div className="modal-backdrop" onClick={() => setEditing(null)}>
-          <div className="modal modal-wide" onClick={(event) => event.stopPropagation()}>
-            <div className="modal-head">
-              <div>
-                <h2>{editing.name}</h2>
-                <p className="muted mono">{editing.file}</p>
-              </div>
-              <button className="btn btn-small" onClick={() => setEditing(null)}>
-                关闭
-              </button>
-            </div>
-            {editing.kind === "subscription" && (
-              <div className="form-grid">
-                <Field label="订阅 URL">
-                  <input
-                    className="input mono"
-                    value={editUrl}
-                    onChange={(event) => setEditUrl(event.target.value)}
-                  />
-                </Field>
-                <div className="two-column">
-                  <Field label="更新间隔（分钟）">
-                    <input
-                      className="input mono"
-                      type="number"
-                      min={1}
-                      value={editInterval}
-                      onChange={(event) =>
-                        setEditInterval(Math.max(1, Number(event.target.value)))
-                      }
-                    />
-                  </Field>
-                  <Field label="自动更新">
-                    <select
-                      className="input"
-                      value={editAutoUpdate ? "on" : "off"}
-                      onChange={(event) => setEditAutoUpdate(event.target.value === "on")}
-                    >
-                      <option value="on">on</option>
-                      <option value="off">off</option>
-                    </select>
-                  </Field>
-                </div>
-              </div>
-            )}
-            <textarea
-              className="input textarea mono editor"
-              value={editContent}
-              onChange={(event) => setEditContent(event.target.value)}
-              spellCheck={false}
-            />
-            <div className="modal-actions">
-              <button className="btn" onClick={() => setEditing(null)}>
-                取消
-              </button>
-              <button
-                className="btn btn-primary"
-                disabled={busy === editing.id}
-                onClick={() => void saveContent()}
+              <Field
+                hint="按分钟保存；后端调度按到期时间更新。"
+                htmlFor="profile-interval"
+                label="更新间隔（分钟）"
               >
-                {busy === editing.id ? "保存中…" : "保存内容"}
-              </button>
+                <input
+                  className="input mono"
+                  id="profile-interval"
+                  min={1}
+                  onChange={(event) =>
+                    setIntervalMinutes(Math.max(1, Number(event.target.value)))
+                  }
+                  type="number"
+                  value={intervalMinutes}
+                />
+              </Field>
+            </>
+          ) : (
+            <Field
+              className="span-full"
+              hint="保存后仍可在此页面编辑内容。"
+              htmlFor="profile-content"
+              label="初始 YAML"
+            >
+              <textarea
+                className="input textarea mono"
+                id="profile-content"
+                onChange={(event) => setContent(event.target.value)}
+                rows={12}
+                spellCheck={false}
+                value={content}
+              />
+            </Field>
+          )}
+          {createError && (
+            <div className="span-full">
+              <Banner title="创建失败" tone="danger">
+                {createError}
+              </Banner>
             </div>
+          )}
+        </form>
+      </Modal>
+
+      <Modal
+        description={
+          editing ? (
+            <span className="mono">{editing.file ?? "profile content"}</span>
+          ) : undefined
+        }
+        footer={
+          <>
+            <Button
+              disabled={editing ? busy === editing.id : false}
+              onClick={requestCloseEditor}
+              variant="secondary"
+            >
+              取消
+            </Button>
+            <Button
+              loading={editing ? busy === editing.id : false}
+              onClick={() => void saveContent()}
+              variant="primary"
+            >
+              保存更改
+            </Button>
+          </>
+        }
+        onClose={requestCloseEditor}
+        open={editing !== null}
+        size="xl"
+        title={editing?.name ?? "编辑 profile"}
+      >
+        {editError && (
+          <Banner title="保存失败" tone="danger">
+            {editError}
+          </Banner>
+        )}
+        {editing?.kind === "subscription" && (
+          <div className="form-grid">
+            <Field
+              className="span-full"
+              htmlFor="profile-edit-url"
+              label="订阅 URL"
+            >
+              <input
+                className="input mono"
+                id="profile-edit-url"
+                onChange={(event) => setEditUrl(event.target.value)}
+                value={editUrl}
+              />
+            </Field>
+            <Field
+              hint="按分钟保存；后端调度按到期时间更新。"
+              htmlFor="profile-edit-interval"
+              label="更新间隔（分钟）"
+            >
+              <input
+                className="input mono"
+                id="profile-edit-interval"
+                min={1}
+                onChange={(event) =>
+                  setEditInterval(Math.max(1, Number(event.target.value)))
+                }
+                type="number"
+                value={editInterval}
+              />
+            </Field>
+            <Field htmlFor="profile-edit-auto" label="自动更新">
+              <SelectField
+                id="profile-edit-auto"
+                onChange={(value) => setEditAutoUpdate(value === "on")}
+                options={[
+                  { value: "on", label: "on" },
+                  { value: "off", label: "off" },
+                ]}
+                value={editAutoUpdate ? "on" : "off"}
+              />
+            </Field>
           </div>
-        </div>
-      )}
+        )}
+        <textarea
+          className="editor-area"
+          data-autofocus
+          onChange={(event) => setEditContent(event.target.value)}
+          spellCheck={false}
+          value={editContent}
+        />
+      </Modal>
+
+      <ConfirmDialog
+        confirmLabel="删除"
+        description={
+          deleteTarget
+            ? `删除 profile「${deleteTarget.name}」及其内容？当前激活的 profile 不能删除。`
+            : undefined
+        }
+        busy={deleteTarget !== null && busy === deleteTarget.id}
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={() => void confirmDelete()}
+        open={deleteTarget !== null}
+        title="删除 profile？"
+      />
+
+      <ConfirmDialog
+        confirmLabel="放弃并关闭"
+        description="关闭后，当前弹窗中的未保存内容会丢失。"
+        onCancel={() => setDiscard(null)}
+        onConfirm={confirmDiscard}
+        open={discard !== null}
+        title="放弃未保存的内容？"
+      />
     </div>
   );
 }

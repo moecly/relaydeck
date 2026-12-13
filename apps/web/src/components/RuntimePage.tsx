@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, ApiError } from "../api/client";
+import { api } from "../api/client";
 import type {
   AppConfig,
   RuntimeConnections,
@@ -8,12 +8,16 @@ import type {
   RuntimeProxies,
   RuntimeTraffic,
 } from "../api/types";
-import { Badge, Card, EmptyState, ErrorBanner, Spinner } from "./ui";
-
-function errorMessage(error: unknown) {
-  if (error instanceof ApiError) return `${error.code}: ${error.message}`;
-  return error instanceof Error ? error.message : "操作失败";
-}
+import { errorMessage } from "../format";
+import {
+  Badge,
+  Banner,
+  Button,
+  Card,
+  EmptyState,
+  PageHeader,
+  Spinner,
+} from "./primitives";
 
 function formatBytes(bytes: number) {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
@@ -22,11 +26,13 @@ function formatBytes(bytes: number) {
   return `${(bytes / 1024 ** index).toFixed(index === 0 ? 0 : 1)} ${units[index]}`;
 }
 
-function delayTone(delay: number | undefined): "green" | "yellow" | "red" | "neutral" {
+function delayTone(
+  delay: number | undefined,
+): "success" | "warning" | "danger" | "neutral" {
   if (delay === undefined) return "neutral";
-  if (delay <= 150) return "green";
-  if (delay <= 400) return "yellow";
-  return "red";
+  if (delay <= 150) return "success";
+  if (delay <= 400) return "warning";
+  return "danger";
 }
 
 function lastDelay(history: { delay: number }[]) {
@@ -166,7 +172,7 @@ export function RuntimePage({
           title="运行时代理数据不可用"
           hint="fake core 不提供 external-controller；请在设置中切换到真实 mihomo 并启动 core。"
         />
-        <ErrorBanner message={error} />
+        <Banner tone="danger">{error}</Banner>
       </Card>
     );
   }
@@ -184,30 +190,28 @@ export function RuntimePage({
 
   return (
     <div className="page-stack">
-      {error && <ErrorBanner message={error} />}
-      <div className="hero">
-        <div>
-          <span className="eyebrow">RUNTIME</span>
-          <h1>运行时工作台</h1>
-          <p className="muted">
-            所有操作通过 daemon → mihomo external-controller，前端不直接访问内核 API。
-          </p>
-        </div>
-        <div className="button-row">
-          <Badge tone={trafficLive ? "green" : "yellow"}>
-            traffic {trafficLive ? "live" : "offline"}
-          </Badge>
-          <Badge tone={logsLive ? "green" : "yellow"}>
-            logs {logsLive ? "live" : "offline"}
-          </Badge>
-          <Badge tone={health?.ready ? "green" : "red"}>
-            controller {health?.ready ? "ready" : "offline"}
-          </Badge>
-          <button className="btn" onClick={() => void load()}>
-            刷新
-          </button>
-        </div>
-      </div>
+      {error && <Banner tone="danger">{error}</Banner>}
+      <PageHeader
+        actions={
+          <div className="button-row">
+            <Badge tone={trafficLive ? "success" : "warning"}>
+              traffic {trafficLive ? "live" : "offline"}
+            </Badge>
+            <Badge tone={logsLive ? "success" : "warning"}>
+              logs {logsLive ? "live" : "offline"}
+            </Badge>
+            <Badge tone={health?.ready ? "success" : "danger"}>
+              controller {health?.ready ? "ready" : "offline"}
+            </Badge>
+            <Button onClick={() => void load()} size="sm">
+              刷新
+            </Button>
+          </div>
+        }
+        description="所有操作通过 daemon → mihomo external-controller，前端不直接访问内核 API。"
+        eyebrow="RUNTIME"
+        title="运行时工作台"
+      />
 
       <div className="stat-grid">
         <Card className="stat-card">
@@ -215,14 +219,15 @@ export function RuntimePage({
           <strong className="stat-value">{mode}</strong>
           <div className="button-row">
             {["rule", "global", "direct"].map((candidate) => (
-              <button
+              <Button
                 key={candidate}
-                className={`btn btn-small ${mode === candidate ? "btn-primary" : ""}`}
                 disabled={busy === "mode" || mode === candidate}
                 onClick={() => void changeMode(candidate)}
+                size="sm"
+                variant={mode === candidate ? "primary" : "secondary"}
               >
                 {candidate}
-              </button>
+              </Button>
             ))}
           </div>
         </Card>
@@ -271,7 +276,7 @@ export function RuntimePage({
                       <strong>{group.name}</strong>
                       <span className="muted"> {group.kind}</span>
                     </div>
-                    <Badge tone="blue">{group.now ?? "—"}</Badge>
+                    <Badge tone="info">{group.now ?? "—"}</Badge>
                   </header>
                   {selector ? (
                     <div className="chip-row">
@@ -321,13 +326,14 @@ export function RuntimePage({
         title="连接"
         subtitle="关闭连接会直接作用于 mihomo；失败只影响该条操作。"
         actions={
-          <button
-            className="btn btn-small btn-danger"
+          <Button
             disabled={busy === "close-all" || activeConnections.length === 0}
             onClick={() => void closeAll()}
+            size="sm"
+            variant="danger"
           >
             关闭全部
-          </button>
+          </Button>
         }
       >
         {activeConnections.length === 0 ? (
@@ -368,13 +374,13 @@ export function RuntimePage({
                       ↓ {formatBytes(connection.download)} · ↑ {formatBytes(connection.upload)}
                     </td>
                     <td>
-                      <button
-                        className="btn btn-small"
+                      <Button
                         disabled={busy === `close:${connection.id}`}
                         onClick={() => void closeConnection(connection.id)}
+                        size="sm"
                       >
                         关闭
-                      </button>
+                      </Button>
                     </td>
                   </tr>
                 ))}
@@ -389,7 +395,7 @@ export function RuntimePage({
         subtitle="通过 mihomo /logs WebSocket 转发；只保留本页面最近 300 条。"
         actions={
           <select
-            className="input compact"
+            className="input input-compact"
             value={level}
             onChange={(event) => setLevel(event.target.value)}
           >
@@ -412,9 +418,9 @@ export function RuntimePage({
                   <Badge
                     tone={
                       entry.type === "error"
-                        ? "red"
+                        ? "danger"
                         : entry.type === "warning"
-                          ? "yellow"
+                          ? "warning"
                           : "neutral"
                     }
                   >
