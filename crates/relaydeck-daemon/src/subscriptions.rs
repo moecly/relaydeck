@@ -107,11 +107,7 @@ impl Daemon {
         }
         let content = String::from_utf8(bytes.to_vec())
             .map_err(|_| ApiError::bad_request("subscription is not valid UTF-8"))?;
-        if let Err(error) = serde_yaml_ng::from_str::<serde_yaml_ng::Value>(&content) {
-            return Err(ApiError::bad_request(format!(
-                "subscription is not valid YAML: {error}"
-            )));
-        }
+        validate_subscription_payload(&content)?;
         self.store
             .write_profile(file, &content)
             .map_err(|error| ApiError::internal(error.to_string()))?;
@@ -200,6 +196,19 @@ impl Daemon {
     }
 }
 
+fn validate_subscription_payload(content: &str) -> ApiResult<()> {
+    let value = serde_yaml_ng::from_str::<serde_yaml_ng::Value>(content).map_err(|error| {
+        ApiError::bad_request(format!("subscription is not valid YAML: {error}"))
+    })?;
+    match value {
+        serde_yaml_ng::Value::Mapping(_) | serde_yaml_ng::Value::Null => Ok(()),
+        _ => Err(ApiError::bad_request(
+            "subscription must contain a Clash/mihomo YAML mapping at the top level; \
+             base64 subscription formats are not supported",
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -236,6 +245,10 @@ mod tests {
 
     async fn without_userinfo() -> impl IntoResponse {
         "proxies: []\n"
+    }
+
+    async fn base64_subscription() -> &'static str {
+        "dmxlc3M6Ly9leGFtcGxlLmNvbTo0NDM="
     }
 
     #[tokio::test]
@@ -297,5 +310,45 @@ mod tests {
             stored.subscription_userinfo.as_deref(),
             Some("upload=1; download=2; total=3; expire=1700000000")
         );
+    }
+
+    #[tokio::test]
+    async fn rejects_non_mapping_subscription_without_overwriting_the_profile() {
+        let (_root, daemon) = test_daemon().await;
+        let listener = match TcpListener::bind("127.0.0.1:0").await {
+            Ok(listener) => listener,
+            Err(error) => {
+                eprintln!("skipping subscription mapping fixture: {error}");
+                return;
+            }
+        };
+        let address = listener.local_addr().expect("addr");
+        let app = Router::new().route("/base64", get(base64_subscription));
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.expect("serve");
+        });
+
+        let profile = daemon
+            .create_profile(ProfileCreateRequest {
+                name: "base64".into(),
+                kind: ProfileKind::Subscription,
+                url: Some(format!("http://{address}/base64")),
+                content: None,
+                interval_minutes: Some(60),
+            })
+            .await
+            .expect("create profile");
+        let error = daemon
+            .update_subscription(&profile.id)
+            .await
+            .expect_err("base64 payload must be rejected");
+        assert!(error.message.contains("YAML mapping"));
+        assert!(error.message.contains("base64"));
+
+        let content = daemon
+            .profile_content(&profile.id)
+            .await
+            .expect("profile content");
+        assert_eq!(content.content, "proxies: []\n");
     }
 }
