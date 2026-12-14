@@ -4,6 +4,7 @@
 import argparse
 import json
 import os
+import signal
 import shutil
 import subprocess
 import sys
@@ -170,6 +171,33 @@ def main():
             {},
         )
         checks.append(("core-stop", core_stop["state"] == "stopped"))
+
+        core_restart = api(
+            f"http://127.0.0.1:{args.port}/api/v1/core/start",
+            token,
+            "POST",
+            {},
+        )
+        checks.append(("core-restart", core_restart["state"] == "running"))
+        core_pid = core_restart.get("pid")
+        if core_pid:
+            daemon.terminate()
+            try:
+                daemon.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                daemon.kill()
+                daemon.wait()
+            daemon = None
+            time.sleep(0.5)
+            child_alive = Path(f"/proc/{core_pid}").exists()
+            checks.append(("sigterm-stops-core", not child_alive))
+            if child_alive:
+                try:
+                    os.kill(core_pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+        else:
+            checks.append(("sigterm-stops-core", False))
 
         for name, ok in checks:
             print(f"{name}={'ok' if ok else 'FAIL'}")
