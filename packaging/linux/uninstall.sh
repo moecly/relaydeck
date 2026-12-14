@@ -3,6 +3,8 @@ set -euo pipefail
 
 bindir="${HOME}/.local/bin"
 webdir="${HOME}/.local/share/relaydeck/web"
+geodir="${HOME}/.local/share/relaydeck/geo"
+coredir="${HOME}/.local/share/relaydeck/core"
 unitdir="${XDG_CONFIG_HOME:-${HOME}/.config}/systemd/user"
 appdir="${HOME}/.local/share/applications"
 icondir="${HOME}/.local/share/icons/hicolor/128x128/apps"
@@ -17,6 +19,8 @@ fi
 
 rm -f "${bindir}/relaydeck" "${bindir}/relaydeck-helper" "${bindir}/relaydeck-tui" "${bindir}/relaydeck-desktop"
 rm -rf "${webdir}"
+rm -rf "${geodir}"
+rm -rf "${coredir}"
 rm -f "${appdir}/relaydeck.desktop" "${icondir}/relaydeck.png"
 rm -f "${bashcompdir}/relaydeck" "${zshcompdir}/_relaydeck" "${fishcompdir}/relaydeck.fish"
 rm -f "${unitdir}/relaydeck.service" "${unitdir}/relaydeck-helper.service"

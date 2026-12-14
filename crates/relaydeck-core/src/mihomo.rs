@@ -72,8 +72,7 @@ impl CoreEngine for MihomoCore {
 
         self.status.state = CoreState::Starting;
         self.status.message = "starting mihomo".to_string();
-        let core_home = core_home(config_path);
-        std::fs::create_dir_all(&core_home)?;
+        let core_home = prepare_core_home(config_path)?;
         let mut command = Command::new(&config.binary);
         command.arg("-d").arg(&core_home).arg("-f").arg(config_path);
         command.args(&config.args);
@@ -154,12 +153,18 @@ fn core_home(config_path: &Path) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("core-home"))
 }
 
+pub(crate) fn prepare_core_home(config_path: &Path) -> CoreResult<PathBuf> {
+    let core_home = core_home(config_path);
+    std::fs::create_dir_all(&core_home)?;
+    crate::geo_bundle::seed_core_home(&core_home)?;
+    Ok(core_home)
+}
+
 pub(crate) async fn validate_mihomo(config_path: &Path, config: &CoreConfig) -> CoreResult<()> {
     if !config.validate_config || config.binary.trim().is_empty() {
         return Ok(());
     }
-    let core_home = core_home(config_path);
-    std::fs::create_dir_all(&core_home)?;
+    let core_home = prepare_core_home(config_path)?;
     let mut command = Command::new(&config.binary);
     command
         .arg("-d")

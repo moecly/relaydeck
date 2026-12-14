@@ -264,6 +264,7 @@ impl CoreEngine for MihomoServiceCore {
                 self.options.binary.display()
             )));
         }
+        crate::mihomo::prepare_core_home(config_path)?;
         if let Ok(state) = self.unit_state().await
             && state.active_state == "active"
         {
@@ -276,12 +277,6 @@ impl CoreEngine for MihomoServiceCore {
             self.status.channel = config.channel.clone();
             return self.restart_and_wait().await;
         }
-
-        let core_home = config_path
-            .parent()
-            .map(|parent| parent.join("core-home"))
-            .unwrap_or_else(|| PathBuf::from("core-home"));
-        std::fs::create_dir_all(core_home)?;
 
         self.status.state = CoreState::Starting;
         self.status.message = format!("starting mihomo service {}", self.options.unit);
@@ -331,11 +326,8 @@ impl CoreEngine for MihomoServiceCore {
         Ok(self.status.clone())
     }
 
-    async fn reload(
-        &mut self,
-        _config_path: &Path,
-        _config: &CoreConfig,
-    ) -> CoreResult<CoreStatus> {
+    async fn reload(&mut self, config_path: &Path, _config: &CoreConfig) -> CoreResult<CoreStatus> {
+        crate::mihomo::prepare_core_home(config_path)?;
         self.restart_and_wait().await
     }
 

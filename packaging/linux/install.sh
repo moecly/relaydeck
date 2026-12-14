@@ -11,6 +11,8 @@ fi
 
 bindir="${prefix}/bin"
 webdir="${prefix}/share/relaydeck/web"
+geodir="${prefix}/share/relaydeck/geo"
+coredir="${prefix}/share/relaydeck/core"
 unitdir="${XDG_CONFIG_HOME:-${HOME}/.config}/systemd/user"
 appdir="${prefix}/share/applications"
 icondir="${prefix}/share/icons/hicolor/128x128/apps"
@@ -18,7 +20,7 @@ bashcompdir="${prefix}/share/bash-completion/completions"
 zshcompdir="${prefix}/share/zsh/site-functions"
 fishcompdir="${prefix}/share/fish/vendor_completions.d"
 
-install -d -m 0755 "${bindir}" "${webdir}" "${unitdir}" "${appdir}" "${icondir}" \
+install -d -m 0755 "${bindir}" "${webdir}" "${geodir}" "${coredir}" "${unitdir}" "${appdir}" "${icondir}" \
   "${bashcompdir}" "${zshcompdir}" "${fishcompdir}"
 install -m 0755 "${root}/bin/relaydeck" "${bindir}/relaydeck"
 install -m 0755 "${root}/bin/relaydeck-helper" "${bindir}/relaydeck-helper"
@@ -30,6 +32,12 @@ fi
 rm -rf "${webdir}"
 install -d -m 0755 "${webdir}"
 cp -a "${root}/share/relaydeck/web/." "${webdir}/"
+rm -rf "${geodir}"
+install -d -m 0755 "${geodir}"
+cp -a "${root}/share/relaydeck/geo/." "${geodir}/"
+rm -rf "${coredir}"
+install -d -m 0755 "${coredir}"
+cp -a "${root}/share/relaydeck/core/." "${coredir}/"
 install -m 0644 "${root}/share/applications/relaydeck.desktop" "${appdir}/relaydeck.desktop"
 install -m 0644 "${root}/share/icons/hicolor/128x128/apps/relaydeck.png" "${icondir}/relaydeck.png"
 install -m 0644 "${root}/share/bash-completion/completions/relaydeck" \

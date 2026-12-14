@@ -117,6 +117,7 @@ export function CoreManagerCard({
 
   const hasRollback = (status?.versions.length ?? 0) > 1;
   const systemdManaged = status?.source === "systemd";
+  const bundled = status?.source === "bundled";
 
   return (
     <Card
@@ -138,8 +139,8 @@ export function CoreManagerCard({
       }
       icon="download"
       subtitle={t(
-        "Downloads and verifies mihomo at runtime; the repository and packages do not bundle GPL binaries. Default channel: stable.",
-        "运行时下载并校验 mihomo；仓库和安装包不携带 GPL 二进制。默认 stable。",
+        "Packages include a static mihomo fallback; managed updates download and verify newer versions at runtime. Default channel: stable.",
+        "安装包内置静态 mihomo 作为兜底；托管更新会在运行时下载并校验新版本。默认 stable。",
       )}
       title={t("Managed core", "托管内核")}
     >
@@ -156,7 +157,7 @@ export function CoreManagerCard({
         <div>
           <dt>source</dt>
           <dd>
-            <Badge tone={status?.source === "managed" ? "success" : "neutral"}>
+            <Badge tone={status?.source === "managed" || bundled ? "success" : "neutral"}>
               {status?.source ?? "unknown"}
             </Badge>
           </dd>
@@ -164,7 +165,8 @@ export function CoreManagerCard({
         <div>
           <dt>{t("current", "当前")}</dt>
           <dd className="mono">
-            {status?.current_version ?? t("not installed", "未安装")}
+            {status?.current_version ??
+              (bundled ? t("bundled", "内置") : t("not installed", "未安装"))}
           </dd>
         </div>
         <div>
@@ -782,8 +784,8 @@ export function GeoSettingsCard({
       }
       icon="cloud"
       subtitle={t(
-        "Geo files are written to the mihomo -d home; when disabled, the profile geodata fields are untouched.",
-        "Geo 文件写入 mihomo -d home；关闭时不修改 profile 的 geodata 字段。",
+        "Geo files are written to the mihomo -d home; missing or empty files are seeded from the package snapshot on core start. When disabled, the profile geodata fields are untouched.",
+        "Geo 文件写入 mihomo -d home；启动核心时缺失或空的文件会从安装包内置快照补齐；关闭时不修改 profile 的 geodata 字段。",
       )}
       title={t("Geo data", "Geo 数据")}
     >

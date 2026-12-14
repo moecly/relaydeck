@@ -42,6 +42,7 @@ type Result<T> = std::result::Result<T, CoreManagerError>;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CoreSource {
     Managed,
+    Bundled,
     External,
     Path,
 }
@@ -50,6 +51,7 @@ impl CoreSource {
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Managed => "managed",
+            Self::Bundled => "bundled",
             Self::External => "external",
             Self::Path => "path",
         }
@@ -126,6 +128,13 @@ pub(crate) fn resolve_core(paths: &Paths, config: &CoreConfig) -> Option<Resolve
             }
         }
     }
+    if let Some(binary) = bundled_core() {
+        return Some(ResolvedCore {
+            binary,
+            source: CoreSource::Bundled,
+            version: None,
+        });
+    }
     if !binary.is_empty()
         && let Some(found) = find_in_path(binary)
     {
@@ -136,6 +145,26 @@ pub(crate) fn resolve_core(paths: &Paths, config: &CoreConfig) -> Option<Resolve
         });
     }
     None
+}
+
+fn bundled_core() -> Option<PathBuf> {
+    if let Some(value) = std::env::var_os("RELAYDECK_CORE_BUNDLE") {
+        let path = PathBuf::from(value);
+        let candidate = if path.is_dir() {
+            path.join("mihomo")
+        } else {
+            path
+        };
+        return candidate.is_file().then_some(candidate);
+    }
+    let executable = std::env::current_exe().ok()?;
+    bundled_core_for_executable(&executable)
+}
+
+fn bundled_core_for_executable(executable: &Path) -> Option<PathBuf> {
+    let prefix = executable.parent()?.parent()?;
+    let candidate = prefix.join("share/relaydeck/core/mihomo");
+    candidate.is_file().then_some(candidate)
 }
 
 pub(crate) fn effective_core_config(paths: &Paths, config: &CoreConfig) -> CoreConfig {
@@ -998,6 +1027,21 @@ mod tests {
         let resolved = resolve_core(&paths, &config).expect("external");
         assert_eq!(resolved.source, CoreSource::External);
         assert_eq!(resolved.binary, binary);
+    }
+
+    #[test]
+    fn bundled_core_resolves_from_the_install_prefix() {
+        let root = tempfile::TempDir::new().expect("tempdir");
+        let bin = root.path().join("bin");
+        std::fs::create_dir_all(&bin).expect("bin");
+        let core = root.path().join("share/relaydeck/core/mihomo");
+        std::fs::create_dir_all(core.parent().expect("core parent")).expect("core dir");
+        std::fs::write(&core, b"#!/bin/sh\nexit 0\n").expect("core");
+
+        assert_eq!(
+            bundled_core_for_executable(&bin.join("relaydeck")),
+            Some(core)
+        );
     }
 
     #[test]
