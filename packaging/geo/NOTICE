@@ -5,14 +5,15 @@ RelayDeck release packages include GeoIP, GeoSite, country, and ASN data
 from MetaCubeX/meta-rules-dat:
 
   https://github.com/MetaCubeX/meta-rules-dat
-  https://github.com/MetaCubeX/meta-rules-dat/releases/tag/latest
+  https://github.com/MetaCubeX/meta-rules-dat/commit/58e9d88210c19388870c70ec83ca00980492761e
 
-Snapshot: release assets published 2026-12-13.
+Snapshot: release branch commit 58e9d88210c19388870c70ec83ca00980492761e,
+published 2026-12-14. GeoLite2-ASN.mmdb is installed as ASN.mmdb.
 
 Files and SHA-256:
 
   51f2d65dc6427334235b09e1477963c087241d25f0c16bbf9da744d1f4b51013  geoip.dat
-  9bb2fa2c1755f6c8d05577a2dd36890f0f6054f70ac0a092c4c880ac376f701e  geosite.dat
+  346e6ea9fe56ad1d72d5b1b9a91cd849fdfae705c09c4c2619e283d53e7fbf4d  geosite.dat
   c03dce77031b24ae3fe1aa1c2206cedf8cbbbd0b563002f6e83f71d72a8584aa  country.mmdb
   e8cede591d160c88646a255db7f25da9088bbc9fcf8a3301425e375da07f462b  ASN.mmdb
 

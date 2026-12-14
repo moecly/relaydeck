@@ -19,7 +19,8 @@ esac
 out="${OUT_DIR:-dist/release}"
 geo_data_dir="${GEO_DATA_DIR:-}"
 geo_cache_dir="${GEO_CACHE_DIR:-${root}/dist/geo-cache}"
-geo_mirror="${GEO_MIRROR_BASE:-https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest}"
+geo_ref="58e9d88210c19388870c70ec83ca00980492761e"
+geo_source_base="${GEO_MIRROR_BASE:-https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/${geo_ref}}"
 geo_dir=""
 mihomo_binary="${MIHOMO_BINARY:-}"
 skip_build=0
@@ -59,7 +60,7 @@ fi
 
 prepare_geo_data() {
   local checksums="${root}/packaging/geo/checksums.txt"
-  local expected name source actual
+  local expected name source actual remote_name downloaded
   if [[ ! -f "${checksums}" ]]; then
     echo "missing Geo checksums: ${checksums}" >&2
     exit 1
@@ -86,12 +87,23 @@ prepare_geo_data() {
           echo "curl is required to download Geo data; set GEO_DATA_DIR for offline packaging" >&2
           exit 1
         fi
+        remote_name="${name}"
+        if [[ "${name}" == "ASN.mmdb" ]]; then
+          remote_name="GeoLite2-ASN.mmdb"
+        fi
         echo "Downloading Geo data: ${name}"
         rm -f "${source}.part"
         if ! curl --fail --location --retry 3 --connect-timeout 15 \
-          --output "${source}.part" "${geo_mirror%/}/${name}"; then
+          --output "${source}.part" "${geo_source_base%/}/${remote_name}"; then
           rm -f "${source}.part"
           echo "failed to download ${name}; set GEO_DATA_DIR to use a local pinned snapshot" >&2
+          exit 1
+        fi
+        downloaded="$(sha256sum "${source}.part" | awk '{print $1}')"
+        if [[ "${downloaded}" != "${expected}" ]]; then
+          rm -f "${source}.part"
+          echo "Geo checksum mismatch for ${name}: expected ${expected}, got ${downloaded}" >&2
+          echo "the pinned snapshot changed upstream; refresh packaging/geo/checksums.txt and flake.nix" >&2
           exit 1
         fi
         mv "${source}.part" "${source}"
