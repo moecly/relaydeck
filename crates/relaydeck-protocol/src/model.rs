@@ -1,8 +1,16 @@
 use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
+
+fn null_as_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de> + Default,
+{
+    Option::<T>::deserialize(deserializer).map(Option::unwrap_or_default)
+}
 
 fn default_true() -> bool {
     true
@@ -951,6 +959,21 @@ mod tests {
     fn update_manifest_url_starts_unconfigured() {
         assert!(UpdateConfig::default().manifest_url.is_empty());
     }
+
+    #[test]
+    fn null_connection_lists_are_empty() {
+        let value = serde_json::json!({
+            "downloadTotal": 0,
+            "uploadTotal": 0,
+            "connections": null,
+            "memory": 0,
+            "closed": null
+        });
+        let connections: RuntimeConnections =
+            serde_json::from_value(value).expect("null connection lists");
+        assert!(connections.connections.is_empty());
+        assert!(connections.closed.is_empty());
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1384,9 +1407,9 @@ pub struct RuntimeConnections {
     pub upload_total: u64,
     #[serde(default)]
     pub memory: u64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub connections: Vec<RuntimeConnection>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub closed: Vec<RuntimeConnection>,
 }
 

@@ -257,8 +257,12 @@ export function RuntimePage({
             "运行时代理数据不可用",
           )}
           hint={t(
-            "The fake core does not provide external-controller. Switch to real mihomo in Settings and start the core.",
-            "fake core 不提供 external-controller；请在设置中切换到真实 mihomo 并启动 core。",
+            config.core.kind === "fake"
+              ? "The fake core does not provide external-controller. Switch to real mihomo in Settings and start the core."
+              : "Mihomo is not running or external-controller is not ready. Start the core in Settings and check the controller address and secret.",
+            config.core.kind === "fake"
+              ? "fake core 不提供 external-controller；请在设置中切换到真实 mihomo 并启动 core。"
+              : "mihomo 未启动或 external-controller 未就绪；请在设置中启动 core，并检查控制器地址和 secret。",
           )}
         />
         <Banner tone="danger">{error}</Banner>
