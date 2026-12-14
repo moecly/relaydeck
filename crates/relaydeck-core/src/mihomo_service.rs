@@ -264,8 +264,14 @@ impl CoreEngine for MihomoServiceCore {
         if let Ok(state) = self.unit_state().await
             && state.active_state == "active"
         {
-            self.apply_state(&state);
-            return Ok(self.status.clone());
+            // `start_core` writes the rendered runtime config before calling
+            // this method.  A unit that is already active may still be using
+            // an older config (for example after an upgrade or a manual
+            // `systemctl --user start`).  Restart it so the controller secret
+            // and ports always match the freshly rendered config.
+            self.status.managed = config.managed;
+            self.status.channel = config.channel.clone();
+            return self.restart_and_wait().await;
         }
 
         let core_home = config_path
@@ -379,6 +385,7 @@ mod tests {
         let script = r#"#!/bin/sh
 set -eu
 state_file="${0}.state"
+actions_file="${0}.actions"
 if [ "${1:-}" = "--user" ]; then
   shift
 fi
@@ -391,10 +398,12 @@ case "$action" in
     exit 0
     ;;
   start|restart)
+    printf '%s\n' "$action" >> "$actions_file"
     printf 'active running 4321 success 0\n' > "$state_file"
     exit 0
     ;;
   stop)
+    printf '%s\n' "$action" >> "$actions_file"
     printf 'inactive dead 0 success 0\n' > "$state_file"
     exit 0
     ;;
@@ -473,6 +482,33 @@ exit 1
         core.start(&config_path, &config).await.expect("start");
         let status = core.reload(&config_path, &config).await.expect("reload");
         assert_eq!(status.state, CoreState::Running);
+    }
+
+    #[tokio::test]
+    async fn start_restarts_an_active_unit_to_apply_the_runtime_config() {
+        let root = TempDir::new().expect("tempdir");
+        let systemctl = write_fake_systemctl(root.path());
+        let actions = systemctl.with_extension("actions");
+        let (mut core, _binary) = options(root.path(), systemctl);
+        let config_path = root.path().join("config.yaml");
+        std::fs::write(&config_path, "mixed-port: 7890\n").expect("config");
+        let config = CoreConfig {
+            validate_config: false,
+            ..CoreConfig::default()
+        };
+
+        core.start(&config_path, &config)
+            .await
+            .expect("initial start");
+        core.start(&config_path, &config)
+            .await
+            .expect("restart active unit");
+
+        let actions = std::fs::read_to_string(actions).expect("actions");
+        assert_eq!(
+            actions.lines().collect::<Vec<_>>(),
+            vec!["start", "restart"]
+        );
     }
 
     #[test]
