@@ -14,6 +14,7 @@ relaydeck web url
 
 `install.sh` also installs the desktop launcher and 128×128 icon under
 `~/.local/share/applications` and `~/.local/share/icons`.
+It also installs bash, zsh, and fish completions under `~/.local/share`.
 
 Debian package:
 

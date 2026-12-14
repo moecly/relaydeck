@@ -1,7 +1,8 @@
 use std::path::PathBuf;
 
 use anyhow::Context;
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, CommandFactory, Parser, Subcommand};
+use clap_complete::{Shell, generate};
 use relaydeck_client::Client;
 use relaydeck_config::{ConfigStore, Paths};
 use relaydeck_helper::{HelperClient, HelperRequest};
@@ -54,6 +55,11 @@ enum Command {
     Helper,
     Service(ServiceArgs),
     Web(WebArgs),
+    /// Generate a shell completion script.
+    Completions {
+        #[arg(value_enum)]
+        shell: Shell,
+    },
 }
 
 #[derive(Debug, Args)]
@@ -365,6 +371,11 @@ async fn main() -> anyhow::Result<()> {
         )
         .init();
     let cli = Cli::parse();
+    if let Command::Completions { shell } = &cli.command {
+        let mut command = Cli::command();
+        generate(*shell, &mut command, "relaydeck", &mut std::io::stdout());
+        return Ok(());
+    }
     let paths = Paths::discover(cli.home.as_deref())?;
     let socket = cli.socket.unwrap_or_else(|| paths.socket_path.clone());
     let client = Client::new(socket);
@@ -541,6 +552,7 @@ async fn main() -> anyhow::Result<()> {
                 WebCommand::Url => println!("{bootstrap_url}"),
             }
         }
+        Command::Completions { .. } => unreachable!("completions handled before daemon paths"),
     }
     Ok(())
 }
@@ -1262,7 +1274,8 @@ fn print_status(json: bool, status: &DaemonStatus) -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{fragment_encode, user_service_home};
+    use super::{Cli, fragment_encode, user_service_home};
+    use clap::CommandFactory;
     use relaydeck_config::Paths;
     use std::path::PathBuf;
 
@@ -1287,5 +1300,20 @@ mod tests {
             user_service_home(&paths).expect("derive home"),
             Some("/tmp/relaydeck-test-home".to_string())
         );
+    }
+
+    #[test]
+    fn completion_scripts_include_cli_commands() {
+        for shell in [
+            clap_complete::Shell::Bash,
+            clap_complete::Shell::Fish,
+            clap_complete::Shell::Zsh,
+        ] {
+            let mut output = Vec::new();
+            clap_complete::generate(shell, &mut Cli::command(), "relaydeck", &mut output);
+            let output = String::from_utf8(output).expect("completion output is UTF-8");
+            assert!(output.contains("relaydeck"));
+            assert!(output.contains("completions"));
+        }
     }
 }

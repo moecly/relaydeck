@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
+clap_complete.workspace = true
 relaydeck-client.workspace = true
 relaydeck-config.workspace = true
 relaydeck-daemon.workspace = true

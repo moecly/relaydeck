@@ -58,7 +58,10 @@ trap 'rm -rf "${work}"' EXIT
 name="relaydeck-${version}-linux-${arch}"
 stage="${work}/${name}"
 mkdir -p "${stage}/bin" "${stage}/share/relaydeck/web" "${stage}/share/applications" \
-  "${stage}/share/icons/hicolor/128x128/apps" "${stage}/lib/systemd/user"
+  "${stage}/share/icons/hicolor/128x128/apps" "${stage}/lib/systemd/user" \
+  "${stage}/share/bash-completion/completions" \
+  "${stage}/share/zsh/site-functions" \
+  "${stage}/share/fish/vendor_completions.d"
 
 install -m 0755 target/release/relaydeck "${stage}/bin/relaydeck"
 install -m 0755 target/release/relaydeck-helper "${stage}/bin/relaydeck-helper"
@@ -72,9 +75,13 @@ cp packaging/systemd/relaydeck.service "${stage}/lib/systemd/user/relaydeck.serv
 cp packaging/systemd/relaydeck-helper.service "${stage}/lib/systemd/user/relaydeck-helper.service"
 cp packaging/linux/install.sh packaging/linux/uninstall.sh packaging/linux/README.md "${stage}/"
 chmod 0755 "${stage}/install.sh" "${stage}/uninstall.sh"
+"${stage}/bin/relaydeck" completions bash >"${stage}/share/bash-completion/completions/relaydeck"
+"${stage}/bin/relaydeck" completions zsh >"${stage}/share/zsh/site-functions/_relaydeck"
+"${stage}/bin/relaydeck" completions fish >"${stage}/share/fish/vendor_completions.d/relaydeck.fish"
 
 tarball="${out}/${name}.tar.gz"
-tar -C "${work}" -czf "${tarball}" "${name}"
+tar --sort=name --mtime='@0' --owner=0 --group=0 --numeric-owner \
+  -C "${work}" -cf - "${name}" | gzip -n >"${tarball}"
 
 manifest=""
 if [[ -n "${manifest_base_url}" ]]; then
@@ -142,7 +149,10 @@ if command -v dpkg-deb >/dev/null 2>&1; then
   debroot="${work}/deb"
   mkdir -p "${debroot}/DEBIAN" "${debroot}/usr/bin" "${debroot}/usr/share/relaydeck/web" \
     "${debroot}/usr/lib/systemd/user" "${debroot}/usr/share/applications" \
-    "${debroot}/usr/share/icons/hicolor/128x128/apps" "${debroot}/usr/share/doc/relaydeck"
+    "${debroot}/usr/share/icons/hicolor/128x128/apps" "${debroot}/usr/share/doc/relaydeck" \
+    "${debroot}/usr/share/bash-completion/completions" \
+    "${debroot}/usr/share/zsh/vendor-completions" \
+    "${debroot}/usr/share/fish/vendor_completions.d"
   install -m 0755 target/release/relaydeck "${debroot}/usr/bin/relaydeck"
   install -m 0755 target/release/relaydeck-helper "${debroot}/usr/bin/relaydeck-helper"
   install -m 0755 target/release/relaydeck-tui "${debroot}/usr/bin/relaydeck-tui"
@@ -155,6 +165,12 @@ if command -v dpkg-deb >/dev/null 2>&1; then
   cp packaging/desktop/relaydeck.desktop "${debroot}/usr/share/applications/relaydeck.desktop"
   cp apps/relaydeck-desktop/src-tauri/icons/128x128.png \
     "${debroot}/usr/share/icons/hicolor/128x128/apps/relaydeck.png"
+  cp "${stage}/share/bash-completion/completions/relaydeck" \
+    "${debroot}/usr/share/bash-completion/completions/relaydeck"
+  cp "${stage}/share/zsh/site-functions/_relaydeck" \
+    "${debroot}/usr/share/zsh/vendor-completions/_relaydeck"
+  cp "${stage}/share/fish/vendor_completions.d/relaydeck.fish" \
+    "${debroot}/usr/share/fish/vendor_completions.d/relaydeck.fish"
   cp packaging/linux/README.md "${debroot}/usr/share/doc/relaydeck/README.md"
   cat >"${debroot}/DEBIAN/control" <<EOF
 Package: relaydeck
