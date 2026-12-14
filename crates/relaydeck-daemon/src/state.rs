@@ -1606,6 +1606,7 @@ mod tests {
             Some(MihomoServiceOptions {
                 unit: "relaydeck-mihomo.service".to_string(),
                 binary: binary.clone(),
+                validate_binary: None,
             }),
         )
         .await

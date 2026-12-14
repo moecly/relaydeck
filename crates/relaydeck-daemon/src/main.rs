@@ -31,6 +31,14 @@ struct Args {
     /// mihomo binary executed by the core service unit.
     #[arg(long, env = "RELAYDECK_CORE_SERVICE_BINARY", requires = "core_service")]
     core_service_binary: Option<PathBuf>,
+
+    /// Unwrapped mihomo binary used for config validation.
+    #[arg(
+        long,
+        env = "RELAYDECK_CORE_SERVICE_VALIDATE_BINARY",
+        requires = "core_service"
+    )]
+    core_service_validate_binary: Option<PathBuf>,
 }
 
 #[tokio::main]
@@ -47,7 +55,11 @@ async fn main() -> anyhow::Result<()> {
         candidate.exists().then_some(candidate)
     });
     let core_service = match (args.core_service, args.core_service_binary) {
-        (Some(unit), Some(binary)) => Some(MihomoServiceOptions { unit, binary }),
+        (Some(unit), Some(binary)) => Some(MihomoServiceOptions {
+            unit,
+            binary,
+            validate_binary: args.core_service_validate_binary,
+        }),
         (None, None) => None,
         _ => unreachable!("clap requires both core service arguments"),
     };

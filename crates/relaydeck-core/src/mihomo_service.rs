@@ -17,6 +17,9 @@ const POLL_INTERVAL: Duration = Duration::from_millis(100);
 pub struct MihomoServiceOptions {
     pub unit: String,
     pub binary: PathBuf,
+    /// Binary used for `-t` validation. The unit binary may be a capability
+    /// wrapper that cannot be executed from the NNP-constrained daemon.
+    pub validate_binary: Option<PathBuf>,
 }
 
 pub struct MihomoServiceCore {
@@ -342,7 +345,9 @@ impl CoreEngine for MihomoServiceCore {
 
     async fn validate(&mut self, config_path: &Path, config: &CoreConfig) -> CoreResult<()> {
         let mut effective = config.clone();
-        if effective.binary.trim().is_empty() {
+        if let Some(binary) = &self.options.validate_binary {
+            effective.binary = binary.display().to_string();
+        } else if effective.binary.trim().is_empty() {
             effective.binary = self.options.binary.display().to_string();
         }
         crate::mihomo::validate_mihomo(config_path, &effective).await
@@ -439,6 +444,7 @@ exit 1
             MihomoServiceOptions {
                 unit: "relaydeck-mihomo.service".to_string(),
                 binary: binary.clone(),
+                validate_binary: None,
             },
             systemctl,
         );
@@ -509,6 +515,48 @@ exit 1
             actions.lines().collect::<Vec<_>>(),
             vec!["start", "restart"]
         );
+    }
+
+    #[tokio::test]
+    async fn validate_uses_the_non_capability_binary() {
+        let root = TempDir::new().expect("tempdir");
+        let systemctl = write_fake_systemctl(root.path());
+        let wrapper = root.path().join("mihomo-wrapper");
+        std::fs::write(&wrapper, "#!/bin/sh\nexit 1\n").expect("write wrapper");
+        let validate = root.path().join("mihomo-validate");
+        std::fs::write(
+            &validate,
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" > \"$0.args\"\nexit 0\n",
+        )
+        .expect("write validate");
+        for path in [&wrapper, &validate] {
+            let mut permissions = std::fs::metadata(path).expect("metadata").permissions();
+            permissions.set_mode(0o755);
+            std::fs::set_permissions(path, permissions).expect("chmod");
+        }
+        let mut core = MihomoServiceCore::with_systemctl(
+            MihomoServiceOptions {
+                unit: "relaydeck-mihomo.service".to_string(),
+                binary: wrapper.clone(),
+                validate_binary: Some(validate.clone()),
+            },
+            systemctl,
+        );
+        let config_path = root.path().join("config.yaml");
+        std::fs::write(&config_path, "mixed-port: 7890\n").expect("config");
+        let config = CoreConfig {
+            binary: wrapper.display().to_string(),
+            validate_config: true,
+            ..CoreConfig::default()
+        };
+
+        core.validate(&config_path, &config)
+            .await
+            .expect("validate with real binary");
+
+        let args = std::fs::read_to_string(validate.with_extension("args")).expect("args");
+        assert!(args.contains("-t"));
+        assert!(args.contains("config.yaml"));
     }
 
     #[test]
