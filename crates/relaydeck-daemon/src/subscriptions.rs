@@ -7,6 +7,7 @@ use reqwest::header::{ETAG, IF_MODIFIED_SINCE, IF_NONE_MATCH, LAST_MODIFIED};
 use crate::Daemon;
 
 const MAX_SUBSCRIPTION_BYTES: usize = 10 * 1024 * 1024;
+const SUBSCRIPTION_USER_AGENT: &str = "clash.meta/1.19.34";
 
 impl Daemon {
     pub async fn update_subscription(&self, id: &str) -> ApiResult<SubscriptionUpdateResult> {
@@ -35,7 +36,10 @@ impl Daemon {
 
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(30))
-            .user_agent(format!("relaydeck/{}", relaydeck_protocol::DAEMON_VERSION))
+            .user_agent(format!(
+                "{SUBSCRIPTION_USER_AGENT} relaydeck/{}",
+                relaydeck_protocol::DAEMON_VERSION
+            ))
             .build()
             .map_err(|error| ApiError::internal(error.to_string()))?;
         let mut request = client.get(url);
@@ -251,6 +255,25 @@ mod tests {
         "dmxlc3M6Ly9leGFtcGxlLmNvbTo0NDM="
     }
 
+    async fn clash_only_subscription(headers: axum::http::HeaderMap) -> impl IntoResponse {
+        let user_agent = headers
+            .get(header::USER_AGENT)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if user_agent.contains("clash") {
+            (
+                axum::http::StatusCode::OK,
+                "proxies: []\nproxy-groups: []\nrules:\n  - MATCH,DIRECT\n",
+            )
+        } else {
+            (
+                axum::http::StatusCode::OK,
+                "dmxlc3M6Ly9leGFtcGxlLmNvbTo0NDM=",
+            )
+        }
+    }
+
     #[tokio::test]
     async fn keeps_userinfo_when_later_response_omits_header() {
         let (_root, daemon) = test_daemon().await;
@@ -350,5 +373,42 @@ mod tests {
             .await
             .expect("profile content");
         assert_eq!(content.content, "proxies: []\n");
+    }
+
+    #[tokio::test]
+    async fn requests_clash_yaml_with_a_clash_compatible_user_agent() {
+        let (_root, daemon) = test_daemon().await;
+        let listener = match TcpListener::bind("127.0.0.1:0").await {
+            Ok(listener) => listener,
+            Err(error) => {
+                eprintln!("skipping subscription user-agent fixture: {error}");
+                return;
+            }
+        };
+        let address = listener.local_addr().expect("addr");
+        let app = Router::new().route("/clash-only", get(clash_only_subscription));
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.expect("serve");
+        });
+
+        let profile = daemon
+            .create_profile(ProfileCreateRequest {
+                name: "clash".into(),
+                kind: ProfileKind::Subscription,
+                url: Some(format!("http://{address}/clash-only")),
+                content: None,
+                interval_minutes: Some(60),
+            })
+            .await
+            .expect("create profile");
+        daemon
+            .update_subscription(&profile.id)
+            .await
+            .expect("Clash-compatible subscription update");
+        let content = daemon
+            .profile_content(&profile.id)
+            .await
+            .expect("profile content");
+        assert!(content.content.contains("proxies: []"));
     }
 }
