@@ -22,7 +22,7 @@ pub type CoreResult<T> = std::result::Result<T, CoreError>;
 pub trait CoreEngine: Send {
     fn kind(&self) -> CoreKind;
 
-    fn status(&mut self) -> CoreStatus;
+    async fn status(&mut self) -> CoreStatus;
 
     async fn start(&mut self, config_path: &Path, config: &CoreConfig) -> CoreResult<CoreStatus>;
 
@@ -39,8 +39,18 @@ pub trait CoreEngine: Send {
 }
 
 pub fn create_engine(kind: CoreKind) -> Box<dyn CoreEngine> {
+    create_engine_with_service(kind, None)
+}
+
+pub fn create_engine_with_service(
+    kind: CoreKind,
+    service: Option<&crate::MihomoServiceOptions>,
+) -> Box<dyn CoreEngine> {
     match kind {
-        CoreKind::Mihomo => Box::new(crate::MihomoCore::new()),
+        CoreKind::Mihomo => match service {
+            Some(options) => Box::new(crate::MihomoServiceCore::new(options.clone())),
+            None => Box::new(crate::MihomoCore::new()),
+        },
         CoreKind::Fake => Box::new(crate::FakeCore::new()),
     }
 }

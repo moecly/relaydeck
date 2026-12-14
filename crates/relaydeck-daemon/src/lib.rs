@@ -17,6 +17,7 @@ pub mod webdav;
 use std::path::PathBuf;
 
 use relaydeck_config::Paths;
+pub use relaydeck_core::MihomoServiceOptions;
 
 pub use state::Daemon;
 
@@ -24,10 +25,13 @@ pub use state::Daemon;
 pub struct RunOptions {
     pub paths: Paths,
     pub web_dist: Option<PathBuf>,
+    pub core_service: Option<MihomoServiceOptions>,
 }
 
 pub async fn run(options: RunOptions) -> anyhow::Result<()> {
-    let daemon = Daemon::load(options.paths, options.web_dist).await?;
+    let daemon =
+        Daemon::load_with_core_service(options.paths, options.web_dist, options.core_service)
+            .await?;
     daemon.start_pac_server().await?;
     daemon.start_auto().await;
     tokio::spawn(daemon.clone().run_scheduler());

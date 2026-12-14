@@ -6,7 +6,9 @@
 pub mod engine;
 pub mod fake;
 pub mod mihomo;
+pub mod mihomo_service;
 
-pub use engine::{CoreEngine, CoreError, create_engine};
+pub use engine::{CoreEngine, CoreError, create_engine, create_engine_with_service};
 pub use fake::FakeCore;
 pub use mihomo::MihomoCore;
+pub use mihomo_service::{MihomoServiceCore, MihomoServiceOptions};

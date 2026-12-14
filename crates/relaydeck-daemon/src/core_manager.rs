@@ -400,28 +400,38 @@ pub(crate) fn tun_permission(paths: &Paths, config: &CoreConfig) -> TunPermissio
             ..TunPermissionStatus::default()
         };
     };
+    tun_permission_for_binary(&resolved.binary)
+}
+
+pub(crate) fn tun_permission_for_binary(binary: &Path) -> TunPermissionStatus {
     let root = is_root();
-    let (cap_net_admin, cap_net_raw) = file_capabilities(&resolved.binary);
-    let command = format!(
-        "sudo setcap cap_net_admin,cap_net_raw+ep {}",
-        shell_escape(&resolved.binary.display().to_string())
-    );
+    let (cap_net_admin, cap_net_raw) = file_capabilities(binary);
+    let wrapper_managed = binary.starts_with("/run/wrappers/bin");
+    let command = (!wrapper_managed).then(|| {
+        format!(
+            "sudo setcap cap_net_admin,cap_net_raw+ep {}",
+            shell_escape(&binary.display().to_string())
+        )
+    });
     let message = if root {
         "daemon is running as root; TUN capabilities are available".to_string()
     } else if cap_net_admin && cap_net_raw {
         "mihomo already has CAP_NET_ADMIN and CAP_NET_RAW".to_string()
+    } else if wrapper_managed {
+        "mihomo wrapper is missing TUN capabilities; check myRelayDeck.tun and security.wrappers.mihomo"
+            .to_string()
     } else if !command_available("getcap") {
         "getcap is unavailable; run the printed command if TUN fails".to_string()
     } else {
         "mihomo is missing TUN capabilities; run the printed command once".to_string()
     };
     TunPermissionStatus {
-        binary: Some(resolved.binary.display().to_string()),
+        binary: Some(binary.display().to_string()),
         root,
         cap_net_admin,
         cap_net_raw,
         supported: cfg!(target_os = "linux"),
-        command: Some(command),
+        command,
         message,
     }
 }

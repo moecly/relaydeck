@@ -55,14 +55,14 @@ impl CoreEngine for MihomoCore {
         CoreKind::Mihomo
     }
 
-    fn status(&mut self) -> CoreStatus {
+    async fn status(&mut self) -> CoreStatus {
         self.refresh_status();
         self.status.clone()
     }
 
     async fn start(&mut self, config_path: &Path, config: &CoreConfig) -> CoreResult<CoreStatus> {
         if self.child.is_some() {
-            return Ok(self.status());
+            return Ok(self.status().await);
         }
         if config.binary.trim().is_empty() {
             return Err(CoreError::NotConfigured(
@@ -143,39 +143,7 @@ impl CoreEngine for MihomoCore {
     }
 
     async fn validate(&mut self, config_path: &Path, config: &CoreConfig) -> CoreResult<()> {
-        if !config.validate_config || config.binary.trim().is_empty() {
-            return Ok(());
-        }
-        let core_home = core_home(config_path);
-        std::fs::create_dir_all(&core_home)?;
-        let mut command = Command::new(&config.binary);
-        command
-            .arg("-d")
-            .arg(&core_home)
-            .arg("-t")
-            .arg("-f")
-            .arg(config_path)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .kill_on_drop(true);
-        let output = tokio::time::timeout(std::time::Duration::from_secs(10), command.output())
-            .await
-            .map_err(|_| CoreError::Process("mihomo -t timed out after 10 seconds".into()))?
-            .map_err(|error| CoreError::Process(format!("failed to run mihomo -t: {error}")))?;
-        if output.status.success() {
-            return Ok(());
-        }
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let detail = if stderr.trim().is_empty() {
-            stdout.trim()
-        } else {
-            stderr.trim()
-        };
-        Err(CoreError::Process(format!(
-            "mihomo -t rejected the configuration: {detail}"
-        )))
+        validate_mihomo(config_path, config).await
     }
 }
 
@@ -184,6 +152,42 @@ fn core_home(config_path: &Path) -> PathBuf {
         .parent()
         .map(|parent| parent.join("core-home"))
         .unwrap_or_else(|| PathBuf::from("core-home"))
+}
+
+pub(crate) async fn validate_mihomo(config_path: &Path, config: &CoreConfig) -> CoreResult<()> {
+    if !config.validate_config || config.binary.trim().is_empty() {
+        return Ok(());
+    }
+    let core_home = core_home(config_path);
+    std::fs::create_dir_all(&core_home)?;
+    let mut command = Command::new(&config.binary);
+    command
+        .arg("-d")
+        .arg(&core_home)
+        .arg("-t")
+        .arg("-f")
+        .arg(config_path)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    let output = tokio::time::timeout(std::time::Duration::from_secs(10), command.output())
+        .await
+        .map_err(|_| CoreError::Process("mihomo -t timed out after 10 seconds".into()))?
+        .map_err(|error| CoreError::Process(format!("failed to run mihomo -t: {error}")))?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let detail = if stderr.trim().is_empty() {
+        stdout.trim()
+    } else {
+        stderr.trim()
+    };
+    Err(CoreError::Process(format!(
+        "mihomo -t rejected the configuration: {detail}"
+    )))
 }
 
 impl Drop for MihomoCore {

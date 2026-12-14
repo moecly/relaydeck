@@ -29,7 +29,7 @@ impl CoreEngine for FakeCore {
         CoreKind::Fake
     }
 
-    fn status(&mut self) -> CoreStatus {
+    async fn status(&mut self) -> CoreStatus {
         self.status.clone()
     }
 

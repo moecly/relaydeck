@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use clap::Parser;
 use relaydeck_config::Paths;
-use relaydeck_daemon::{RunOptions, run};
+use relaydeck_daemon::{MihomoServiceOptions, RunOptions, run};
 use tracing_subscriber::EnvFilter;
 
 #[derive(Debug, Parser)]
@@ -23,6 +23,14 @@ struct Args {
     /// Keep the process in the foreground (the default).
     #[arg(long, default_value_t = true)]
     foreground: bool,
+
+    /// Let this systemd user unit own the mihomo process.
+    #[arg(long, env = "RELAYDECK_CORE_SERVICE", requires = "core_service_binary")]
+    core_service: Option<String>,
+
+    /// mihomo binary executed by the core service unit.
+    #[arg(long, env = "RELAYDECK_CORE_SERVICE_BINARY", requires = "core_service")]
+    core_service_binary: Option<PathBuf>,
 }
 
 #[tokio::main]
@@ -38,5 +46,15 @@ async fn main() -> anyhow::Result<()> {
         let candidate = PathBuf::from("apps/web/dist");
         candidate.exists().then_some(candidate)
     });
-    run(RunOptions { paths, web_dist }).await
+    let core_service = match (args.core_service, args.core_service_binary) {
+        (Some(unit), Some(binary)) => Some(MihomoServiceOptions { unit, binary }),
+        (None, None) => None,
+        _ => unreachable!("clap requires both core service arguments"),
+    };
+    run(RunOptions {
+        paths,
+        web_dist,
+        core_service,
+    })
+    .await
 }

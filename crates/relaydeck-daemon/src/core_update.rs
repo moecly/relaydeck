@@ -9,6 +9,14 @@ use crate::core_manager::{self, CoreManagerError};
 impl Daemon {
     pub async fn core_update_status(&self) -> CoreUpdateStatus {
         let config = self.raw_config().await;
+        if let Some(service) = &self.core_service {
+            let mut status = self.core_update_status.read().await.clone();
+            status.managed = false;
+            status.channel = config.core.channel.clone();
+            status.source = "systemd".to_string();
+            status.binary = Some(service.binary.display().to_string());
+            return status;
+        }
         let previous = self.core_update_status.read().await.clone();
         let status = core_manager::update_status(
             &self.paths,
@@ -23,6 +31,7 @@ impl Daemon {
     }
 
     pub async fn check_core_update(&self) -> ApiResult<CoreUpdateStatus> {
+        self.reject_managed_core_operation("check")?;
         let _guard = self.core_update_lock.lock().await;
         let config = self.raw_config().await;
         {
@@ -53,6 +62,7 @@ impl Daemon {
     }
 
     pub async fn install_core(&self, request: CoreInstallRequest) -> ApiResult<CoreUpdateStatus> {
+        self.reject_managed_core_operation("install")?;
         let _guard = self.core_update_lock.lock().await;
         let config = self.raw_config().await;
         let previous_version = core_manager::current_version(&self.paths);
@@ -93,6 +103,7 @@ impl Daemon {
     }
 
     pub async fn rollback_core(&self, request: CoreRollbackRequest) -> ApiResult<CoreUpdateStatus> {
+        self.reject_managed_core_operation("rollback")?;
         let _guard = self.core_update_lock.lock().await;
         let config = self.raw_config().await;
         let previous_version = core_manager::current_version(&self.paths);
@@ -128,7 +139,10 @@ impl Daemon {
 
     pub async fn tun_permission(&self) -> TunPermissionStatus {
         let config = self.raw_config().await;
-        core_manager::tun_permission(&self.paths, &config.core)
+        match &self.core_service {
+            Some(service) => core_manager::tun_permission_for_binary(&service.binary),
+            None => core_manager::tun_permission(&self.paths, &config.core),
+        }
     }
 
     pub(crate) async fn ensure_core_available(
@@ -137,6 +151,21 @@ impl Daemon {
     ) -> ApiResult<CoreConfig> {
         if config.core.kind != CoreKind::Mihomo {
             return Ok(config.core.clone());
+        }
+        if let Some(service) = &self.core_service {
+            if !service.binary.is_file() {
+                return Err(ApiError::new(
+                    ErrorCode::Core,
+                    format!(
+                        "core service binary does not exist: {}",
+                        service.binary.display()
+                    ),
+                ));
+            }
+            let mut effective = config.core.clone();
+            effective.binary = service.binary.display().to_string();
+            effective.managed = false;
+            return Ok(effective);
         }
         if core_manager::resolve_core(&self.paths, &config.core).is_some() {
             return Ok(core_manager::effective_core_config(
@@ -234,6 +263,19 @@ impl Daemon {
             "core.change_failed",
             serde_json::json!({"error": error.message}),
         );
+    }
+
+    fn reject_managed_core_operation(&self, operation: &str) -> ApiResult<()> {
+        if let Some(service) = &self.core_service {
+            return Err(ApiError::new(
+                ErrorCode::Core,
+                format!(
+                    "core {operation} is unavailable because mihomo is managed by systemd unit {}; update the RelayDeck package instead",
+                    service.unit
+                ),
+            ));
+        }
+        Ok(())
     }
 }
 

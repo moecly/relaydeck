@@ -102,6 +102,7 @@ export function CoreManagerCard({
   }
 
   const hasRollback = (status?.versions.length ?? 0) > 1;
+  const systemdManaged = status?.source === "systemd";
 
   return (
     <Card
@@ -111,7 +112,7 @@ export function CoreManagerCard({
             {status?.state ?? "idle"}
           </Badge>
           <Button
-            disabled={busy !== null}
+            disabled={busy !== null || systemdManaged}
             icon={<Icon name="refresh" size={14} />}
             onClick={() => void check()}
             size="sm"
@@ -162,7 +163,7 @@ export function CoreManagerCard({
       </dl>
       <div className="button-row">
         <Button
-          disabled={busy !== null || !config.core.managed}
+          disabled={busy !== null || !config.core.managed || systemdManaged}
           loading={busy === "install"}
           onClick={() => void install(false)}
           size="sm"
@@ -171,7 +172,7 @@ export function CoreManagerCard({
           {status?.current_version ? "安装 / 更新" : "安装 stable"}
         </Button>
         <Button
-          disabled={busy !== null || !config.core.managed}
+          disabled={busy !== null || !config.core.managed || systemdManaged}
           loading={busy === "reinstall"}
           onClick={() => void install(true)}
           size="sm"
@@ -180,7 +181,7 @@ export function CoreManagerCard({
           强制重装
         </Button>
         <Button
-          disabled={busy !== null || !hasRollback}
+          disabled={busy !== null || !hasRollback || systemdManaged}
           loading={busy === "rollback"}
           onClick={() => void rollback()}
           size="sm"
@@ -192,6 +193,11 @@ export function CoreManagerCard({
       {!config.core.managed && (
         <p className="section-note">
           当前关闭了 managed；请在 Core 与网络分区启用托管内核，或使用外部 binary。
+        </p>
+      )}
+      {systemdManaged && (
+        <p className="section-note">
+          内核由 systemd unit 管理；请通过 RelayDeck/NixOS 包更新，托管安装和回滚在这里不可用。
         </p>
       )}
       {status && status.versions.length > 0 && (

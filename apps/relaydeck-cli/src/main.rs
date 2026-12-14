@@ -5,6 +5,7 @@ use clap::{Args, CommandFactory, Parser, Subcommand};
 use clap_complete::{Shell, generate};
 use relaydeck_client::Client;
 use relaydeck_config::{ConfigStore, Paths};
+use relaydeck_daemon::MihomoServiceOptions;
 use relaydeck_helper::{HelperClient, HelperRequest};
 use relaydeck_protocol::{
     AppConfig, ConfigUpdateResult, CoreInstallRequest, CoreRollbackRequest, CoreStatus,
@@ -66,6 +67,14 @@ enum Command {
 struct DaemonArgs {
     #[arg(long)]
     web_dist: Option<PathBuf>,
+
+    /// Let this systemd user unit own the mihomo process.
+    #[arg(long, env = "RELAYDECK_CORE_SERVICE", requires = "core_service_binary")]
+    core_service: Option<String>,
+
+    /// mihomo binary executed by the core service unit.
+    #[arg(long, env = "RELAYDECK_CORE_SERVICE_BINARY", requires = "core_service")]
+    core_service_binary: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]
@@ -385,7 +394,17 @@ async fn main() -> anyhow::Result<()> {
                 let candidate = PathBuf::from("apps/web/dist");
                 candidate.exists().then_some(candidate)
             });
-            relaydeck_daemon::run(relaydeck_daemon::RunOptions { paths, web_dist }).await?;
+            let core_service = match (args.core_service, args.core_service_binary) {
+                (Some(unit), Some(binary)) => Some(MihomoServiceOptions { unit, binary }),
+                (None, None) => None,
+                _ => unreachable!("clap requires both core service arguments"),
+            };
+            relaydeck_daemon::run(relaydeck_daemon::RunOptions {
+                paths,
+                web_dist,
+                core_service,
+            })
+            .await?;
         }
         Command::Ping => {
             let ping = client.ping().await?;
@@ -1059,10 +1078,18 @@ async fn handle_tun(client: &Client, json: bool, args: TunArgs) -> anyhow::Resul
                     println!("TUN capabilities are already available");
                     return Ok(());
                 }
+                let Some(command) = status.command.as_deref() else {
+                    anyhow::bail!(
+                        "TUN capabilities are managed by the deployment; fix myRelayDeck.tun / security.wrappers.mihomo"
+                    );
+                };
                 let binary = status
                     .binary
                     .as_deref()
                     .ok_or_else(|| anyhow::anyhow!("mihomo binary is not installed"))?;
+                if !command.contains(binary) {
+                    anyhow::bail!("refusing to apply an unexpected TUN command: {command}");
+                }
                 let exit = std::process::Command::new("sudo")
                     .args(["setcap", "cap_net_admin,cap_net_raw+ep", binary])
                     .status()

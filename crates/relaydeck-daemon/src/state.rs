@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use relaydeck_config::{ConfigStore, Paths, RenderInputs, render_mihomo_config};
-use relaydeck_core::{CoreEngine, create_engine};
+use relaydeck_core::{CoreEngine, MihomoServiceOptions, create_engine_with_service};
 use relaydeck_helper::{HelperClient, HelperRequest};
 use relaydeck_protocol::{
     ApiError, ApiResult, AppConfig, ApplyReport, ConfigEffect, ConfigEffectKind,
@@ -26,6 +26,7 @@ pub struct Daemon {
     pub(crate) store: ConfigStore,
     pub(crate) config: RwLock<AppConfig>,
     pub(crate) core: Mutex<Box<dyn CoreEngine>>,
+    pub(crate) core_service: Option<MihomoServiceOptions>,
     pub(crate) events: broadcast::Sender<Event>,
     pub(crate) event_sequence: AtomicU64,
     pub(crate) started_at: Instant,
@@ -89,6 +90,14 @@ impl ConnectionTracker {
 
 impl Daemon {
     pub async fn load(paths: Paths, web_dist: Option<PathBuf>) -> anyhow::Result<Arc<Self>> {
+        Self::load_with_core_service(paths, web_dist, None).await
+    }
+
+    pub async fn load_with_core_service(
+        paths: Paths,
+        web_dist: Option<PathBuf>,
+        core_service: Option<MihomoServiceOptions>,
+    ) -> anyhow::Result<Arc<Self>> {
         paths.ensure()?;
         let store = ConfigStore::new(paths.clone());
         let mut config = store.load_or_create()?;
@@ -107,23 +116,33 @@ impl Daemon {
         let (events, _) = broadcast::channel(256);
         let (shutdown, _) = watch::channel(false);
         let core_kind = config.core.kind;
-        let core_update = CoreUpdateStatus {
-            managed: config.core.managed,
-            channel: config.core.channel.clone(),
-            source: crate::core_manager::resolve_core(&paths, &config.core)
-                .map(|value| value.source.label().to_string())
-                .unwrap_or_else(|| "missing".to_string()),
-            binary: crate::core_manager::resolve_core(&paths, &config.core)
-                .map(|value| value.binary.display().to_string()),
-            current_version: crate::core_manager::current_version(&paths),
-            versions: crate::core_manager::installed_versions(&paths),
-            ..CoreUpdateStatus::default()
+        let core_update = match &core_service {
+            Some(service) => CoreUpdateStatus {
+                managed: false,
+                channel: config.core.channel.clone(),
+                source: "systemd".to_string(),
+                binary: Some(service.binary.display().to_string()),
+                ..CoreUpdateStatus::default()
+            },
+            None => CoreUpdateStatus {
+                managed: config.core.managed,
+                channel: config.core.channel.clone(),
+                source: crate::core_manager::resolve_core(&paths, &config.core)
+                    .map(|value| value.source.label().to_string())
+                    .unwrap_or_else(|| "missing".to_string()),
+                binary: crate::core_manager::resolve_core(&paths, &config.core)
+                    .map(|value| value.binary.display().to_string()),
+                current_version: crate::core_manager::current_version(&paths),
+                versions: crate::core_manager::installed_versions(&paths),
+                ..CoreUpdateStatus::default()
+            },
         };
         let daemon = Arc::new(Self {
             paths,
             store,
             config: RwLock::new(config),
-            core: Mutex::new(create_engine(core_kind)),
+            core: Mutex::new(create_engine_with_service(core_kind, core_service.as_ref())),
+            core_service,
             events,
             event_sequence: AtomicU64::new(1),
             started_at: Instant::now(),
@@ -163,6 +182,7 @@ impl Daemon {
             let available = {
                 let config = self.config.read().await;
                 kind == CoreKind::Fake
+                    || self.core_service.is_some()
                     || crate::core_manager::resolve_core(&self.paths, &config.core).is_some()
             };
             if available {
@@ -261,9 +281,14 @@ impl Daemon {
     pub async fn status(&self) -> DaemonStatus {
         let config = self.config.read().await;
         let mut core = self.core.lock().await;
-        let mut core_status = core.status();
-        crate::core_manager::enrich_status(&self.paths, &config.core, &mut core_status);
-        let onboarding = onboarding_status(&self.paths, &self.store, &config);
+        let mut core_status = core.status().await;
+        self.enrich_core_status(&config, &mut core_status);
+        let onboarding = onboarding_status(
+            &self.paths,
+            &self.store,
+            &config,
+            self.core_service_available(),
+        );
         let web = WebRuntimeStatus {
             enabled: config.web.enabled,
             bind: config.web.bind.clone(),
@@ -747,17 +772,33 @@ impl Daemon {
     pub async fn core_status(&self) -> CoreStatus {
         let config = self.config.read().await;
         let mut core = self.core.lock().await;
-        let mut status = core.status();
-        crate::core_manager::enrich_status(&self.paths, &config.core, &mut status);
+        let mut status = core.status().await;
+        self.enrich_core_status(&config, &mut status);
         status
     }
 
     pub async fn replace_engine(&self, kind: CoreKind) -> bool {
         let mut core = self.core.lock().await;
-        let was_running = core.status().state == CoreState::Running;
+        let was_running = core.status().await.state == CoreState::Running;
         let _ = core.stop().await;
-        *core = create_engine(kind);
+        *core = create_engine_with_service(kind, self.core_service.as_ref());
         was_running
+    }
+
+    pub(crate) fn core_service_available(&self) -> bool {
+        self.core_service
+            .as_ref()
+            .is_some_and(|service| service.binary.is_file())
+    }
+
+    fn enrich_core_status(&self, config: &AppConfig, status: &mut CoreStatus) {
+        if let Some(service) = &self.core_service {
+            status.binary = Some(service.binary.display().to_string());
+            status.managed = false;
+            status.channel = config.core.channel.clone();
+        } else {
+            crate::core_manager::enrich_status(&self.paths, &config.core, status);
+        }
     }
 
     pub async fn list_profiles(&self) -> Vec<relaydeck_protocol::Profile> {
@@ -1461,8 +1502,14 @@ fn core_reload_relevant(config: &AppConfig) -> serde_json::Value {
     })
 }
 
-fn onboarding_status(paths: &Paths, store: &ConfigStore, config: &AppConfig) -> OnboardingStatus {
+fn onboarding_status(
+    paths: &Paths,
+    store: &ConfigStore,
+    config: &AppConfig,
+    core_service_available: bool,
+) -> OnboardingStatus {
     let core_done = config.core.kind == CoreKind::Fake
+        || core_service_available
         || crate::core_manager::resolve_core(paths, &config.core).is_some();
     let profile_done = config
         .selected_profile()
@@ -1540,6 +1587,44 @@ mod tests {
         );
         let daemon = Daemon::load(paths, None).await.expect("load daemon");
         (root, daemon)
+    }
+
+    #[tokio::test]
+    async fn core_service_uses_fixed_binary_and_disables_managed_updates() {
+        let root = tempfile::tempdir().expect("temp dir");
+        let paths = Paths::from_dirs(
+            root.path().join("config"),
+            root.path().join("data"),
+            root.path().join("state"),
+            root.path().join("run"),
+        );
+        let binary = root.path().join("mihomo");
+        std::fs::write(&binary, "#!/bin/sh\nexit 0\n").expect("write binary");
+        let daemon = Daemon::load_with_core_service(
+            paths,
+            None,
+            Some(MihomoServiceOptions {
+                unit: "relaydeck-mihomo.service".to_string(),
+                binary: binary.clone(),
+            }),
+        )
+        .await
+        .expect("load daemon");
+
+        let config = daemon.raw_config().await;
+        let effective = daemon
+            .ensure_core_available(&config)
+            .await
+            .expect("service core");
+        assert_eq!(effective.binary, binary.display().to_string());
+        assert!(!effective.managed);
+        assert!(daemon.core_service_available());
+
+        let error = daemon
+            .check_core_update()
+            .await
+            .expect_err("managed core update must be rejected");
+        assert!(error.message.contains("relaydeck-mihomo.service"));
     }
 
     #[test]
