@@ -13,5 +13,5 @@ pub use model::*;
 pub use rpc::*;
 
 /// Bumped only when the wire format changes incompatibly.
-pub const PROTOCOL_VERSION: u32 = 2;
+pub const PROTOCOL_VERSION: u32 = 3;
 pub const DAEMON_VERSION: &str = env!("CARGO_PKG_VERSION");

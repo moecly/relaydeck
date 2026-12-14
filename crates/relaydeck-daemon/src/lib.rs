@@ -1,5 +1,6 @@
 //! RelayDeck daemon: the only process that owns proxy state.
 
+mod auth;
 pub mod backup;
 mod backup_crypto;
 pub(crate) mod core_manager;

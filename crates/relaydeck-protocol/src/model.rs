@@ -399,8 +399,6 @@ pub struct WebConfig {
     #[serde(default = "default_web_port")]
     pub port: u16,
     #[serde(default)]
-    pub token: String,
-    #[serde(default)]
     pub allowed_origins: Vec<String>,
     #[serde(default = "default_true")]
     pub enabled: bool,
@@ -411,7 +409,6 @@ impl Default for WebConfig {
         Self {
             bind: default_web_bind(),
             port: default_web_port(),
-            token: String::new(),
             allowed_origins: vec![
                 "http://127.0.0.1:6170".to_string(),
                 "http://localhost:6170".to_string(),
@@ -423,6 +420,64 @@ impl Default for WebConfig {
             enabled: true,
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AuthStatus {
+    pub configured: bool,
+    pub authenticated: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AuthSetupRequest {
+    pub password: String,
+    #[serde(default)]
+    pub device_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AuthLoginRequest {
+    pub password: String,
+    #[serde(default)]
+    pub device_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AuthPasswordChangeRequest {
+    pub current_password: String,
+    pub new_password: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AuthSessionInfo {
+    pub id: String,
+    pub device_name: String,
+    pub created_at: DateTime<Utc>,
+    pub last_seen_at: DateTime<Utc>,
+    pub expires_at: DateTime<Utc>,
+    pub current: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AuthSessions {
+    pub sessions: Vec<AuthSessionInfo>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AuthLoginResult {
+    pub token: String,
+    pub session: AuthSessionInfo,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AuthRevokeRequest {
+    pub id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AuthRevokeResult {
+    pub revoked: usize,
+    pub current: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -827,7 +882,6 @@ impl AppConfig {
     pub fn redacted(&self) -> Self {
         let mut redacted = self.clone();
         redacted.core.api_secret = redact(&redacted.core.api_secret);
-        redacted.web.token = redact(&redacted.web.token);
         redacted.webdav.password = redact(&redacted.webdav.password);
         redacted.webdav.backup_passphrase = redact(&redacted.webdav.backup_passphrase);
         redacted
@@ -836,9 +890,6 @@ impl AppConfig {
     pub fn preserve_local_secrets(&mut self, current: &Self) {
         if self.core.api_secret.is_empty() || self.core.api_secret == "***redacted***" {
             self.core.api_secret = current.core.api_secret.clone();
-        }
-        if self.web.token.is_empty() || self.web.token == "***redacted***" {
-            self.web.token = current.web.token.clone();
         }
         if self.webdav.password == "***redacted***" {
             self.webdav.password = current.webdav.password.clone();
@@ -865,12 +916,10 @@ mod tests {
     fn redacts_secret_fields() {
         let mut config = AppConfig::default();
         config.core.api_secret = "api-secret".into();
-        config.web.token = "web-token".into();
         config.webdav.password = "dav-password".into();
         config.webdav.backup_passphrase = "backup-passphrase".into();
         let redacted = config.redacted();
         assert_eq!(redacted.core.api_secret, "***redacted***");
-        assert_eq!(redacted.web.token, "***redacted***");
         assert_eq!(redacted.webdav.password, "***redacted***");
         assert_eq!(redacted.webdav.backup_passphrase, "***redacted***");
     }
@@ -888,14 +937,12 @@ mod tests {
     fn preserves_redacted_and_missing_control_plane_secrets() {
         let mut current = AppConfig::default();
         current.core.api_secret = "api".into();
-        current.web.token = "web".into();
         current.webdav.password = "dav".into();
         current.webdav.backup_passphrase = "backup".into();
         let mut incoming = current.redacted();
         incoming.core.api_secret.clear();
         incoming.preserve_local_secrets(&current);
         assert_eq!(incoming.core.api_secret, "api");
-        assert_eq!(incoming.web.token, "web");
         assert_eq!(incoming.webdav.password, "dav");
         assert_eq!(incoming.webdav.backup_passphrase, "backup");
     }

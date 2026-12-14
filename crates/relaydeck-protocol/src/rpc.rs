@@ -13,6 +13,12 @@ pub mod method {
     pub const CONFIG_UPDATE: &str = "config.update";
     pub const CONFIG_RENDER: &str = "config.render";
 
+    pub const AUTH_STATUS: &str = "auth.status";
+    pub const AUTH_SETUP: &str = "auth.setup";
+    pub const AUTH_CHANGE_PASSWORD: &str = "auth.password.change";
+    pub const AUTH_SESSIONS: &str = "auth.sessions";
+    pub const AUTH_SESSION_REVOKE: &str = "auth.session.revoke";
+
     pub const PROFILES_LIST: &str = "profiles.list";
     pub const PROFILE_CREATE: &str = "profile.create";
     pub const PROFILE_UPDATE: &str = "profile.update";
