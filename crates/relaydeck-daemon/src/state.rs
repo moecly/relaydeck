@@ -279,7 +279,7 @@ impl Daemon {
     }
 
     pub async fn status(&self) -> DaemonStatus {
-        let config = self.config.read().await;
+        let config = self.raw_config().await;
         let mut core = self.core.lock().await;
         let mut core_status = core.status().await;
         self.enrich_core_status(&config, &mut core_status);
@@ -770,7 +770,7 @@ impl Daemon {
     }
 
     pub async fn core_status(&self) -> CoreStatus {
-        let config = self.config.read().await;
+        let config = self.raw_config().await;
         let mut core = self.core.lock().await;
         let mut status = core.status().await;
         self.enrich_core_status(&config, &mut status);
