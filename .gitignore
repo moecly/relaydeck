@@ -1,4 +1,5 @@
 .direnv/
+.cargo-home/
 result
 **/target
 **/node_modules
