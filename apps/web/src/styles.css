@@ -1186,6 +1186,9 @@ textarea.input {
   position: absolute;
   top: var(--space-7);
   right: var(--space-7);
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
 }
 
 .login-panel {
@@ -1259,6 +1262,55 @@ textarea.input {
   color: var(--text-secondary);
   font-family: var(--font-mono);
   font-size: var(--text-xs);
+}
+
+.account-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+}
+
+.session-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.session-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-6);
+  padding: var(--space-5);
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-control);
+  background: var(--surface-control);
+}
+
+.session-main {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.session-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.session-meta,
+.session-id {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+
+.session-id {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .stat-grid {
@@ -1831,6 +1883,11 @@ textarea.input {
 
   .sidebar-actions .btn {
     padding: 0 var(--space-4);
+  }
+
+  .session-row {
+    align-items: flex-start;
+    flex-direction: column;
   }
 
   .page-actions .btn {

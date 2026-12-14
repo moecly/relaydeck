@@ -10,6 +10,7 @@ export type IconName =
   | "edit"
   | "eye"
   | "eye-off"
+  | "globe"
   | "info"
   | "logout"
   | "moon"
@@ -53,6 +54,12 @@ const paths: Record<IconName, ReactNode> = {
       <path d="m3 3 18 18" />
       <path d="M10.6 6.2A10.8 10.8 0 0 1 12 6c6 0 9.5 6 9.5 6a17 17 0 0 1-3.2 3.8M6.3 6.4C3.9 8 2.5 12 2.5 12s3.5 6 9.5 6c1.4 0 2.7-.3 3.8-.8" />
       <path d="M9.9 9.9a3 3 0 0 0 4.2 4.2" />
+    </>
+  ),
+  globe: (
+    <>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M3 12h18M12 3c2.4 2.4 3.6 5.4 3.6 9s-1.2 6.6-3.6 9c-2.4-2.4-3.6-5.4-3.6-9S9.6 5.4 12 3Z" />
     </>
   ),
   info: (

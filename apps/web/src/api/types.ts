@@ -121,9 +121,55 @@ export interface SystemProxyConfig {
 export interface WebConfig {
   bind: string;
   port: number;
-  token: string;
   allowed_origins: string[];
   enabled: boolean;
+}
+
+export interface AuthStatus {
+  configured: boolean;
+  authenticated: boolean;
+}
+
+export interface AuthSetupRequest {
+  password: string;
+  device_name?: string | null;
+}
+
+export interface AuthLoginRequest {
+  password: string;
+  device_name?: string | null;
+}
+
+export interface AuthPasswordChangeRequest {
+  current_password: string;
+  new_password: string;
+}
+
+export interface AuthSessionInfo {
+  id: string;
+  device_name: string;
+  created_at: string;
+  last_seen_at: string;
+  expires_at: string;
+  current: boolean;
+}
+
+export interface AuthSessions {
+  sessions: AuthSessionInfo[];
+}
+
+export interface AuthLoginResult {
+  token: string;
+  session: AuthSessionInfo;
+}
+
+export interface AuthRevokeRequest {
+  id: string;
+}
+
+export interface AuthRevokeResult {
+  revoked: number;
+  current: boolean;
 }
 
 export interface WebDavConfig {

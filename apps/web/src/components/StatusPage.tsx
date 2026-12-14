@@ -26,6 +26,7 @@ import {
   formatUptime,
   parseSubscriptionUserinfo,
 } from "../format";
+import { useI18n } from "../i18n";
 
 export function StatusPage({
   status,
@@ -46,6 +47,7 @@ export function StatusPage({
   busy: boolean;
   onCore: (action: "start" | "stop" | "reload") => Promise<void>;
 }) {
+  const { t } = useI18n();
   const [runtimeHealth, setRuntimeHealth] = useState<RuntimeHealth | null>(null);
   const [runtimeConnections, setRuntimeConnections] =
     useState<RuntimeConnections | null>(null);
@@ -76,9 +78,12 @@ export function StatusPage({
     return (
       <Card>
         <EmptyState
-          hint="检查 token 与 daemon 状态后重试。"
+          hint={t(
+            "Check your session and daemon status, then retry.",
+            "检查会话与 daemon 状态后重试。",
+          )}
           icon="server"
-          title="尚未连接 daemon"
+          title={t("Not connected to daemon", "尚未连接 daemon")}
         />
       </Card>
     );
@@ -91,9 +96,12 @@ export function StatusPage({
   return (
     <div className="page-stack">
       <PageHeader
-        description="daemon 是唯一状态所有者。这里的操作通过 loopback HTTP API 下发。"
+        description={t(
+          "The daemon is the sole state owner. Actions here are sent over the loopback HTTP API.",
+          "daemon 是唯一状态所有者。这里的操作通过 loopback HTTP API 下发。",
+        )}
         eyebrow="OVERVIEW"
-        title="运行概览"
+        title={t("Runtime overview", "运行概览")}
       />
 
       <div className="stat-grid">
@@ -101,7 +109,7 @@ export function StatusPage({
           <span className="stat-label">Daemon</span>
           <strong className="stat-value">{status.daemon_version}</strong>
           <span className="stat-note">
-            PID {status.pid} · uptime {formatUptime(status.uptime_secs)}
+            PID {status.pid} · {t("uptime", "运行时长")} {formatUptime(status.uptime_secs)}
           </span>
           <div className="stat-foot">
             <Badge tone="accent">protocol {status.protocol}</Badge>
@@ -130,43 +138,60 @@ export function StatusPage({
           <strong className="stat-value">{status.web.enabled ? "enabled" : "disabled"}</strong>
           <span className="stat-note mono">{status.web.url}</span>
           <span className="stat-note">
-            {config ? `${config.network.mixed_port} mixed-port` : "配置未加载"}
+            {config
+              ? `${config.network.mixed_port} mixed-port`
+              : t("Configuration not loaded", "配置未加载")}
           </span>
         </Card>
 
         <Card className="stat-card">
           <span className="stat-label">Active profile</span>
-          <strong className="stat-value">{active?.name ?? "未选择"}</strong>
-          <span className="stat-note">{status.profile_count} profiles</span>
+          <strong className="stat-value">
+            {active?.name ?? t("Not selected", "未选择")}
+          </strong>
           <span className="stat-note">
-            update: {updateStatus ? updateStatus.state : "unknown"}
+            {status.profile_count} {t("profiles", "个 profile")}
+          </span>
+          <span className="stat-note">
+            {t("update:", "更新：")} {updateStatus ? updateStatus.state : t("unknown", "未知")}
           </span>
           <span className="stat-note">
             {quota
-              ? `订阅 ↓ ${formatBytes(quota.download ?? 0)} · ↑ ${formatBytes(
-                  quota.upload ?? 0,
-                )}${quota.total ? ` / ${formatBytes(quota.total)}` : ""}${
-                  quota.expire
-                    ? ` · 到期 ${formatDate(new Date(quota.expire * 1000).toISOString())}`
-                    : ""
-                }`
-              : "订阅配额未上报"}
+              ? t(
+                  "Subscription ↓ {down} · ↑ {up}{total}{expire}",
+                  "订阅 ↓ {down} · ↑ {up}{total}{expire}",
+                  {
+                    down: formatBytes(quota.download ?? 0),
+                    up: formatBytes(quota.upload ?? 0),
+                    total: quota.total ? ` / ${formatBytes(quota.total)}` : "",
+                    expire: quota.expire
+                      ? t(" · expires {date}", " · 到期 {date}", {
+                          date: formatDate(
+                            new Date(quota.expire * 1000).toISOString(),
+                          ),
+                        })
+                      : "",
+                  },
+                )
+              : t("Subscription quota unavailable", "订阅配额未上报")}
           </span>
         </Card>
 
         <Card className="stat-card">
           <span className="stat-label">Runtime</span>
           <strong className="stat-value">
-            {runtimeHealth?.ready ? runtimeHealth.version ?? "ready" : "offline"}
+            {runtimeHealth?.ready
+              ? runtimeHealth.version ?? t("ready", "就绪")
+              : t("offline", "离线")}
           </strong>
           <span className="stat-note">
-            {runtimeConnections?.connections.length ?? 0} connections · ↓{" "}
+            {runtimeConnections?.connections.length ?? 0} {t("connections", "条连接")} · ↓{" "}
             {formatBytes(runtimeConnections?.downloadTotal ?? 0)} · ↑{" "}
             {formatBytes(runtimeConnections?.uploadTotal ?? 0)}
           </span>
           <span className="stat-note">
-            TUN {config?.tun.enabled ? "on" : "off"} ·{" "}
-            {runtimeHealth?.mode ?? "mode unknown"}
+            TUN {config?.tun.enabled ? t("on", "开") : t("off", "关")} ·{" "}
+            {runtimeHealth?.mode ?? t("mode unknown", "模式未知")}
           </span>
         </Card>
       </div>
@@ -179,18 +204,51 @@ export function StatusPage({
           </Badge>
         }
         icon="activity"
-        subtitle="新机器按顺序完成内核与订阅后即可启动代理。"
-        title="首次启动"
+        subtitle={t(
+          "Complete the core and subscription steps in order, then start the proxy.",
+          "新机器按顺序完成内核与订阅后即可启动代理。",
+        )}
+        title={t("First launch", "首次启动")}
       >
         <div className="onboarding-list">
           {status.onboarding.steps.map((step, index) => (
             <div className="onboarding-step" key={step.id}>
               <Badge tone={step.done ? "success" : "warning"}>
-                {step.done ? "done" : `step ${index + 1}`}
+                {step.done
+                  ? t("done", "完成")
+                  : t("step {number}", "第 {number} 步", { number: index + 1 })}
               </Badge>
               <div>
-                <strong>{step.title}</strong>
-                <p className="muted">{step.hint}</p>
+                <strong>
+                  {step.id === "core"
+                    ? t("Prepare the mihomo core", "准备 mihomo 内核")
+                    : step.id === "profile"
+                      ? t(
+                          "Import and select a subscription",
+                          "导入并选中订阅",
+                        )
+                      : step.title}
+                </strong>
+                <p className="muted">
+                  {step.id === "core"
+                    ? step.done
+                      ? t("Core is available.", "内核已可用。")
+                      : t(
+                          "Install managed mihomo in Settings or specify an external binary.",
+                          "在设置中安装托管 mihomo，或指定外部 binary。",
+                        )
+                    : step.id === "profile"
+                      ? step.done
+                        ? t(
+                            "The active profile contains nodes.",
+                            "当前 profile 已包含节点。",
+                          )
+                        : t(
+                            "Import a subscription and select a profile containing proxies or proxy-providers.",
+                            "导入订阅并选中包含 proxies 或 proxy-providers 的 profile。",
+                          )
+                      : step.hint}
+                </p>
               </div>
             </div>
           ))}
@@ -201,8 +259,11 @@ export function StatusPage({
         <Card
           actions={<Badge tone={coreTone(status.core.state)}>{status.core.state}</Badge>}
           icon="server"
-          subtitle="fake core 用于无 mihomo 环境的生命周期验证。"
-          title="核心控制"
+          subtitle={t(
+            "The fake core validates lifecycle behavior without mihomo.",
+            "fake core 用于无 mihomo 环境的生命周期验证。",
+          )}
+          title={t("Core control", "核心控制")}
         >
           <div className="button-row">
             <Button
@@ -211,7 +272,7 @@ export function StatusPage({
               onClick={() => void onCore("start")}
               variant="primary"
             >
-              启动
+              {t("Start", "启动")}
             </Button>
             <Button
               disabled={busy || status.core.state !== "running"}
@@ -219,7 +280,7 @@ export function StatusPage({
               onClick={() => void onCore("reload")}
               variant="secondary"
             >
-              重载配置
+              {t("Reload config", "重载配置")}
             </Button>
             <Button
               disabled={busy || status.core.state === "stopped"}
@@ -227,7 +288,7 @@ export function StatusPage({
               onClick={() => void onCore("stop")}
               variant="danger"
             >
-              停止
+              {t("Stop", "停止")}
             </Button>
           </div>
           <dl className="kv">
@@ -248,8 +309,11 @@ export function StatusPage({
 
         <Card
           icon="shield"
-          subtitle="helper 只暴露固定特权操作，daemon 不以 root 运行。"
-          title="系统能力"
+          subtitle={t(
+            "The helper exposes only fixed privileged operations; the daemon never runs as root.",
+            "helper 只暴露固定特权操作，daemon 不以 root 运行。",
+          )}
+          title={t("System capabilities", "系统能力")}
         >
           <dl className="kv">
             <div>
@@ -284,14 +348,20 @@ export function StatusPage({
 
       <Card
         icon="activity"
-        subtitle="SSE 断线会自动重连；这里只保留当前会话事件。"
-        title="最近事件"
+        subtitle={t(
+          "SSE reconnects automatically; only events from the current session are kept here.",
+          "SSE 断线会自动重连；这里只保留当前会话事件。",
+        )}
+        title={t("Recent events", "最近事件")}
       >
         {recentEvents.length === 0 ? (
           <EmptyState
-            hint="启动/停止 core 或修改配置后会出现在这里。"
+            hint={t(
+              "Events appear here after starting/stopping the core or changing config.",
+              "启动/停止 core 或修改配置后会出现在这里。",
+            )}
             icon="terminal"
-            title="还没有事件"
+            title={t("No events yet", "还没有事件")}
           />
         ) : (
           <ul className="event-list">

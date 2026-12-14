@@ -2,6 +2,7 @@ import { useEffect, useId, useRef } from "react";
 import type { ReactNode } from "react";
 import { Icon } from "./icons";
 import { Button, IconButton } from "./primitives";
+import { useI18n } from "../i18n";
 
 function useDialogOpen(open: boolean) {
   const ref = useRef<HTMLDialogElement>(null);
@@ -36,6 +37,7 @@ export function Modal({
   const ref = useDialogOpen(open);
   const titleId = useId();
   const descriptionId = useId();
+  const { t } = useI18n();
 
   useEffect(() => {
     if (!open) return;
@@ -77,7 +79,7 @@ export function Modal({
           <h2 id={titleId}>{title}</h2>
           {description && <p id={descriptionId}>{description}</p>}
         </div>
-        <IconButton label="关闭" onClick={onClose} size="sm">
+        <IconButton label={t("Close", "关闭")} onClick={onClose} size="sm">
           <Icon name="x" size={16} />
         </IconButton>
       </header>
@@ -91,8 +93,8 @@ export function ConfirmDialog({
   open,
   title,
   description,
-  confirmLabel = "确认",
-  cancelLabel = "取消",
+  confirmLabel,
+  cancelLabel,
   tone = "danger",
   busy = false,
   onConfirm,
@@ -112,6 +114,7 @@ export function ConfirmDialog({
   const titleId = useId();
   const descriptionId = useId();
   const cancelRef = useRef<HTMLButtonElement>(null);
+  const { t } = useI18n();
 
   useEffect(() => {
     if (!open) return;
@@ -151,7 +154,7 @@ export function ConfirmDialog({
           ref={cancelRef}
           type="button"
         >
-          {cancelLabel}
+          {cancelLabel ?? t("Cancel", "取消")}
         </button>
         <Button
           loading={busy}
@@ -159,7 +162,7 @@ export function ConfirmDialog({
           size="sm"
           variant={tone === "danger" ? "danger" : "primary"}
         >
-          {confirmLabel}
+          {confirmLabel ?? t("Confirm", "确认")}
         </Button>
       </div>
     </dialog>

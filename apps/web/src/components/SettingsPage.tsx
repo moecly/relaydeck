@@ -21,6 +21,7 @@ import type {
 } from "../api/types";
 import { useDraft } from "../hooks/useDraft";
 import { clampText, errorMessage, updateTone } from "../format";
+import { useI18n } from "../i18n";
 import { ConfirmDialog } from "./Modal";
 import { Icon } from "./icons";
 import {
@@ -52,15 +53,15 @@ type Section =
   | "updates";
 type ConfirmAction = "restore" | "rollback" | "reset" | null;
 
-const SECTION_LABELS: Record<Section, string> = {
-  core: "Core 与网络",
-  web: "WebUI",
-  tun: "TUN",
-  proxy: "系统代理",
-  dns: "DNS",
-  geo: "Geo",
-  webdav: "WebDAV",
-  updates: "自动更新",
+const SECTION_LABELS: Record<Section, [string, string]> = {
+  core: ["Core and network", "Core 与网络"],
+  web: ["WebUI", "WebUI"],
+  tun: ["TUN", "TUN"],
+  proxy: ["System proxy", "系统代理"],
+  dns: ["DNS", "DNS"],
+  geo: ["Geo", "Geo"],
+  webdav: ["WebDAV", "WebDAV"],
+  updates: ["Automatic updates", "自动更新"],
 };
 
 function SectionActions({
@@ -72,11 +73,12 @@ function SectionActions({
   disabled: boolean;
   onReset: () => void;
 }) {
+  const { t } = useI18n();
   return (
     <>
       <DirtyBadge dirty={dirty} />
       <Button disabled={!dirty || disabled} onClick={onReset} size="sm" variant="secondary">
-        重置
+        {t("Reset", "重置")}
       </Button>
     </>
   );
@@ -103,6 +105,9 @@ export function SettingsPage({
   onNotice: (message: string) => void;
   onDirtyChange: (dirty: boolean) => void;
 }) {
+  const { t } = useI18n();
+  const sectionLabel = (section: Section) =>
+    t(SECTION_LABELS[section][0], SECTION_LABELS[section][1]);
   const coreDraft = useDraft<CoreConfig>(config.core, JSON.stringify(config.core));
   const networkDraft = useDraft<NetworkConfig>(
     config.network,
@@ -230,32 +235,36 @@ export function SettingsPage({
         if (geoDirty) next.geo = geoDraft.value;
         const result = await api.updateConfig(next);
         const applied = result.applied.length
-          ? `；已应用 ${result.applied.join("、")}`
+          ? t("; applied {fields}", "；已应用 {fields}", {
+              fields: result.applied.join(t(", ", "、")),
+            })
           : "";
         const restart = result.restart_required.length
-          ? `；需重启 daemon：${result.restart_required.join("、")}`
+          ? t("; daemon restart required: {fields}", "；需重启 daemon：{fields}", {
+              fields: result.restart_required.join(t(", ", "、")),
+            })
           : "";
         effectsNote = `${applied}${restart}`;
         if (coreDirty) {
           coreDraft.markSaved(coreDraft.value);
           networkDraft.markSaved(networkDraft.value);
-          completed.push(SECTION_LABELS.core);
+          completed.push(sectionLabel("core"));
         }
         if (webDirty) {
           webDraft.markSaved(webDraft.value);
-          completed.push(SECTION_LABELS.web);
+          completed.push(sectionLabel("web"));
         }
         if (updatesDirty) {
           updatesDraft.markSaved(updatesDraft.value);
-          completed.push(SECTION_LABELS.updates);
+          completed.push(sectionLabel("updates"));
         }
         if (dnsDirty) {
           dnsDraft.markSaved(dnsDraft.value);
-          completed.push(SECTION_LABELS.dns);
+          completed.push(sectionLabel("dns"));
         }
         if (geoDirty) {
           geoDraft.markSaved(geoDraft.value);
-          completed.push(SECTION_LABELS.geo);
+          completed.push(sectionLabel("geo"));
         }
       }
 
@@ -263,27 +272,38 @@ export function SettingsPage({
         currentSection = "tun";
         await api.updateTun(tunDraft.value.enabled, tunDraft.value);
         tunDraft.markSaved(tunDraft.value);
-        completed.push(SECTION_LABELS.tun);
+        completed.push(sectionLabel("tun"));
       }
 
       if (proxyDirty) {
         currentSection = "proxy";
         await api.updateSystemProxy(proxyDraft.value.enabled, proxyDraft.value);
         proxyDraft.markSaved(proxyDraft.value);
-        completed.push(SECTION_LABELS.proxy);
+        completed.push(sectionLabel("proxy"));
       }
 
       if (webdavDirty) {
         currentSection = "webdav";
         await api.updateWebdav(webdavDraft.value);
         webdavDraft.markSaved(webdavDraft.value);
-        completed.push(SECTION_LABELS.webdav);
+        completed.push(sectionLabel("webdav"));
       }
 
       await onRefresh();
-      onNotice(`已保存：${completed.join("、")}${effectsNote}`);
+      onNotice(
+        t("Saved: {sections}{effects}", "已保存：{sections}{effects}", {
+          sections: completed.join(t(", ", "、")),
+          effects: effectsNote,
+        }),
+      );
     } catch (error) {
-      setSaveError(`${SECTION_LABELS[currentSection]}保存失败：${errorMessage(error)}`);
+      setSaveError(
+        t(
+          "Failed to save {section}: {error}",
+          "{section}保存失败：{error}",
+          { section: sectionLabel(currentSection), error: errorMessage(error) },
+        ),
+      );
       await onRefresh();
     } finally {
       setSaving(null);
@@ -295,7 +315,16 @@ export function SettingsPage({
     try {
       const result = await api.webdavBackup(dryRun);
       onNotice(
-        `${dryRun ? "备份预检" : "备份"}完成：${resultSummary(result)}`,
+        t(
+          "{action} complete: {result}",
+          "{action}完成：{result}",
+          {
+            action: dryRun
+              ? t("Backup dry run", "备份预检")
+              : t("Backup", "备份"),
+            result: resultSummary(result),
+          },
+        ),
       );
     } catch (error) {
       onError(errorMessage(error));
@@ -308,7 +337,13 @@ export function SettingsPage({
     setAction("restore-dry");
     try {
       const result = await api.webdavRestore(true);
-      onNotice(`恢复预检完成：${resultSummary(result)}`);
+      onNotice(
+        t(
+          "Restore dry run complete: {result}",
+          "恢复预检完成：{result}",
+          { result: resultSummary(result) },
+        ),
+      );
     } catch (error) {
       onError(errorMessage(error));
     } finally {
@@ -323,7 +358,11 @@ export function SettingsPage({
       const result = await api.webdavRestore(false);
       await onRefresh();
       resetAllNow();
-      onNotice(`恢复完成：${resultSummary(result)}`);
+      onNotice(
+        t("Restore complete: {result}", "恢复完成：{result}", {
+          result: resultSummary(result),
+        }),
+      );
     } catch (error) {
       onError(errorMessage(error));
     } finally {
@@ -336,7 +375,9 @@ export function SettingsPage({
     try {
       const result = await api.checkUpdate();
       await onRefresh();
-      onNotice(`更新检查：${result.state}`);
+      onNotice(
+        t("Update check: {state}", "更新检查：{state}", { state: result.state }),
+      );
     } catch (error) {
       onError(errorMessage(error));
     } finally {
@@ -349,7 +390,9 @@ export function SettingsPage({
     try {
       const result = await api.applyUpdate();
       await onRefresh();
-      onNotice(`更新状态：${result.state}`);
+      onNotice(
+        t("Update status: {state}", "更新状态：{state}", { state: result.state }),
+      );
     } catch (error) {
       onError(errorMessage(error));
     } finally {
@@ -363,7 +406,14 @@ export function SettingsPage({
       const result = await api.installUpdate();
       await onRefresh();
       onNotice(
-        result.restart_required ? "更新已安装，重启后生效" : `更新状态：${result.state}`,
+        result.restart_required
+          ? t(
+              "Update installed; restart to activate it.",
+              "更新已安装，重启后生效。",
+            )
+          : t("Update status: {state}", "更新状态：{state}", {
+              state: result.state,
+            }),
       );
     } catch (error) {
       onError(errorMessage(error));
@@ -379,7 +429,11 @@ export function SettingsPage({
       const result = await api.rollbackUpdate();
       await onRefresh();
       onNotice(
-        result.restart_required ? "已回滚，重启后生效" : `更新状态：${result.state}`,
+        result.restart_required
+          ? t("Rolled back; restart to activate it.", "已回滚，重启后生效。")
+          : t("Update status: {state}", "更新状态：{state}", {
+              state: result.state,
+            }),
       );
     } catch (error) {
       onError(errorMessage(error));
@@ -393,34 +447,42 @@ export function SettingsPage({
   }
 
   const dirtyLabels = [
-    coreDirty && SECTION_LABELS.core,
-    webDirty && SECTION_LABELS.web,
-    tunDirty && SECTION_LABELS.tun,
-    proxyDirty && SECTION_LABELS.proxy,
-    dnsDirty && SECTION_LABELS.dns,
-    geoDirty && SECTION_LABELS.geo,
-    webdavDirty && SECTION_LABELS.webdav,
-    updatesDirty && SECTION_LABELS.updates,
+    coreDirty && sectionLabel("core"),
+    webDirty && sectionLabel("web"),
+    tunDirty && sectionLabel("tun"),
+    proxyDirty && sectionLabel("proxy"),
+    dnsDirty && sectionLabel("dns"),
+    geoDirty && sectionLabel("geo"),
+    webdavDirty && sectionLabel("webdav"),
+    updatesDirty && sectionLabel("updates"),
   ].filter((value): value is string => Boolean(value));
 
   const confirmCopy =
     confirmAction === "restore"
       ? {
-          confirmLabel: "覆盖并恢复",
-          description:
+          confirmLabel: t("Overwrite and restore", "覆盖并恢复"),
+          description: t(
+            "Restoring from WebDAV overwrites the current config and profiles. Back up first and verify the remote bundle.",
             "从 WebDAV 恢复会覆盖当前配置与 profile。建议先备份，并确认远端 bundle 是预期版本。",
-          title: "从 WebDAV 恢复？",
+          ),
+          title: t("Restore from WebDAV?", "从 WebDAV 恢复？"),
         }
       : confirmAction === "rollback"
         ? {
-            confirmLabel: "回滚",
-            description: "恢复上一次安装的备份二进制，daemon 重启后生效。",
-            title: "回滚更新？",
+            confirmLabel: t("Roll back", "回滚"),
+            description: t(
+              "Restore the previously installed backup binary; it takes effect after a daemon restart.",
+              "恢复上一次安装的备份二进制，daemon 重启后生效。",
+            ),
+            title: t("Roll back update?", "回滚更新？"),
           }
         : {
-            confirmLabel: "放弃更改",
-            description: "所有设置分区会回到 daemon 当前值，未保存的修改会丢失。",
-            title: "放弃所有未保存的更改？",
+            confirmLabel: t("Discard changes", "放弃更改"),
+            description: t(
+              "All settings sections return to the daemon's current values; unsaved changes are lost.",
+              "所有设置分区会回到 daemon 当前值，未保存的修改会丢失。",
+            ),
+            title: t("Discard all unsaved changes?", "放弃所有未保存的更改？"),
           };
 
   function confirm() {
@@ -445,7 +507,7 @@ export function SettingsPage({
               size="sm"
               variant="secondary"
             >
-              重置全部
+              {t("Reset all", "重置全部")}
             </Button>
             <Button
               disabled={!anyDirty || action !== null}
@@ -454,23 +516,38 @@ export function SettingsPage({
               size="sm"
               variant="primary"
             >
-              保存更改
+              {t("Save changes", "保存更改")}
             </Button>
           </div>
         }
-        description="配置写入 daemon。保存前会读取最新配置，只合并当前修改的分区；秘密字段显示为脱敏值时由 daemon 保留原值。"
+        description={t(
+          "Configuration is written by the daemon. Before saving, the latest config is loaded and only changed sections are merged; redacted secrets keep their stored values.",
+          "配置写入 daemon。保存前会读取最新配置，只合并当前修改的分区；秘密字段显示为脱敏值时由 daemon 保留原值。",
+        )}
         eyebrow="SETTINGS"
         meta={
           <>
             <DirtyBadge dirty={anyDirty} />
-            <span>{anyDirty ? `${dirtyLabels.length} 个分区待保存` : "所有更改已保存"}</span>
+            <span>
+              {anyDirty
+                ? t(
+                    "{count} section(s) pending",
+                    "{count} 个分区待保存",
+                    { count: dirtyLabels.length },
+                  )
+                : t("All changes saved", "所有更改已保存")}
+            </span>
           </>
         }
-        title="运行设置"
+        title={t("Runtime settings", "运行设置")}
       />
 
       {saveError && (
-        <Banner onDismiss={() => setSaveError(null)} title="保存失败" tone="danger">
+        <Banner
+          onDismiss={() => setSaveError(null)}
+          title={t("Save failed", "保存失败")}
+          tone="danger"
+        >
           {saveError}
         </Banner>
       )}
@@ -484,8 +561,11 @@ export function SettingsPage({
           />
         }
         icon="server"
-        subtitle="内核进程、控制 API 与 mihomo 入口端口。"
-        title="Core 与网络"
+        subtitle={t(
+          "Core process, control API and mihomo ingress ports.",
+          "内核进程、控制 API 与 mihomo 入口端口。",
+        )}
+        title={t("Core and network", "Core 与网络")}
       >
         <fieldset className="settings-fieldset" disabled={saving === "all"}>
           <div className="form-grid three">
@@ -517,12 +597,12 @@ export function SettingsPage({
             </Field>
             <Toggle
               checked={coreDraft.value.managed}
-              label="使用托管内核"
+              label={t("Use managed core", "使用托管内核")}
               onChange={(checked) =>
                 coreDraft.update((current) => ({ ...current, managed: checked }))
               }
             />
-            <Field htmlFor="settings-core-channel" label="内核通道">
+            <Field htmlFor="settings-core-channel" label={t("Core channel", "内核通道")}>
               <SelectField
                 id="settings-core-channel"
                 onChange={(value) =>
@@ -536,9 +616,12 @@ export function SettingsPage({
               />
             </Field>
             <Field
-              hint="留空使用 mihomo GitHub release；自定义 manifest 需包含 version/assets/sha256。"
+              hint={t(
+                "Leave empty to use mihomo GitHub releases; a custom manifest must contain version/assets/sha256.",
+                "留空使用 mihomo GitHub release；自定义 manifest 需包含 version/assets/sha256。",
+              )}
               htmlFor="settings-core-manifest"
-              label="内核 manifest URL"
+              label={t("Core manifest URL", "内核 manifest URL")}
             >
               <input
                 className="input mono"
@@ -554,7 +637,10 @@ export function SettingsPage({
             </Field>
             <Toggle
               checked={coreDraft.value.auto_install}
-              label="显式启动时自动安装缺失内核"
+              label={t(
+                "Auto-install a missing core on explicit start",
+                "显式启动时自动安装缺失内核",
+              )}
               onChange={(checked) =>
                 coreDraft.update((current) => ({ ...current, auto_install: checked }))
               }
@@ -660,21 +746,24 @@ export function SettingsPage({
             </Field>
             <Toggle
               checked={coreDraft.value.auto_start}
-              label="daemon 启动时自动启动 core"
+              label={t("Start core when the daemon starts", "daemon 启动时自动启动 core")}
               onChange={(checked) =>
                 coreDraft.update((current) => ({ ...current, auto_start: checked }))
               }
             />
             <Toggle
               checked={coreDraft.value.auto_restart}
-              label="core 异常退出后自动重启"
+              label={t("Restart core after an unexpected exit", "core 异常退出后自动重启")}
               onChange={(checked) =>
                 coreDraft.update((current) => ({ ...current, auto_restart: checked }))
               }
             />
             <Toggle
               checked={coreDraft.value.auto_close_connection}
-              label="切换节点后关闭旧连接"
+              label={t(
+                "Close stale connections after switching nodes",
+                "切换节点后关闭旧连接",
+              )}
               onChange={(checked) =>
                 coreDraft.update((current) => ({
                   ...current,
@@ -684,7 +773,7 @@ export function SettingsPage({
             />
             <Toggle
               checked={coreDraft.value.auto_switch_selector_group}
-              label="父 Selector 自动跟随"
+              label={t("Follow parent Selector automatically", "父 Selector 自动跟随")}
               onChange={(checked) =>
                 coreDraft.update((current) => ({
                   ...current,
@@ -694,7 +783,7 @@ export function SettingsPage({
             />
             <Toggle
               checked={coreDraft.value.validate_config}
-              label="重载前执行 mihomo -t"
+              label={t("Run mihomo -t before reload", "重载前执行 mihomo -t")}
               onChange={(checked) =>
                 coreDraft.update((current) => ({
                   ...current,
@@ -704,14 +793,14 @@ export function SettingsPage({
             />
             <Toggle
               checked={networkDraft.value.allow_lan}
-              label="允许局域网连接"
+              label={t("Allow LAN connections", "允许局域网连接")}
               onChange={(checked) =>
                 networkDraft.update((current) => ({ ...current, allow_lan: checked }))
               }
             />
             <Toggle
               checked={networkDraft.value.ipv6}
-              label="启用 IPv6"
+              label={t("Enable IPv6", "启用 IPv6")}
               onChange={(checked) =>
                 networkDraft.update((current) => ({ ...current, ipv6: checked }))
               }
@@ -728,7 +817,7 @@ export function SettingsPage({
             />
             <Toggle
               checked={networkDraft.value.external_controller}
-              label="启用 external-controller"
+              label={t("Enable external-controller", "启用 external-controller")}
               onChange={(checked) =>
                 networkDraft.update((current) => ({
                   ...current,
@@ -755,7 +844,10 @@ export function SettingsPage({
           />
         }
         icon="monitor"
-        subtitle="bind/port 修改需要重启 daemon；token 与 allowed origins 立即生效。"
+        subtitle={t(
+          "Bind/port changes require a daemon restart; allowed origins apply immediately.",
+          "bind/port 修改需要重启 daemon；allowed origins 立即生效。",
+        )}
         title="WebUI"
       >
         <fieldset className="settings-fieldset" disabled={saving === "all"}>
@@ -789,31 +881,16 @@ export function SettingsPage({
             </Field>
             <Toggle
               checked={webDraft.value.enabled}
-              label="启用 HTTP 控制面"
+              label={t("Enable HTTP control plane", "启用 HTTP 控制面")}
               onChange={(checked) =>
                 webDraft.update((current) => ({ ...current, enabled: checked }))
               }
             />
             <Field
-              hint="***redacted*** 表示保留已保存 token。"
-              htmlFor="settings-web-token"
-              label="Token"
-            >
-              <input
-                className="input mono"
-                id="settings-web-token"
-                onChange={(event) =>
-                  webDraft.update((current) => ({
-                    ...current,
-                    token: event.target.value,
-                  }))
-                }
-                type="password"
-                value={webDraft.value.token}
-              />
-            </Field>
-            <Field
-              hint="逗号分隔；用于浏览器 Origin allowlist。"
+              hint={t(
+                "Comma-separated browser Origin allowlist.",
+                "逗号分隔；用于浏览器 Origin allowlist。",
+              )}
               htmlFor="settings-web-origins"
               label="Allowed origins"
             >
@@ -846,19 +923,24 @@ export function SettingsPage({
             />
           }
           icon="shield"
-          subtitle="mihomo 创建设备与路由；mihomo 需要 CAP_NET_ADMIN。"
+          subtitle={t(
+            "mihomo creates the device and routes; mihomo needs CAP_NET_ADMIN.",
+            "mihomo 创建设备与路由；mihomo 需要 CAP_NET_ADMIN。",
+          )}
           title="TUN"
         >
           <div className="section-toggle-head">
             <Toggle
               checked={tunDraft.value.enabled}
-              label="启用 TUN"
+              label={t("Enable TUN", "启用 TUN")}
               onChange={(checked) =>
                 tunDraft.update((current) => ({ ...current, enabled: checked }))
               }
             />
             <Badge tone={helper?.tun_supported ? "success" : "warning"}>
-              {helper?.tun_supported ? "helper ready" : "helper not verified"}
+              {helper?.tun_supported
+                ? t("helper ready", "helper 就绪")
+                : t("helper not verified", "helper 未验证")}
             </Badge>
           </div>
           <fieldset className="settings-fieldset" disabled={saving === "all"}>
@@ -890,7 +972,11 @@ export function SettingsPage({
                   value={tunDraft.value.device}
                 />
               </Field>
-              <Field hint="0 表示使用内核默认值。" htmlFor="settings-tun-mtu" label="MTU">
+              <Field
+                hint={t("0 uses the core default.", "0 表示使用内核默认值。")}
+                htmlFor="settings-tun-mtu"
+                label="MTU"
+              >
                 <input
                   className="input mono"
                   id="settings-tun-mtu"
@@ -906,14 +992,14 @@ export function SettingsPage({
               </Field>
               <Toggle
                 checked={tunDraft.value.auto_route}
-                label="自动路由"
+                label={t("Auto route", "自动路由")}
                 onChange={(checked) =>
                   tunDraft.update((current) => ({ ...current, auto_route: checked }))
                 }
               />
               <Toggle
                 checked={tunDraft.value.strict_route}
-                label="严格路由"
+                label={t("Strict route", "严格路由")}
                 onChange={(checked) =>
                   tunDraft.update((current) => ({ ...current, strict_route: checked }))
                 }
@@ -944,7 +1030,10 @@ export function SettingsPage({
               />
               <Field
                 className="span-full"
-                hint="逗号分隔的 CIDR/IP；非法值会被 daemon 拒绝。"
+                hint={t(
+                  "Comma-separated CIDR/IP values; the daemon rejects invalid entries.",
+                  "逗号分隔的 CIDR/IP；非法值会被 daemon 拒绝。",
+                )}
                 htmlFor="settings-tun-exclude"
                 label="Route exclude address"
               >
@@ -977,21 +1066,24 @@ export function SettingsPage({
             />
           }
           icon="wifi"
-          subtitle="支持 GNOME 与 KDE；auto 模式由 daemon 提供 PAC 并周期校验系统代理。"
-          title="系统代理"
+          subtitle={t(
+            "Supports GNOME and KDE; in auto mode the daemon serves PAC and periodically verifies the system proxy.",
+            "支持 GNOME 与 KDE；auto 模式由 daemon 提供 PAC 并周期校验系统代理。",
+          )}
+          title={t("System proxy", "系统代理")}
         >
           <div className="section-toggle-head">
             <Toggle
               checked={proxyDraft.value.enabled}
-              label="启用系统代理"
+              label={t("Enable system proxy", "启用系统代理")}
               onChange={(checked) =>
                 proxyDraft.update((current) => ({ ...current, enabled: checked }))
               }
             />
             <Badge tone={helper?.system_proxy_supported ? "success" : "warning"}>
               {helper?.system_proxy_supported
-                ? "helper ready"
-                : "helper not verified"}
+                ? t("helper ready", "helper 就绪")
+                : t("helper not verified", "helper 未验证")}
             </Badge>
           </div>
           <fieldset className="settings-fieldset" disabled={saving === "all"}>
@@ -1051,7 +1143,10 @@ export function SettingsPage({
               </Field>
               <Field
                 className="span-full"
-                hint="逗号分隔的主机/域名列表；空项会被忽略。"
+                hint={t(
+                  "Comma-separated hosts/domains; empty entries are ignored.",
+                  "逗号分隔的主机/域名列表；空项会被忽略。",
+                )}
                 htmlFor="settings-proxy-bypass"
                 label="Bypass"
               >
@@ -1064,7 +1159,10 @@ export function SettingsPage({
               </Field>
               <Toggle
                 checked={proxyDraft.value.guard_enabled}
-                label="周期重放系统代理"
+                label={t(
+                  "Periodically reapply the system proxy",
+                  "周期重放系统代理",
+                )}
                 onChange={(checked) =>
                   proxyDraft.update((current) => ({
                     ...current,
@@ -1074,7 +1172,10 @@ export function SettingsPage({
               />
               <Toggle
                 checked={proxyDraft.value.use_default_bypass}
-                label="追加默认绕过（localhost / 127.0.0.1 / ::1）"
+                label={t(
+                  "Append default bypass (localhost / 127.0.0.1 / ::1)",
+                  "追加默认绕过（localhost / 127.0.0.1 / ::1）",
+                )}
                 onChange={(checked) =>
                   proxyDraft.update((current) => ({
                     ...current,
@@ -1083,7 +1184,10 @@ export function SettingsPage({
                 }
               />
               <Field
-                hint="最小 10 秒，默认 30 秒。"
+                hint={t(
+                  "Minimum 10 seconds; default 30 seconds.",
+                  "最小 10 秒，默认 30 秒。",
+                )}
                 htmlFor="settings-proxy-guard-interval"
                 label="Guard interval"
               >
@@ -1102,7 +1206,10 @@ export function SettingsPage({
               </Field>
               <Field
                 className="span-full"
-                hint="mode=auto 时由 daemon loopback 提供；%mixed-port% 会替换为当前端口。"
+                hint={t(
+                  "Served by the daemon loopback in mode=auto; %mixed-port% is replaced with the current port.",
+                  "mode=auto 时由 daemon loopback 提供；%mixed-port% 会替换为当前端口。",
+                )}
                 htmlFor="settings-proxy-pac"
                 label="PAC script"
               >
@@ -1153,14 +1260,17 @@ export function SettingsPage({
           />
         }
         icon="cloud"
-        subtitle="加密 JSON bundle 包含配置与 profile；恢复操作位于危险区。"
+        subtitle={t(
+          "The encrypted JSON bundle contains config and profiles; restore lives in the danger zone.",
+          "加密 JSON bundle 包含配置与 profile；恢复操作位于危险区。",
+        )}
         title="WebDAV"
       >
         <fieldset className="settings-fieldset" disabled={saving === "all"}>
           <div className="form-grid three">
             <Toggle
               checked={webdavDraft.value.enabled}
-              label="启用 WebDAV"
+              label={t("Enable WebDAV", "启用 WebDAV")}
               onChange={(checked) =>
                 webdavDraft.update((current) => ({ ...current, enabled: checked }))
               }
@@ -1206,7 +1316,10 @@ export function SettingsPage({
               />
             </Field>
             <Field
-              hint="显示 ***redacted*** 表示保留已保存密码。"
+              hint={t(
+                "Showing ***redacted*** keeps the saved password.",
+                "显示 ***redacted*** 表示保留已保存密码。",
+              )}
               htmlFor="settings-webdav-password"
               label="Password"
             >
@@ -1225,13 +1338,16 @@ export function SettingsPage({
             </Field>
             <Toggle
               checked={webdavDraft.value.auto_backup}
-              label="自动备份"
+              label={t("Automatic backup", "自动备份")}
               onChange={(checked) =>
                 webdavDraft.update((current) => ({ ...current, auto_backup: checked }))
               }
             />
             <Field
-              hint="必填；WebDAV 备份使用 PBKDF2 + CHACHA20_POLY1305 加密。"
+              hint={t(
+                "Required; WebDAV backups use PBKDF2 + CHACHA20_POLY1305 encryption.",
+                "必填；WebDAV 备份使用 PBKDF2 + CHACHA20_POLY1305 加密。",
+              )}
               htmlFor="settings-webdav-passphrase"
               label="Backup passphrase"
             >
@@ -1250,7 +1366,7 @@ export function SettingsPage({
             </Field>
             <Toggle
               checked={webdavDraft.value.auto_backup_on_change}
-              label="配置变更时备份"
+              label={t("Back up when configuration changes", "配置变更时备份")}
               onChange={(checked) =>
                 webdavDraft.update((current) => ({
                   ...current,
@@ -1259,7 +1375,10 @@ export function SettingsPage({
               }
             />
             <Field
-              hint="小时；仅自动备份启用时生效。"
+              hint={t(
+                "Hours; applies only when automatic backup is enabled.",
+                "小时；仅自动备份启用时生效。",
+              )}
               htmlFor="settings-webdav-interval"
               label="Backup interval"
             >
@@ -1277,7 +1396,10 @@ export function SettingsPage({
               />
             </Field>
             <Field
-              hint="本地保留最近 N 份，默认 20。"
+              hint={t(
+                "Keep the latest N local snapshots; default 20.",
+                "本地保留最近 N 份，默认 20。",
+              )}
               htmlFor="settings-webdav-keep"
               label="Keep snapshots"
             >
@@ -1305,7 +1427,7 @@ export function SettingsPage({
             size="sm"
             variant="secondary"
           >
-            备份预检
+            {t("Backup dry run", "备份预检")}
           </Button>
           <Button
             disabled={actionBusy || webdavDirty}
@@ -1314,13 +1436,19 @@ export function SettingsPage({
             size="sm"
             variant="secondary"
           >
-            立即备份
+            {t("Back up now", "立即备份")}
           </Button>
         </div>
         <p className="section-note">
           {webdavDirty
-            ? "先保存 WebDAV 修改，再执行备份。恢复会覆盖本地状态，只能在下方危险区执行。"
-            : "备份使用已保存的 WebDAV 配置；恢复会覆盖本地状态，只能在下方危险区执行。"}
+            ? t(
+                "Save WebDAV changes before backing up. Restore overwrites local state and is available only in the danger zone below.",
+                "先保存 WebDAV 修改，再执行备份。恢复会覆盖本地状态，只能在下方危险区执行。",
+              )
+            : t(
+                "Backups use the saved WebDAV configuration. Restore overwrites local state and is available only in the danger zone below.",
+                "备份使用已保存的 WebDAV 配置；恢复会覆盖本地状态，只能在下方危险区执行。",
+              )}
         </p>
       </Card>
 
@@ -1333,17 +1461,20 @@ export function SettingsPage({
           />
         }
         icon="download"
-        subtitle="下载到 staged 文件后原子替换，保留 .old 备份并可回滚；需重启生效。"
-        title="自动更新"
+        subtitle={t(
+          "Downloads to a staged file and replaces atomically, keeping a .old backup for rollback; restart to activate.",
+          "下载到 staged 文件后原子替换，保留 .old 备份并可回滚；需重启生效。",
+        )}
+        title={t("Automatic updates", "自动更新")}
       >
         <div className="update-summary">
           <Badge tone={updateTone(updateStatus?.state ?? "idle")}>
             {updateStatus?.state ?? "idle"}
           </Badge>
           <span>
-            current {updateStatus?.current_version ?? "—"}
+            {t("current", "当前")} {updateStatus?.current_version ?? "—"}
             {updateStatus?.available_version
-              ? ` · available ${updateStatus.available_version}`
+              ? ` · ${t("available", "可用")} ${updateStatus.available_version}`
               : ""}
           </span>
           {updateStatus?.error && (
@@ -1358,7 +1489,7 @@ export function SettingsPage({
             size="sm"
             variant="secondary"
           >
-            检查更新
+            {t("Check for updates", "检查更新")}
           </Button>
           <Button
             disabled={actionBusy || updatesDirty}
@@ -1367,7 +1498,7 @@ export function SettingsPage({
             size="sm"
             variant="secondary"
           >
-            下载
+            {t("Download", "下载")}
           </Button>
           <Button
             disabled={actionBusy || !updateStatus?.staged_path}
@@ -1376,11 +1507,16 @@ export function SettingsPage({
             size="sm"
             variant="secondary"
           >
-            安装
+            {t("Install", "安装")}
           </Button>
         </div>
         {updatesDirty && (
-          <p className="section-note">先保存更新设置，再检查或下载新版本。</p>
+          <p className="section-note">
+            {t(
+              "Save update settings before checking or downloading a new version.",
+              "先保存更新设置，再检查或下载新版本。",
+            )}
+          </p>
         )}
         {updateStatus?.notes && (
           <p className="section-note update-notes">{updateStatus.notes}</p>
@@ -1390,7 +1526,7 @@ export function SettingsPage({
           <div className="form-grid three">
             <Toggle
               checked={updatesDraft.value.enabled}
-              label="启用更新检查"
+              label={t("Enable update checks", "启用更新检查")}
               onChange={(checked) =>
                 updatesDraft.update((current) => ({ ...current, enabled: checked }))
               }
@@ -1423,14 +1559,14 @@ export function SettingsPage({
             </Field>
             <Toggle
               checked={updatesDraft.value.auto_check}
-              label="自动检查"
+              label={t("Check automatically", "自动检查")}
               onChange={(checked) =>
                 updatesDraft.update((current) => ({ ...current, auto_check: checked }))
               }
             />
             <Toggle
               checked={updatesDraft.value.auto_install}
-              label="下载后自动安装"
+              label={t("Install automatically after download", "下载后自动安装")}
               onChange={(checked) =>
                 updatesDraft.update((current) => ({
                   ...current,
@@ -1440,7 +1576,10 @@ export function SettingsPage({
             />
             <Toggle
               checked={updatesDraft.value.auto_restart}
-              label="安装后重启 user service"
+              label={t(
+                "Restart the user service after installation",
+                "安装后重启 user service",
+              )}
               onChange={(checked) =>
                 updatesDraft.update((current) => ({
                   ...current,
@@ -1450,7 +1589,10 @@ export function SettingsPage({
             />
             <Field
               className="span-full"
-              hint="Ed25519 公钥 hex；非空时强制校验 manifest.signature。"
+              hint={t(
+                "Ed25519 public key in hex; when non-empty, manifest.signature is required.",
+                "Ed25519 公钥 hex；非空时强制校验 manifest.signature。",
+              )}
               htmlFor="settings-update-public-key"
               label="Manifest public key"
             >
@@ -1478,12 +1620,17 @@ export function SettingsPage({
             size="sm"
             variant="secondary"
           >
-            {notifications === "granted" ? "已授权" : "请求授权"}
+            {notifications === "granted"
+              ? t("Authorized", "已授权")
+              : t("Request permission", "请求授权")}
           </Button>
         }
         icon="info"
-        subtitle="由 WebUI 使用浏览器 Notification API 发送；只通知更新、核心失败和配置应用失败。"
-        title="桌面通知"
+        subtitle={t(
+          "Sent by the WebUI through the browser Notification API; only updates, core failures and config apply failures are notified.",
+          "由 WebUI 使用浏览器 Notification API 发送；只通知更新、核心失败和配置应用失败。",
+        )}
+        title={t("Desktop notifications", "桌面通知")}
       >
         <dl className="kv">
           <div>
@@ -1503,13 +1650,22 @@ export function SettingsPage({
             </dd>
           </div>
           <div>
-            <dt>说明</dt>
+            <dt>{t("Details", "说明")}</dt>
             <dd>
               {notifications === "denied"
-                ? "浏览器已拒绝通知；需要在站点权限中手动恢复。"
+                ? t(
+                    "The browser denied notifications; restore permission in site settings.",
+                    "浏览器已拒绝通知；需要在站点权限中手动恢复。",
+                  )
                 : notifications === "unsupported"
-                  ? "当前 WebView 不支持 Notification API。"
-                  : "授权后，daemon 事件会触发桌面通知。"}
+                  ? t(
+                      "This WebView does not support the Notification API.",
+                      "当前 WebView 不支持 Notification API。",
+                    )
+                  : t(
+                      "After permission is granted, daemon events trigger desktop notifications.",
+                      "授权后，daemon 事件会触发桌面通知。",
+                    )}
             </dd>
           </div>
         </dl>
@@ -1517,7 +1673,10 @@ export function SettingsPage({
 
       <Card
         icon="shield"
-        subtitle="特权操作通过固定枚举与 Unix socket 下发。"
+        subtitle={t(
+          "Privileged operations use a fixed request enum over a Unix socket.",
+          "特权操作通过固定枚举与 Unix socket 下发。",
+        )}
         title="Helper"
       >
         <dl className="kv">
@@ -1543,14 +1702,22 @@ export function SettingsPage({
       <Card
         className="card-danger"
         icon="alert"
-        subtitle="这些操作会覆盖配置或替换二进制，执行前会再次确认。"
-        title="危险区"
+        subtitle={t(
+          "These operations overwrite configuration or replace binaries and require confirmation.",
+          "这些操作会覆盖配置或替换二进制，执行前会再次确认。",
+        )}
+        title={t("Danger zone", "危险区")}
       >
         <div className="danger-list">
           <div className="danger-row">
             <div className="danger-copy">
-              <strong>从 WebDAV 恢复</strong>
-              <span>覆盖当前配置与 profile；可先执行预检。</span>
+              <strong>{t("Restore from WebDAV", "从 WebDAV 恢复")}</strong>
+              <span>
+                {t(
+                  "Overwrites current config and profiles; a dry run is available first.",
+                  "覆盖当前配置与 profile；可先执行预检。",
+                )}
+              </span>
             </div>
             <div className="button-row">
               <Button
@@ -1560,7 +1727,7 @@ export function SettingsPage({
                 size="sm"
                 variant="secondary"
               >
-                恢复预检
+                {t("Restore dry run", "恢复预检")}
               </Button>
               <Button
                 disabled={actionBusy}
@@ -1569,17 +1736,23 @@ export function SettingsPage({
                 size="sm"
                 variant="danger"
               >
-                恢复
+                {t("Restore", "恢复")}
               </Button>
             </div>
           </div>
           <div className="danger-row">
             <div className="danger-copy">
-              <strong>回滚更新</strong>
+              <strong>{t("Roll back update", "回滚更新")}</strong>
               <span>
                 {updateStatus?.backup_path
-                  ? "恢复上一次安装的备份二进制，重启后生效。"
-                  : "当前没有可用的备份二进制。"}
+                  ? t(
+                      "Restore the previously installed backup binary; it takes effect after restart.",
+                      "恢复上一次安装的备份二进制，重启后生效。",
+                    )
+                  : t(
+                      "No backup binary is available.",
+                      "当前没有可用的备份二进制。",
+                    )}
               </span>
             </div>
             <Button
@@ -1589,7 +1762,7 @@ export function SettingsPage({
               size="sm"
               variant="danger"
             >
-              回滚
+              {t("Roll back", "回滚")}
             </Button>
           </div>
         </div>

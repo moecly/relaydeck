@@ -8,15 +8,30 @@ export type Tone =
   | "warning"
   | "danger";
 
+function currentLanguage() {
+  return typeof document !== "undefined" && document.documentElement.lang === "zh-CN"
+    ? "zh-CN"
+    : "en";
+}
+
 export function errorMessage(error: unknown) {
   if (error instanceof ApiError) return `${error.code}: ${error.message}`;
-  return error instanceof Error ? error.message : "操作失败";
+  return error instanceof Error
+    ? error.message
+    : currentLanguage() === "zh-CN"
+      ? "操作失败"
+      : "Operation failed";
 }
 
 export function formatUptime(seconds: number) {
   const days = Math.floor(seconds / 86400);
   const hours = Math.floor((seconds % 86400) / 3600);
   const minutes = Math.floor((seconds % 3600) / 60);
+  if (currentLanguage() === "zh-CN") {
+    if (days) return `${days}天 ${hours}小时 ${minutes}分`;
+    if (hours) return `${hours}小时 ${minutes}分`;
+    return `${minutes}分`;
+  }
   if (days) return `${days}d ${hours}h ${minutes}m`;
   if (hours) return `${hours}h ${minutes}m`;
   return `${minutes}m`;
@@ -26,7 +41,7 @@ export function formatDate(value: string | null | undefined) {
   if (!value) return "—";
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
-  return date.toLocaleString();
+  return date.toLocaleString(currentLanguage() === "zh-CN" ? "zh-CN" : "en-US");
 }
 
 export function formatBytes(bytes: number) {

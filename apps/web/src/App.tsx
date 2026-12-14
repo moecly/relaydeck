@@ -3,13 +3,16 @@ import { api } from "./api/client";
 import { notify } from "./notifications";
 import type {
   AppConfig,
+  AuthStatus,
   DaemonEvent,
   DaemonStatus,
   HelperStatus,
   Profile,
   UpdateStatus,
 } from "./api/types";
+import { AccountPage } from "./components/AccountPage";
 import { LoginScreen } from "./components/LoginScreen";
+import type { LoginSubmission } from "./components/LoginScreen";
 import { ConfirmDialog } from "./components/Modal";
 import { ProfilesPage } from "./components/ProfilesPage";
 import { RulesPage } from "./components/RulesPage";
@@ -24,25 +27,14 @@ import {
   Button,
   Card,
   EmptyState,
+  LanguageToggle,
   Spinner,
   ThemeToggle,
 } from "./components/primitives";
 import { coreTone, errorMessage } from "./format";
+import { useI18n } from "./i18n";
 
-type Page = "overview" | "runtime" | "profiles" | "rules" | "settings";
-
-const PAGE_ITEMS: Array<{
-  key: Page;
-  label: string;
-  hint: string;
-  icon: IconName;
-}> = [
-  { key: "overview", label: "概览", hint: "daemon 与 core 状态", icon: "overview" },
-  { key: "runtime", label: "运行", hint: "代理组、连接、流量与日志", icon: "activity" },
-  { key: "profiles", label: "Profiles", hint: "订阅与本地配置", icon: "profiles" },
-  { key: "rules", label: "规则", hint: "规则顺序与启用状态", icon: "rules" },
-  { key: "settings", label: "设置", hint: "TUN / 代理 / WebDAV / 更新", icon: "settings" },
-];
+type Page = "overview" | "runtime" | "profiles" | "rules" | "settings" | "account";
 
 const EMPTY_DIRTY: Record<Page, boolean> = {
   overview: false,
@@ -50,6 +42,7 @@ const EMPTY_DIRTY: Record<Page, boolean> = {
   profiles: false,
   rules: false,
   settings: false,
+  account: false,
 };
 
 type ConfirmState =
@@ -58,9 +51,10 @@ type ConfirmState =
   | null;
 
 export default function App() {
-  const [token, setToken] = useState<string | null>(
-    () => api.bootstrapFromUrl() ?? api.getToken(),
-  );
+  const { t } = useI18n();
+  const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
+  const [authChecking, setAuthChecking] = useState(true);
+  const [authError, setAuthError] = useState<string | null>(null);
   const [loginBusy, setLoginBusy] = useState(false);
   const [loginError, setLoginError] = useState<string | null>(null);
   const [status, setStatus] = useState<DaemonStatus | null>(null);
@@ -81,6 +75,49 @@ export default function App() {
   );
   const noticeTimer = useRef<number | null>(null);
 
+  const pageItems = useMemo(
+    () =>
+      [
+        {
+          key: "overview" as const,
+          label: t("Overview", "概览"),
+          hint: t("Daemon and core status", "daemon 与 core 状态"),
+          icon: "overview" as IconName,
+        },
+        {
+          key: "runtime" as const,
+          label: t("Runtime", "运行"),
+          hint: t("Proxy groups, connections, traffic and logs", "代理组、连接、流量与日志"),
+          icon: "activity" as IconName,
+        },
+        {
+          key: "profiles" as const,
+          label: "Profiles",
+          hint: t("Subscriptions and local profiles", "订阅与本地配置"),
+          icon: "profiles" as IconName,
+        },
+        {
+          key: "rules" as const,
+          label: t("Rules", "规则"),
+          hint: t("Rule order and enablement", "规则顺序与启用状态"),
+          icon: "rules" as IconName,
+        },
+        {
+          key: "settings" as const,
+          label: t("Settings", "设置"),
+          hint: t("TUN / proxy / WebDAV / updates", "TUN / 代理 / WebDAV / 更新"),
+          icon: "settings" as IconName,
+        },
+        {
+          key: "account" as const,
+          label: t("Account", "账户"),
+          hint: t("Password and device sessions", "密码与设备会话"),
+          icon: "shield" as IconName,
+        },
+      ],
+    [t],
+  );
+
   const showNotice = useCallback((text: string) => {
     setNotice({ kind: "ok", text });
   }, []);
@@ -97,6 +134,24 @@ export default function App() {
       if (noticeTimer.current) window.clearTimeout(noticeTimer.current);
     };
   }, [notice]);
+
+  const checkAuth = useCallback(async () => {
+    setAuthChecking(true);
+    setAuthError(null);
+    try {
+      const next = await api.authStatus();
+      if (!next.authenticated) api.clearSession();
+      setAuthStatus(next);
+    } catch (error) {
+      setAuthError(errorMessage(error));
+    } finally {
+      setAuthChecking(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void checkAuth();
+  }, [checkAuth]);
 
   const refresh = useCallback(async () => {
     const results = await Promise.allSettled([
@@ -129,23 +184,32 @@ export default function App() {
 
   useEffect(() => {
     api.onUnauthorized = () => {
-      api.clearToken();
-      setToken(null);
-      setLoginError("访问 token 已失效，请重新输入。");
+      api.clearSession();
+      setAuthStatus((current) =>
+        current
+          ? { ...current, authenticated: false }
+          : { configured: true, authenticated: false },
+      );
+      setLoginError(
+        t(
+          "Your session expired. Sign in again to continue.",
+          "会话已失效，请重新登录。",
+        ),
+      );
       setDirtyByPage({ ...EMPTY_DIRTY });
     };
     return () => {
       api.onUnauthorized = null;
     };
-  }, []);
+  }, [t]);
 
   useEffect(() => {
-    if (!token) return;
+    if (!authStatus?.authenticated) return;
     void refresh();
-  }, [token, refresh]);
+  }, [authStatus?.authenticated, refresh]);
 
   useEffect(() => {
-    if (!token) return;
+    if (!authStatus?.authenticated) return;
     const controller = new AbortController();
     let refreshTimer: number | null = null;
     setSseConnected(false);
@@ -159,26 +223,75 @@ export default function App() {
               typeof event.payload === "object" &&
               (event.payload as Record<string, unknown>).state === "available"
             ) {
-              notify("RelayDeck 有可用更新", "打开设置页检查并下载更新。", "update-available");
+              notify(
+                t("RelayDeck update available", "RelayDeck 有可用更新"),
+                t(
+                  "Open Settings to review and download it.",
+                  "打开设置页检查并下载更新。",
+                ),
+                "update-available",
+              );
             }
             break;
           case "update.ready":
-            notify("RelayDeck 更新已下载", "更新已暂存，可在设置页安装。", "update-ready");
+            notify(
+              t("RelayDeck update downloaded", "RelayDeck 更新已下载"),
+              t(
+                "The update is staged and can be installed from Settings.",
+                "更新已暂存，可在设置页安装。",
+              ),
+              "update-ready",
+            );
             break;
           case "update.installed":
-            notify("RelayDeck 更新已安装", "重启 daemon 后生效。", "update-installed");
+            notify(
+              t("RelayDeck update installed", "RelayDeck 更新已安装"),
+              t(
+                "Restart the daemon to activate it.",
+                "重启 daemon 后生效。",
+              ),
+              "update-installed",
+            );
             break;
           case "core.start_failed":
-            notify("RelayDeck 核心启动失败", "打开概览页查看错误详情。", "core-start-failed");
+            notify(
+              t("RelayDeck core failed to start", "RelayDeck 核心启动失败"),
+              t(
+                "Open Overview to inspect the error.",
+                "打开概览页查看错误详情。",
+              ),
+              "core-start-failed",
+            );
             break;
           case "core.restart_exhausted":
-            notify("RelayDeck 核心反复退出", "自动重启已达上限，请检查 mihomo 日志。", "core-restart");
+            notify(
+              t("RelayDeck core keeps exiting", "RelayDeck 核心反复退出"),
+              t(
+                "The automatic restart limit was reached. Check the mihomo logs.",
+                "自动重启已达上限，请检查 mihomo 日志。",
+              ),
+              "core-restart",
+            );
             break;
           case "config.apply_failed":
-            notify("RelayDeck 配置应用失败", "配置已保存但内核拒绝应用。", "config-apply");
+            notify(
+              t("RelayDeck config apply failed", "RelayDeck 配置应用失败"),
+              t(
+                "The configuration was saved but the core rejected it.",
+                "配置已保存但内核拒绝应用。",
+              ),
+              "config-apply",
+            );
             break;
           case "system_proxy.guard_failed":
-            notify("RelayDeck 系统代理守卫失败", "系统代理可能已被其他程序修改。", "proxy-guard");
+            notify(
+              t("RelayDeck system proxy guard failed", "RelayDeck 系统代理守卫失败"),
+              t(
+                "Another program may have changed the system proxy.",
+                "系统代理可能已被其他程序修改。",
+              ),
+              "proxy-guard",
+            );
             break;
           default:
             break;
@@ -195,27 +308,48 @@ export default function App() {
       controller.abort();
       if (refreshTimer) window.clearTimeout(refreshTimer);
     };
-  }, [token, refresh]);
+  }, [authStatus?.authenticated, refresh, t]);
 
-  async function login(nextToken: string) {
+  async function login(submission: LoginSubmission) {
     setLoginBusy(true);
     setLoginError(null);
-    api.setToken(nextToken);
     try {
-      await api.status();
-      setToken(nextToken);
+      const configured = authStatus?.configured ?? false;
+      const result = configured
+        ? await api.login({
+            password: submission.password,
+            device_name: submission.deviceName,
+          })
+        : await api.setup({
+            password: submission.password,
+            device_name: submission.deviceName,
+          });
+      api.setSession(result.token);
+      setAuthStatus({ configured: true, authenticated: true });
+      setAuthError(null);
+      setPage("overview");
       setLoadError(null);
     } catch (error) {
-      api.clearToken();
+      api.clearSession();
       setLoginError(errorMessage(error));
     } finally {
       setLoginBusy(false);
     }
   }
 
-  function logout() {
-    api.clearToken();
-    setToken(null);
+  async function logout(callApi = true) {
+    if (callApi) {
+      try {
+        await api.logout();
+      } catch {
+        // The local session is cleared even if the daemon is already gone.
+      }
+    }
+    api.clearSession();
+    setAuthStatus((current) => ({
+      configured: current?.configured ?? true,
+      authenticated: false,
+    }));
     setStatus(null);
     setConfig(null);
     setProfiles([]);
@@ -225,6 +359,7 @@ export default function App() {
     setSseConnected(false);
     setLoadError(null);
     setNotice(null);
+    setLoginError(null);
     setDirtyByPage({ ...EMPTY_DIRTY });
     setPage("overview");
   }
@@ -237,7 +372,11 @@ export default function App() {
       if (action === "reload") await api.coreReload();
       await refresh();
       showNotice(
-        action === "start" ? "core 已启动" : action === "stop" ? "core 已停止" : "core 已重载",
+        action === "start"
+          ? t("Core started.", "内核已启动。")
+          : action === "stop"
+            ? t("Core stopped.", "内核已停止。")
+            : t("Core reloaded.", "内核已重载。"),
       );
     } catch (error) {
       showError(errorMessage(error));
@@ -259,6 +398,7 @@ export default function App() {
       profiles: (dirty: boolean) => markDirty("profiles", dirty),
       rules: (dirty: boolean) => markDirty("rules", dirty),
       settings: (dirty: boolean) => markDirty("settings", dirty),
+      account: (dirty: boolean) => markDirty("account", dirty),
     }),
     [markDirty],
   );
@@ -277,7 +417,7 @@ export default function App() {
       setConfirm({ kind: "logout" });
       return;
     }
-    logout();
+    void logout();
   }
 
   function resolveConfirm() {
@@ -286,7 +426,7 @@ export default function App() {
       markDirty(page, false);
       setPage(confirm.page);
     } else {
-      logout();
+      void logout();
     }
     setConfirm(null);
   }
@@ -301,22 +441,56 @@ export default function App() {
     return () => window.removeEventListener("beforeunload", onBeforeUnload);
   }, [dirtyByPage]);
 
-  if (!token) {
+  if (authChecking) {
+    return (
+      <div className="login-shell">
+        <Spinner label={t("Connecting to daemon…", "正在连接 daemon…")} />
+      </div>
+    );
+  }
+
+  if (!authStatus && authError) {
+    return (
+      <div className="login-shell">
+        <Card className="login-panel">
+          <EmptyState
+            action={
+              <Button onClick={() => void checkAuth()} variant="secondary">
+                {t("Retry", "重试")}
+              </Button>
+            }
+            hint={t(
+              "Confirm the daemon is running and reachable, then retry.",
+              "请确认 daemon 正在运行且可访问，然后重试。",
+            )}
+            icon="server"
+            title={t("Control plane unavailable", "控制面暂不可用")}
+          />
+          <Banner title={t("Connection failed", "连接失败")} tone="danger">
+            {authError}
+          </Banner>
+        </Card>
+      </div>
+    );
+  }
+
+  if (!authStatus?.authenticated) {
     return (
       <LoginScreen
         busy={loginBusy}
+        configured={authStatus?.configured ?? false}
         error={loginError}
         onSubmit={login}
       />
     );
   }
 
-  const current = PAGE_ITEMS.find((item) => item.key === page) ?? PAGE_ITEMS[0];
+  const current = pageItems.find((item) => item.key === page) ?? pageItems[0];
 
   return (
     <div className="app-shell">
       <a className="skip-link" href="#main-content">
-        跳到主要内容
+        {t("Skip to main content", "跳到主要内容")}
       </a>
       <aside className="sidebar">
         <div className="sidebar-brand">
@@ -325,12 +499,12 @@ export default function App() {
           </span>
           <span className="brand-copy">
             <strong>RelayDeck</strong>
-            <span>control plane</span>
+            <span>{t("control plane", "控制面")}</span>
           </span>
         </div>
 
-        <nav aria-label="主导航" className="nav">
-          {PAGE_ITEMS.map((item) => (
+        <nav aria-label={t("Main navigation", "主导航")} className="nav">
+          {pageItems.map((item) => (
             <button
               aria-current={page === item.key ? "page" : undefined}
               className="nav-item"
@@ -351,7 +525,9 @@ export default function App() {
           <div className="connection-row">
             <span className={`live-state ${sseConnected ? "is-on" : ""}`}>
               <span aria-hidden="true" className="live-dot" />
-              {sseConnected ? "SSE live" : "SSE offline"}
+              {sseConnected
+                ? t("SSE live", "SSE 已连接")
+                : t("SSE offline", "SSE 离线")}
             </span>
             {status && (
               <span className="core-state">
@@ -361,15 +537,16 @@ export default function App() {
             )}
           </div>
           <div className="sidebar-actions">
+            <LanguageToggle />
             <ThemeToggle />
             <Button
-              aria-label="断开 token"
+              aria-label={t("Sign out", "退出登录")}
               icon={<Icon name="logout" size={15} />}
               onClick={requestLogout}
               size="sm"
               variant="ghost"
             >
-              <span className="logout-label">断开 token</span>
+              <span className="logout-label">{t("Sign out", "退出登录")}</span>
             </Button>
           </div>
         </div>
@@ -378,14 +555,16 @@ export default function App() {
       <div className="workspace">
         <header className="topbar">
           <div className="topbar-context">
-            <span className="topbar-crumb">控制面 / {current.label}</span>
+            <span className="topbar-crumb">
+              {t("Control plane", "控制面")} / {current.label}
+            </span>
             <span className="topbar-hint">{current.hint}</span>
           </div>
           <div className="topbar-actions">
             {loadError && (
               <span className="topbar-error" role="status">
                 <Icon name="alert" size={14} />
-                数据不完整
+                {t("Incomplete data", "数据不完整")}
               </span>
             )}
             <Button
@@ -395,7 +574,7 @@ export default function App() {
               size="sm"
               variant="secondary"
             >
-              刷新
+              {t("Refresh", "刷新")}
             </Button>
           </div>
         </header>
@@ -403,7 +582,11 @@ export default function App() {
         <main className="main" id="main-content" tabIndex={-1}>
           <div className="notice-stack">
             {notice?.kind === "error" && (
-              <Banner onDismiss={() => setNotice(null)} title="操作失败" tone="danger">
+              <Banner
+                onDismiss={() => setNotice(null)}
+                title={t("Operation failed", "操作失败")}
+                tone="danger"
+              >
                 {notice.text}
               </Banner>
             )}
@@ -415,7 +598,11 @@ export default function App() {
             {loadError && (
               <Banner
                 onDismiss={() => setLoadError(null)}
-                title={status ? "部分数据刷新失败" : "无法连接 daemon"}
+                title={
+                  status
+                    ? t("Some data failed to refresh", "部分数据刷新失败")
+                    : t("Cannot reach daemon", "无法连接 daemon")
+                }
                 tone={status ? "warning" : "danger"}
               >
                 {loadError}
@@ -423,18 +610,23 @@ export default function App() {
             )}
           </div>
 
-          {!status && !loadError && <Spinner label="连接 daemon…" />}
+          {!status && !loadError && (
+            <Spinner label={t("Connecting to daemon…", "正在连接 daemon…")} />
+          )}
           {!status && loadError && (
             <Card>
               <EmptyState
                 action={
                   <Button onClick={() => void manualRefresh()} variant="secondary">
-                    重试
+                    {t("Retry", "重试")}
                   </Button>
                 }
-                hint="确认 daemon 正在运行，token 仍然有效，然后重试。"
+                hint={t(
+                  "Confirm the daemon is running and your session is still valid, then retry.",
+                  "请确认 daemon 正在运行且会话仍然有效，然后重试。",
+                )}
                 icon="server"
-                title="控制面暂不可用"
+                title={t("Control plane unavailable", "控制面暂不可用")}
               />
             </Card>
           )}
@@ -470,12 +662,15 @@ export default function App() {
                     <EmptyState
                       action={
                         <Button onClick={() => void manualRefresh()} variant="secondary">
-                          重试
+                          {t("Retry", "重试")}
                         </Button>
                       }
-                      hint="运行时代理数据需要 daemon 返回当前配置。"
+                      hint={t(
+                        "Runtime data requires the daemon to return the current config.",
+                        "运行时代理数据需要 daemon 返回当前配置。",
+                      )}
                       icon="activity"
-                      title="配置尚未加载"
+                      title={t("Configuration not loaded", "配置尚未加载")}
                     />
                   </Card>
                 ))}
@@ -493,12 +688,15 @@ export default function App() {
                     <EmptyState
                       action={
                         <Button onClick={() => void manualRefresh()} variant="secondary">
-                          重试
+                          {t("Retry", "重试")}
                         </Button>
                       }
-                      hint="规则需要 daemon 返回当前配置。"
+                      hint={t(
+                        "Rules require the daemon to return the current config.",
+                        "规则需要 daemon 返回当前配置。",
+                      )}
                       icon="rules"
-                      title="配置尚未加载"
+                      title={t("Configuration not loaded", "配置尚未加载")}
                     />
                   </Card>
                 ))}
@@ -518,31 +716,55 @@ export default function App() {
                     <EmptyState
                       action={
                         <Button onClick={() => void manualRefresh()} variant="secondary">
-                          重试
+                          {t("Retry", "重试")}
                         </Button>
                       }
-                      hint="设置需要 daemon 返回当前配置。"
+                      hint={t(
+                        "Settings require the daemon to return the current config.",
+                        "设置需要 daemon 返回当前配置。",
+                      )}
                       icon="settings"
-                      title="配置尚未加载"
+                      title={t("Configuration not loaded", "配置尚未加载")}
                     />
                   </Card>
                 ))}
+              {page === "account" && (
+                <AccountPage
+                  onError={showError}
+                  onLogout={() => void logout(false)}
+                  onNotice={showNotice}
+                />
+              )}
             </>
           )}
         </main>
       </div>
 
       <ConfirmDialog
-        confirmLabel={confirm?.kind === "logout" ? "断开" : "放弃并离开"}
+        confirmLabel={
+          confirm?.kind === "logout"
+            ? t("Sign out", "退出登录")
+            : t("Discard and leave", "放弃并离开")
+        }
         description={
           confirm?.kind === "logout"
-            ? "当前页面有未保存的更改。断开 token 会立即丢弃这些内容。"
-            : "当前页面有未保存的更改，离开后会丢失。"
+            ? t(
+                "This page has unsaved changes. Signing out will discard them immediately.",
+                "当前页面有未保存的更改。退出登录会立即丢弃这些内容。",
+              )
+            : t(
+                "This page has unsaved changes that will be lost if you leave.",
+                "当前页面有未保存的更改，离开后会丢失。",
+              )
         }
         onCancel={() => setConfirm(null)}
         onConfirm={resolveConfirm}
         open={confirm !== null}
-        title={confirm?.kind === "logout" ? "断开 token？" : "离开当前页面？"}
+        title={
+          confirm?.kind === "logout"
+            ? t("Sign out?", "退出登录？")
+            : t("Leave this page?", "离开当前页面？")
+        }
       />
     </div>
   );

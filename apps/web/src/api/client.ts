@@ -1,6 +1,13 @@
 import type {
   ApiErrorBody,
   AppConfig,
+  AuthLoginRequest,
+  AuthLoginResult,
+  AuthPasswordChangeRequest,
+  AuthRevokeResult,
+  AuthSessions,
+  AuthSetupRequest,
+  AuthStatus,
   ConfigUpdateResult,
   CoreInstallRequest,
   CoreRollbackRequest,
@@ -40,7 +47,7 @@ import type {
   WebDavConfig,
 } from "./types";
 
-export const TOKEN_KEY = "relaydeck.token";
+export const SESSION_KEY = "relaydeck.session";
 
 export class ApiError extends Error {
   readonly code: ApiErrorBody["code"] | "network";
@@ -95,41 +102,31 @@ function sleep(ms: number, signal: AbortSignal) {
 class ApiClient {
   onUnauthorized: (() => void) | null = null;
 
-  getToken() {
-    return localStorage.getItem(TOKEN_KEY);
+  getSession() {
+    return localStorage.getItem(SESSION_KEY);
   }
 
-  setToken(token: string) {
-    localStorage.setItem(TOKEN_KEY, token);
+  setSession(token: string) {
+    localStorage.setItem(SESSION_KEY, token);
   }
 
-  clearToken() {
-    localStorage.removeItem(TOKEN_KEY);
-  }
-
-  bootstrapFromUrl() {
-    if (typeof window === "undefined" || !window.location.hash) return null;
-    const params = new URLSearchParams(window.location.hash.slice(1));
-    const token = params.get("token");
-    if (!token) return null;
-    this.setToken(token);
-    window.history.replaceState(
-      null,
-      "",
-      `${window.location.pathname}${window.location.search}`,
-    );
-    return token;
+  clearSession() {
+    localStorage.removeItem(SESSION_KEY);
   }
 
   private headers(extra?: HeadersInit) {
     const headers = new Headers(extra);
-    const token = this.getToken();
+    const token = this.getSession();
     if (token) headers.set("Authorization", `Bearer ${token}`);
     if (!headers.has("Content-Type")) headers.set("Content-Type", "application/json");
     return headers;
   }
 
-  private async request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  private async request<T>(
+    path: string,
+    init: RequestInit = {},
+    options: { handleUnauthorized?: boolean } = {},
+  ): Promise<T> {
     let response: Response;
     try {
       response = await fetch(`${apiBase()}${path}`, {
@@ -142,9 +139,9 @@ class ApiClient {
         error instanceof Error ? error.message : "daemon unreachable",
       );
     }
-    if (response.status === 401) {
+    if (response.status === 401 && options.handleUnauthorized !== false) {
       this.onUnauthorized?.();
-      throw new ApiError("unauthorized", "access token is missing or invalid", 401);
+      throw new ApiError("unauthorized", "session is missing or expired", 401);
     }
     if (!response.ok) {
       const body = (await response.json().catch(() => null)) as ApiErrorBody | null;
@@ -163,6 +160,66 @@ class ApiClient {
 
   status() {
     return this.request<DaemonStatus>("/api/v1/status");
+  }
+
+  authStatus() {
+    return this.request<AuthStatus>("/api/v1/auth/status", {}, {
+      handleUnauthorized: false,
+    });
+  }
+
+  setup(request: AuthSetupRequest) {
+    return this.request<AuthLoginResult>(
+      "/api/v1/auth/setup",
+      {
+        method: "POST",
+        body: JSON.stringify(request),
+      },
+      { handleUnauthorized: false },
+    );
+  }
+
+  login(request: AuthLoginRequest) {
+    return this.request<AuthLoginResult>(
+      "/api/v1/auth/login",
+      {
+        method: "POST",
+        body: JSON.stringify(request),
+      },
+      { handleUnauthorized: false },
+    );
+  }
+
+  logout() {
+    return this.request<AuthRevokeResult>("/api/v1/auth/logout", {
+      method: "POST",
+      body: JSON.stringify({}),
+    });
+  }
+
+  changePassword(request: AuthPasswordChangeRequest) {
+    return this.request<AuthStatus>("/api/v1/auth/password", {
+      method: "POST",
+      body: JSON.stringify(request),
+    });
+  }
+
+  authSessions() {
+    return this.request<AuthSessions>("/api/v1/auth/sessions");
+  }
+
+  revokeSession(id: string) {
+    return this.request<AuthRevokeResult>(
+      `/api/v1/auth/sessions/${encodeURIComponent(id)}`,
+      { method: "DELETE" },
+    );
+  }
+
+  revokeOtherSessions() {
+    return this.request<AuthRevokeResult>("/api/v1/auth/sessions/revoke-others", {
+      method: "POST",
+      body: JSON.stringify({}),
+    });
   }
 
   config() {
@@ -483,7 +540,7 @@ class ApiClient {
     let delay = 1000;
     while (!signal.aborted) {
       try {
-        const token = this.getToken();
+        const token = this.getSession();
         const response = await fetch(`${apiBase()}/api/v1/events`, {
           headers: token ? { Authorization: `Bearer ${token}` } : undefined,
           signal,
@@ -563,7 +620,7 @@ class ApiClient {
     let delay = 1000;
     while (!signal.aborted) {
       try {
-        const token = this.getToken();
+        const token = this.getSession();
         const response = await fetch(`${apiBase()}${path}`, {
           headers: token ? { Authorization: `Bearer ${token}` } : undefined,
           signal,
