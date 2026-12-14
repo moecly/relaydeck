@@ -17,6 +17,9 @@ const POLL_INTERVAL: Duration = Duration::from_millis(100);
 pub struct MihomoServiceOptions {
     pub unit: String,
     pub binary: PathBuf,
+    /// Binary used for `-t` validation. The unit binary may be a capability
+    /// wrapper that cannot be executed from the NNP-constrained daemon.
+    pub validate_binary: Option<PathBuf>,
 }
 
 pub struct MihomoServiceCore {
@@ -261,18 +264,19 @@ impl CoreEngine for MihomoServiceCore {
                 self.options.binary.display()
             )));
         }
+        crate::mihomo::prepare_core_home(config_path)?;
         if let Ok(state) = self.unit_state().await
             && state.active_state == "active"
         {
-            self.apply_state(&state);
-            return Ok(self.status.clone());
+            // `start_core` writes the rendered runtime config before calling
+            // this method.  A unit that is already active may still be using
+            // an older config (for example after an upgrade or a manual
+            // `systemctl --user start`).  Restart it so the controller secret
+            // and ports always match the freshly rendered config.
+            self.status.managed = config.managed;
+            self.status.channel = config.channel.clone();
+            return self.restart_and_wait().await;
         }
-
-        let core_home = config_path
-            .parent()
-            .map(|parent| parent.join("core-home"))
-            .unwrap_or_else(|| PathBuf::from("core-home"));
-        std::fs::create_dir_all(core_home)?;
 
         self.status.state = CoreState::Starting;
         self.status.message = format!("starting mihomo service {}", self.options.unit);
@@ -322,11 +326,8 @@ impl CoreEngine for MihomoServiceCore {
         Ok(self.status.clone())
     }
 
-    async fn reload(
-        &mut self,
-        _config_path: &Path,
-        _config: &CoreConfig,
-    ) -> CoreResult<CoreStatus> {
+    async fn reload(&mut self, config_path: &Path, _config: &CoreConfig) -> CoreResult<CoreStatus> {
+        crate::mihomo::prepare_core_home(config_path)?;
         self.restart_and_wait().await
     }
 
@@ -336,7 +337,9 @@ impl CoreEngine for MihomoServiceCore {
 
     async fn validate(&mut self, config_path: &Path, config: &CoreConfig) -> CoreResult<()> {
         let mut effective = config.clone();
-        if effective.binary.trim().is_empty() {
+        if let Some(binary) = &self.options.validate_binary {
+            effective.binary = binary.display().to_string();
+        } else if effective.binary.trim().is_empty() {
             effective.binary = self.options.binary.display().to_string();
         }
         crate::mihomo::validate_mihomo(config_path, &effective).await
@@ -379,6 +382,7 @@ mod tests {
         let script = r#"#!/bin/sh
 set -eu
 state_file="${0}.state"
+actions_file="${0}.actions"
 if [ "${1:-}" = "--user" ]; then
   shift
 fi
@@ -391,10 +395,12 @@ case "$action" in
     exit 0
     ;;
   start|restart)
+    printf '%s\n' "$action" >> "$actions_file"
     printf 'active running 4321 success 0\n' > "$state_file"
     exit 0
     ;;
   stop)
+    printf '%s\n' "$action" >> "$actions_file"
     printf 'inactive dead 0 success 0\n' > "$state_file"
     exit 0
     ;;
@@ -430,6 +436,7 @@ exit 1
             MihomoServiceOptions {
                 unit: "relaydeck-mihomo.service".to_string(),
                 binary: binary.clone(),
+                validate_binary: None,
             },
             systemctl,
         );
@@ -473,6 +480,75 @@ exit 1
         core.start(&config_path, &config).await.expect("start");
         let status = core.reload(&config_path, &config).await.expect("reload");
         assert_eq!(status.state, CoreState::Running);
+    }
+
+    #[tokio::test]
+    async fn start_restarts_an_active_unit_to_apply_the_runtime_config() {
+        let root = TempDir::new().expect("tempdir");
+        let systemctl = write_fake_systemctl(root.path());
+        let actions = systemctl.with_extension("actions");
+        let (mut core, _binary) = options(root.path(), systemctl);
+        let config_path = root.path().join("config.yaml");
+        std::fs::write(&config_path, "mixed-port: 7890\n").expect("config");
+        let config = CoreConfig {
+            validate_config: false,
+            ..CoreConfig::default()
+        };
+
+        core.start(&config_path, &config)
+            .await
+            .expect("initial start");
+        core.start(&config_path, &config)
+            .await
+            .expect("restart active unit");
+
+        let actions = std::fs::read_to_string(actions).expect("actions");
+        assert_eq!(
+            actions.lines().collect::<Vec<_>>(),
+            vec!["start", "restart"]
+        );
+    }
+
+    #[tokio::test]
+    async fn validate_uses_the_non_capability_binary() {
+        let root = TempDir::new().expect("tempdir");
+        let systemctl = write_fake_systemctl(root.path());
+        let wrapper = root.path().join("mihomo-wrapper");
+        std::fs::write(&wrapper, "#!/bin/sh\nexit 1\n").expect("write wrapper");
+        let validate = root.path().join("mihomo-validate");
+        std::fs::write(
+            &validate,
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" > \"$0.args\"\nexit 0\n",
+        )
+        .expect("write validate");
+        for path in [&wrapper, &validate] {
+            let mut permissions = std::fs::metadata(path).expect("metadata").permissions();
+            permissions.set_mode(0o755);
+            std::fs::set_permissions(path, permissions).expect("chmod");
+        }
+        let mut core = MihomoServiceCore::with_systemctl(
+            MihomoServiceOptions {
+                unit: "relaydeck-mihomo.service".to_string(),
+                binary: wrapper.clone(),
+                validate_binary: Some(validate.clone()),
+            },
+            systemctl,
+        );
+        let config_path = root.path().join("config.yaml");
+        std::fs::write(&config_path, "mixed-port: 7890\n").expect("config");
+        let config = CoreConfig {
+            binary: wrapper.display().to_string(),
+            validate_config: true,
+            ..CoreConfig::default()
+        };
+
+        core.validate(&config_path, &config)
+            .await
+            .expect("validate with real binary");
+
+        let args = std::fs::read_to_string(validate.with_extension("args")).expect("args");
+        assert!(args.contains("-t"));
+        assert!(args.contains("config.yaml"));
     }
 
     #[test]

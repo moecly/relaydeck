@@ -17,6 +17,11 @@ case "${arch}" in
 esac
 
 out="${OUT_DIR:-dist/release}"
+geo_data_dir="${GEO_DATA_DIR:-}"
+geo_cache_dir="${GEO_CACHE_DIR:-${root}/dist/geo-cache}"
+geo_mirror="${GEO_MIRROR_BASE:-https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest}"
+geo_dir=""
+mihomo_binary="${MIHOMO_BINARY:-}"
 skip_build=0
 manifest_base_url=""
 manifest_channel="stable"
@@ -52,6 +57,94 @@ if [[ ! -f apps/web/dist/index.html ]]; then
   exit 1
 fi
 
+prepare_geo_data() {
+  local checksums="${root}/packaging/geo/checksums.txt"
+  local expected name source actual
+  if [[ ! -f "${checksums}" ]]; then
+    echo "missing Geo checksums: ${checksums}" >&2
+    exit 1
+  fi
+  if [[ -n "${geo_data_dir}" ]]; then
+    if [[ ! -d "${geo_data_dir}" ]]; then
+      echo "GEO_DATA_DIR is not a directory: ${geo_data_dir}" >&2
+      exit 1
+    fi
+  else
+    mkdir -p "${geo_cache_dir}"
+  fi
+
+  while read -r expected name; do
+    if [[ -z "${expected}" || "${expected}" == \#* ]]; then
+      continue
+    fi
+    if [[ -n "${geo_data_dir}" ]]; then
+      source="${geo_data_dir}/${name}"
+    else
+      source="${geo_cache_dir}/${name}"
+      if [[ ! -f "${source}" ]] || [[ "$(sha256sum "${source}" | awk '{print $1}')" != "${expected}" ]]; then
+        if ! command -v curl >/dev/null 2>&1; then
+          echo "curl is required to download Geo data; set GEO_DATA_DIR for offline packaging" >&2
+          exit 1
+        fi
+        echo "Downloading Geo data: ${name}"
+        rm -f "${source}.part"
+        if ! curl --fail --location --retry 3 --connect-timeout 15 \
+          --output "${source}.part" "${geo_mirror%/}/${name}"; then
+          rm -f "${source}.part"
+          echo "failed to download ${name}; set GEO_DATA_DIR to use a local pinned snapshot" >&2
+          exit 1
+        fi
+        mv "${source}.part" "${source}"
+      fi
+    fi
+    if [[ ! -f "${source}" ]]; then
+      echo "missing Geo data: ${source}" >&2
+      exit 1
+    fi
+    actual="$(sha256sum "${source}" | awk '{print $1}')"
+    if [[ "${actual}" != "${expected}" ]]; then
+      echo "Geo checksum mismatch for ${name}: expected ${expected}, got ${actual}" >&2
+      exit 1
+    fi
+  done <"${checksums}"
+
+  if [[ -n "${geo_data_dir}" ]]; then
+    geo_dir="${geo_data_dir}"
+  else
+    geo_dir="${geo_cache_dir}"
+  fi
+}
+
+prepare_geo_data
+
+prepare_mihomo() {
+  if [[ -z "${mihomo_binary}" ]]; then
+    if ! command -v nix >/dev/null 2>&1; then
+      echo "nix is required to build the bundled static mihomo; set MIHOMO_BINARY for a prebuilt binary" >&2
+      exit 1
+    fi
+    echo "Building static mihomo bundle with Nix"
+    local core_out
+    core_out="$(nix build .#core --no-link --print-out-paths | tail -n 1)"
+    mihomo_binary="${core_out}/share/relaydeck/core/mihomo"
+  fi
+  if [[ ! -x "${mihomo_binary}" ]]; then
+    echo "bundled mihomo is not executable: ${mihomo_binary}" >&2
+    exit 1
+  fi
+  if ! "${mihomo_binary}" -v >/dev/null 2>&1; then
+    echo "bundled mihomo failed to run: ${mihomo_binary}" >&2
+    exit 1
+  fi
+  if command -v readelf >/dev/null 2>&1 \
+    && readelf -d "${mihomo_binary}" 2>/dev/null | grep -q '(NEEDED)'; then
+    echo "bundled mihomo must be statically linked: ${mihomo_binary}" >&2
+    exit 1
+  fi
+}
+
+prepare_mihomo
+
 mkdir -p "${out}"
 work="$(mktemp -d)"
 trap 'rm -rf "${work}"' EXIT
@@ -59,6 +152,7 @@ name="relaydeck-${version}-linux-${arch}"
 stage="${work}/${name}"
 mkdir -p "${stage}/bin" "${stage}/share/relaydeck/web" "${stage}/share/applications" \
   "${stage}/share/icons/hicolor/128x128/apps" "${stage}/lib/systemd/user" \
+  "${stage}/share/relaydeck/geo" "${stage}/share/relaydeck/core" \
   "${stage}/share/bash-completion/completions" \
   "${stage}/share/zsh/site-functions" \
   "${stage}/share/fish/vendor_completions.d"
@@ -68,6 +162,14 @@ install -m 0755 target/release/relaydeck-helper "${stage}/bin/relaydeck-helper"
 install -m 0755 target/release/relaydeck-tui "${stage}/bin/relaydeck-tui"
 install -m 0755 "${desktop}" "${stage}/bin/relaydeck-desktop"
 cp -a apps/web/dist/. "${stage}/share/relaydeck/web/"
+install -m 0755 "${mihomo_binary}" "${stage}/share/relaydeck/core/mihomo"
+install -m 0644 packaging/geo/LICENSE packaging/core/NOTICE \
+  "${stage}/share/relaydeck/core/"
+for geo_file in geoip.dat geosite.dat country.mmdb ASN.mmdb; do
+  install -m 0644 "${geo_dir}/${geo_file}" "${stage}/share/relaydeck/geo/${geo_file}"
+done
+install -m 0644 packaging/geo/LICENSE packaging/geo/NOTICE packaging/geo/README.md \
+  "${stage}/share/relaydeck/geo/"
 cp packaging/desktop/relaydeck.desktop "${stage}/share/applications/relaydeck.desktop"
 cp apps/relaydeck-desktop/src-tauri/icons/128x128.png \
   "${stage}/share/icons/hicolor/128x128/apps/relaydeck.png"
@@ -148,6 +250,7 @@ deb=""
 if command -v dpkg-deb >/dev/null 2>&1; then
   debroot="${work}/deb"
   mkdir -p "${debroot}/DEBIAN" "${debroot}/usr/bin" "${debroot}/usr/share/relaydeck/web" \
+    "${debroot}/usr/share/relaydeck/geo" "${debroot}/usr/share/relaydeck/core" \
     "${debroot}/usr/lib/systemd/user" "${debroot}/usr/share/applications" \
     "${debroot}/usr/share/icons/hicolor/128x128/apps" "${debroot}/usr/share/doc/relaydeck" \
     "${debroot}/usr/share/bash-completion/completions" \
@@ -158,6 +261,14 @@ if command -v dpkg-deb >/dev/null 2>&1; then
   install -m 0755 target/release/relaydeck-tui "${debroot}/usr/bin/relaydeck-tui"
   install -m 0755 "${desktop}" "${debroot}/usr/bin/relaydeck-desktop"
   cp -a apps/web/dist/. "${debroot}/usr/share/relaydeck/web/"
+  install -m 0755 "${mihomo_binary}" "${debroot}/usr/share/relaydeck/core/mihomo"
+  install -m 0644 packaging/geo/LICENSE packaging/core/NOTICE \
+    "${debroot}/usr/share/relaydeck/core/"
+  for geo_file in geoip.dat geosite.dat country.mmdb ASN.mmdb; do
+    install -m 0644 "${geo_dir}/${geo_file}" "${debroot}/usr/share/relaydeck/geo/${geo_file}"
+  done
+  install -m 0644 packaging/geo/LICENSE packaging/geo/NOTICE packaging/geo/README.md \
+    "${debroot}/usr/share/relaydeck/geo/"
   sed 's|%h/.local/bin|/usr/bin|g; s|%h/.local/share|/usr/share|g' \
     "${stage}/lib/systemd/user/relaydeck.service" >"${debroot}/usr/lib/systemd/user/relaydeck.service"
   sed 's|%h/.local/bin|/usr/bin|g; s|%h/.local/share|/usr/share|g' \

@@ -1,8 +1,9 @@
 use std::convert::Infallible;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::extract::{Path, Query, Request, State};
+use axum::extract::{ConnectInfo, Path, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
@@ -10,14 +11,15 @@ use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use relaydeck_protocol::{
-    ApiError, ApiResult, AppConfig, ConfigUpdateResult, CoreInstallRequest, CoreRollbackRequest,
-    CoreUpdateStatus, ErrorCode, GeoStatus, GeoUpdateResult, ProfileCreateRequest,
-    ProfileImportRequest, ProfileImportResult, ProfileUpdateRequest, RenderRequest, RpcRequest,
-    RpcResponse, RulesUpdateRequest, RuntimeCloseResult, RuntimeConnections, RuntimeDelayRequest,
-    RuntimeDelayResult, RuntimeHealth, RuntimeMode, RuntimeProviderRefreshRequest,
-    RuntimeProviders, RuntimeProxies, RuntimeSelectRequest, RuntimeSelectionResult, RuntimeVersion,
-    SystemProxyUpdateRequest, TunConfig, TunPermissionStatus, TunUpdateRequest, WebDavConfig,
-    method,
+    ApiError, ApiResult, AppConfig, AuthLoginRequest, AuthLoginResult, AuthPasswordChangeRequest,
+    AuthRevokeRequest, AuthRevokeResult, AuthSessions, AuthSetupRequest, AuthStatus,
+    ConfigUpdateResult, CoreInstallRequest, CoreRollbackRequest, CoreUpdateStatus, ErrorCode,
+    GeoStatus, GeoUpdateResult, ProfileCreateRequest, ProfileImportRequest, ProfileImportResult,
+    ProfileUpdateRequest, RenderRequest, RpcRequest, RpcResponse, RulesUpdateRequest,
+    RuntimeCloseResult, RuntimeConnections, RuntimeDelayRequest, RuntimeDelayResult, RuntimeHealth,
+    RuntimeMode, RuntimeProviderRefreshRequest, RuntimeProviders, RuntimeProxies,
+    RuntimeSelectRequest, RuntimeSelectionResult, RuntimeVersion, SystemProxyUpdateRequest,
+    TunConfig, TunPermissionStatus, TunUpdateRequest, WebDavConfig, method,
 };
 use serde::Deserialize;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -158,11 +160,14 @@ pub async fn serve_http(
         app = app.fallback(placeholder_ui);
     }
 
-    axum::serve(listener, app)
-        .with_graceful_shutdown(async move {
-            let _ = shutdown.changed().await;
-        })
-        .await?;
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(async move {
+        let _ = shutdown.changed().await;
+    })
+    .await?;
     Ok(())
 }
 
@@ -248,6 +253,17 @@ async fn enforce_origin(
 
 fn api_router() -> Router<Arc<Daemon>> {
     Router::new()
+        .route("/auth/status", get(http_auth_status))
+        .route("/auth/setup", post(http_auth_setup))
+        .route("/auth/login", post(http_auth_login))
+        .route("/auth/logout", post(http_auth_logout))
+        .route("/auth/password", post(http_auth_change_password))
+        .route("/auth/sessions", get(http_auth_sessions))
+        .route(
+            "/auth/sessions/revoke-others",
+            post(http_auth_revoke_others),
+        )
+        .route("/auth/sessions/{id}", delete(http_auth_revoke_session))
         .route("/status", get(http_status))
         .route("/config", get(http_config).put(http_update_config))
         .route("/config/render", post(http_render))
@@ -372,6 +388,31 @@ async fn dispatch_rpc(daemon: &Arc<Daemon>, request: RpcRequest) -> ApiResult<se
         method::CONFIG_RENDER => {
             let render = request.decode_params::<RenderRequest>()?;
             to_value(daemon.render(render).await?)
+        }
+        method::AUTH_STATUS => to_value(daemon.auth.status(false).await),
+        method::AUTH_SETUP => {
+            let setup = request.decode_params::<AuthSetupRequest>()?;
+            daemon.auth.setup_password(&setup.password).await?;
+            to_value(AuthStatus {
+                configured: true,
+                authenticated: false,
+            })
+        }
+        method::AUTH_CHANGE_PASSWORD => {
+            let change = request.decode_params::<AuthPasswordChangeRequest>()?;
+            daemon
+                .auth
+                .change_password(&change.current_password, &change.new_password, None)
+                .await?;
+            to_value(AuthStatus {
+                configured: true,
+                authenticated: false,
+            })
+        }
+        method::AUTH_SESSIONS => to_value(daemon.auth.sessions(None).await),
+        method::AUTH_SESSION_REVOKE => {
+            let revoke = request.decode_params::<AuthRevokeRequest>()?;
+            to_value(daemon.auth.revoke(&revoke.id, None).await?)
         }
         method::PROFILES_LIST => to_value(daemon.list_profiles().await),
         method::PROFILE_IMPORT => {
@@ -501,21 +542,144 @@ fn to_value<T: serde::Serialize>(value: T) -> ApiResult<serde_json::Value> {
     serde_json::to_value(value).map_err(|error| ApiError::internal(error.to_string()))
 }
 
-async fn require_auth(daemon: &Daemon, headers: &HeaderMap) -> ApiResult<()> {
-    let token = daemon.config.read().await.web.token.clone();
-    if token.is_empty() {
-        return Ok(());
-    }
-    let expected = format!("Bearer {token}");
-    if headers
+async fn require_auth(daemon: &Daemon, headers: &HeaderMap) -> ApiResult<crate::auth::AuthContext> {
+    let token = bearer_token(headers).ok_or_else(ApiError::unauthorized)?;
+    daemon.auth.authenticate(token).await
+}
+
+fn bearer_token(headers: &HeaderMap) -> Option<&str> {
+    headers
         .get(axum::http::header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
-        == Some(expected.as_str())
-    {
-        Ok(())
-    } else {
-        Err(ApiError::unauthorized())
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+}
+
+async fn http_auth_status(
+    State(daemon): State<Arc<Daemon>>,
+    headers: HeaderMap,
+) -> Json<AuthStatus> {
+    let authenticated = match bearer_token(&headers) {
+        Some(token) => daemon.auth.authenticate(token).await.is_ok(),
+        None => false,
+    };
+    Json(daemon.auth.status(authenticated).await)
+}
+
+async fn http_auth_setup(
+    State(daemon): State<Arc<Daemon>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Json(request): Json<AuthSetupRequest>,
+) -> Result<Json<AuthLoginResult>, (StatusCode, Json<ApiError>)> {
+    if !peer.ip().is_loopback() {
+        return Err(error_response(ApiError::new(
+            ErrorCode::Forbidden,
+            "password setup is only allowed from loopback",
+        )));
     }
+    Ok(Json(
+        daemon
+            .auth
+            .setup(&request.password, request.device_name.as_deref())
+            .await
+            .map_err(error_response)?,
+    ))
+}
+
+async fn http_auth_login(
+    State(daemon): State<Arc<Daemon>>,
+    Json(request): Json<AuthLoginRequest>,
+) -> Result<Json<AuthLoginResult>, (StatusCode, Json<ApiError>)> {
+    Ok(Json(
+        daemon
+            .auth
+            .login(&request.password, request.device_name.as_deref())
+            .await
+            .map_err(error_response)?,
+    ))
+}
+
+async fn http_auth_logout(
+    State(daemon): State<Arc<Daemon>>,
+    headers: HeaderMap,
+) -> Result<Json<AuthRevokeResult>, (StatusCode, Json<ApiError>)> {
+    let auth = require_auth(&daemon, &headers)
+        .await
+        .map_err(error_response)?;
+    Ok(Json(
+        daemon
+            .auth
+            .revoke(&auth.session_id, Some(&auth.session_id))
+            .await
+            .map_err(error_response)?,
+    ))
+}
+
+async fn http_auth_change_password(
+    State(daemon): State<Arc<Daemon>>,
+    headers: HeaderMap,
+    Json(request): Json<AuthPasswordChangeRequest>,
+) -> Result<Json<AuthStatus>, (StatusCode, Json<ApiError>)> {
+    let auth = require_auth(&daemon, &headers)
+        .await
+        .map_err(error_response)?;
+    daemon
+        .auth
+        .change_password(
+            &request.current_password,
+            &request.new_password,
+            Some(&auth.session_id),
+        )
+        .await
+        .map_err(error_response)?;
+    Ok(Json(AuthStatus {
+        configured: true,
+        authenticated: true,
+    }))
+}
+
+async fn http_auth_sessions(
+    State(daemon): State<Arc<Daemon>>,
+    headers: HeaderMap,
+) -> Result<Json<AuthSessions>, (StatusCode, Json<ApiError>)> {
+    let auth = require_auth(&daemon, &headers)
+        .await
+        .map_err(error_response)?;
+    Ok(Json(daemon.auth.sessions(Some(&auth.session_id)).await))
+}
+
+async fn http_auth_revoke_session(
+    State(daemon): State<Arc<Daemon>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<AuthRevokeResult>, (StatusCode, Json<ApiError>)> {
+    let auth = require_auth(&daemon, &headers)
+        .await
+        .map_err(error_response)?;
+    Ok(Json(
+        daemon
+            .auth
+            .revoke(&id, Some(&auth.session_id))
+            .await
+            .map_err(error_response)?,
+    ))
+}
+
+async fn http_auth_revoke_others(
+    State(daemon): State<Arc<Daemon>>,
+    headers: HeaderMap,
+) -> Result<Json<AuthRevokeResult>, (StatusCode, Json<ApiError>)> {
+    let auth = require_auth(&daemon, &headers)
+        .await
+        .map_err(error_response)?;
+    Ok(Json(
+        daemon
+            .auth
+            .revoke_others(&auth.session_id)
+            .await
+            .map_err(error_response)?,
+    ))
 }
 
 fn error_response(error: ApiError) -> (StatusCode, Json<ApiError>) {
@@ -1378,11 +1542,15 @@ mod tests {
     #[tokio::test]
     async fn require_auth_accepts_bearer_token() {
         let (_root, daemon) = test_daemon().await;
-        let token = daemon.raw_config().await.web.token;
+        let login = daemon
+            .auth
+            .setup("correct horse", Some("test"))
+            .await
+            .expect("setup auth");
         let mut headers = HeaderMap::new();
         headers.insert(
             axum::http::header::AUTHORIZATION,
-            format!("Bearer {token}")
+            format!("Bearer {}", login.token)
                 .parse()
                 .expect("authorization header"),
         );

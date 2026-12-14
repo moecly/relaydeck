@@ -8,6 +8,7 @@ import {
   parseSubscriptionUserinfo,
   profileKindTone,
 } from "../format";
+import { useI18n } from "../i18n";
 import { ConfirmDialog, Modal } from "./Modal";
 import { Icon } from "./icons";
 import {
@@ -39,6 +40,7 @@ export function ProfilesPage({
   onNotice: (message: string) => void;
   onDirtyChange: (dirty: boolean) => void;
 }) {
+  const { t } = useI18n();
   const [createOpen, setCreateOpen] = useState(false);
   const [name, setName] = useState("");
   const [kind, setKind] = useState<ProfileKind>("local");
@@ -79,7 +81,7 @@ export function ProfilesPage({
   const activeProfileName = config?.active_profile
     ? profiles.find((profile) => profile.id === config.active_profile)?.name ??
       config.active_profile
-    : "未选择";
+    : t("Not selected", "未选择");
 
   useEffect(() => {
     onDirtyChange(createDirty || editDirty);
@@ -158,11 +160,11 @@ export function ProfilesPage({
   async function createProfile(event: React.FormEvent) {
     event.preventDefault();
     if (!name.trim()) {
-      setCreateError("名称不能为空");
+      setCreateError(t("Name cannot be empty.", "名称不能为空。"));
       return;
     }
     if (kind === "subscription" && !url.trim()) {
-      setCreateError("订阅 URL 不能为空");
+      setCreateError(t("Subscription URL cannot be empty.", "订阅 URL 不能为空。"));
       return;
     }
     setBusy("create");
@@ -177,7 +179,7 @@ export function ProfilesPage({
       });
       closeCreate();
       await onRefresh();
-      onNotice("profile 已创建");
+      onNotice(t("Profile created.", "profile 已创建。"));
     } catch (error) {
       setCreateError(errorMessage(error));
     } finally {
@@ -190,7 +192,9 @@ export function ProfilesPage({
     try {
       await api.selectProfile(profile.id);
       await onRefresh();
-      onNotice(`已选择 ${profile.name}`);
+      onNotice(
+        t("Selected {name}.", "已选择 {name}。", { name: profile.name }),
+      );
     } catch (error) {
       onError(errorMessage(error));
     } finally {
@@ -206,7 +210,7 @@ export function ProfilesPage({
       await api.deleteProfile(profile.id);
       setDeleteTarget(null);
       await onRefresh();
-      onNotice("profile 已删除");
+      onNotice(t("Profile deleted.", "profile 已删除。"));
     } catch (error) {
       onError(errorMessage(error));
     } finally {
@@ -221,8 +225,14 @@ export function ProfilesPage({
       await onRefresh();
       onNotice(
         result.bytes === 0
-          ? `${profile.name} 未变化（304）`
-          : `${profile.name} 已更新 ${result.bytes} bytes`,
+          ? t("{name} is unchanged (304).", "{name} 未变化（304）。", {
+              name: profile.name,
+            })
+          : t(
+              "{name} updated ({bytes} bytes).",
+              "{name} 已更新（{bytes} 字节）。",
+              { name: profile.name, bytes: result.bytes },
+            ),
       );
     } catch (error) {
       onError(errorMessage(error));
@@ -236,7 +246,13 @@ export function ProfilesPage({
     try {
       const results = await api.updateAllSubscriptions();
       await onRefresh();
-      onNotice(`已更新 ${results.length} 个订阅`);
+      onNotice(
+        t(
+          "Updated {count} subscription(s).",
+          "已更新 {count} 个订阅。",
+          { count: results.length },
+        ),
+      );
     } catch (error) {
       onError(errorMessage(error));
     } finally {
@@ -247,7 +263,7 @@ export function ProfilesPage({
   async function importSubscription(event: React.FormEvent) {
     event.preventDefault();
     if (!importUrl.trim()) {
-      setImportError("订阅 URL 不能为空");
+      setImportError(t("Subscription URL cannot be empty.", "订阅 URL 不能为空。"));
       return;
     }
     setBusy("import");
@@ -263,9 +279,17 @@ export function ProfilesPage({
       setImportOpen(false);
       await onRefresh();
       onNotice(
-        `已导入 ${result.profile.name}（${formatBytes(result.update.bytes)}）${
-          result.core_started ? "，内核已启动" : ""
-        }`,
+        t(
+          "Imported {name} ({size}){core}.",
+          "已导入 {name}（{size}）{core}。",
+          {
+            name: result.profile.name,
+            size: formatBytes(result.update.bytes),
+            core: result.core_started
+              ? t("; core started", "；内核已启动")
+              : "",
+          },
+        ),
       );
       for (const warning of result.warnings) onError(warning);
     } catch (error) {
@@ -311,8 +335,11 @@ export function ProfilesPage({
       await onRefresh();
       onNotice(
         editing.kind === "subscription"
-          ? "profile 内容与订阅设置已保存"
-          : "profile 内容已保存",
+          ? t(
+              "Profile content and subscription settings saved.",
+              "profile 内容与订阅设置已保存。",
+            )
+          : t("Profile content saved.", "profile 内容已保存。"),
       );
     } catch (error) {
       setEditError(errorMessage(error));
@@ -338,7 +365,7 @@ export function ProfilesPage({
               size="sm"
               variant="secondary"
             >
-              导入订阅
+              {t("Import subscription", "导入订阅")}
             </Button>
             <Button
               icon={<Icon name="refresh" size={15} />}
@@ -347,7 +374,7 @@ export function ProfilesPage({
               size="sm"
               variant="secondary"
             >
-              更新全部订阅
+              {t("Update all subscriptions", "更新全部订阅")}
             </Button>
             <Button
               icon={<Icon name="plus" size={15} />}
@@ -355,38 +382,51 @@ export function ProfilesPage({
               size="sm"
               variant="primary"
             >
-              新建 profile
+              {t("New profile", "新建 profile")}
             </Button>
           </div>
         }
-        description="基础 profile 决定代理内容；Merge 与 Script 按顺序叠加，控制面字段始终由 daemon 覆盖。"
+        description={t(
+          "The base profile provides proxy content. Merge and Script layers apply in order, and the daemon always rewrites control-plane fields.",
+          "基础 profile 决定代理内容；Merge 与 Script 按顺序叠加，控制面字段始终由 daemon 覆盖。",
+        )}
         eyebrow="PROFILES"
         meta={
           config ? (
             <span>
-              当前激活：<strong>{activeProfileName}</strong>
+              {t("Active:", "当前激活：")} <strong>{activeProfileName}</strong>
             </span>
           ) : undefined
         }
-        title="Profile 与订阅"
+        title={t("Profiles and subscriptions", "Profile 与订阅")}
       />
 
       <Card
-        actions={<Badge tone="neutral">{profiles.length} 个</Badge>}
+        actions={
+          <Badge tone="neutral">
+            {t("{count} total", "{count} 个", { count: profiles.length })}
+          </Badge>
+        }
         icon="profiles"
-        subtitle="订阅更新和内容写入都只通过 daemon API 完成。"
-        title="Profile 列表"
+        subtitle={t(
+          "Subscription updates and content writes go through the daemon API only.",
+          "订阅更新和内容写入都只通过 daemon API 完成。",
+        )}
+        title={t("Profile list", "Profile 列表")}
       >
         {profiles.length === 0 ? (
           <EmptyState
             action={
               <Button onClick={openCreate} variant="primary">
-                新建第一个 profile
+                {t("Create the first profile", "新建第一个 profile")}
               </Button>
             }
-            hint="创建一个本地 profile 或添加订阅。"
+            hint={t(
+              "Create a local profile or add a subscription.",
+              "创建一个本地 profile 或添加订阅。",
+            )}
             icon="profiles"
-            title="没有 profile"
+            title={t("No profiles", "没有 profile")}
           />
         ) : (
           <div className="profile-list">
@@ -399,16 +439,23 @@ export function ProfilesPage({
                     <div className="profile-title">
                       <strong>{profile.name}</strong>
                       <Badge tone={profileKindTone(profile.kind)}>{profile.kind}</Badge>
-                      {profile.selected && <Badge tone="success">active</Badge>}
+                      {profile.selected && (
+                        <Badge tone="success">{t("active", "当前")}</Badge>
+                      )}
                     </div>
                     <div className="profile-meta">
-                      <span className="mono">{profile.file ?? "no file"}</span>
+                      <span className="mono">
+                        {profile.file ?? t("no file", "无文件")}
+                      </span>
                       {profile.url && <span className="mono truncate">{profile.url}</span>}
-                      <span>updated {formatDate(profile.updated_at)}</span>
+                      <span>
+                        {t("updated", "更新于")} {formatDate(profile.updated_at)}
+                      </span>
                       {profile.kind === "subscription" && (
                         <span>
-                          every {profile.interval_minutes}m · auto{" "}
-                          {profile.auto_update ? "on" : "off"}
+                          {t("every", "每")} {profile.interval_minutes}m ·{" "}
+                          {t("auto", "自动")}{" "}
+                          {profile.auto_update ? t("on", "开") : t("off", "关")}
                         </span>
                       )}
                       {quota && (
@@ -419,9 +466,11 @@ export function ProfilesPage({
                             ? ` / ${formatBytes(quota.total)}`
                             : ""}
                           {quota.expire
-                            ? ` · 到期 ${formatDate(
-                                new Date(quota.expire * 1000).toISOString(),
-                              )}`
+                            ? t(" · expires {date}", " · 到期 {date}", {
+                                date: formatDate(
+                                  new Date(quota.expire * 1000).toISOString(),
+                                ),
+                              })
                             : ""}
                         </span>
                       )}
@@ -434,7 +483,7 @@ export function ProfilesPage({
                       size="sm"
                       variant="secondary"
                     >
-                      选择
+                      {t("Select", "选择")}
                     </Button>
                     <Button
                       disabled={rowBusy}
@@ -443,7 +492,7 @@ export function ProfilesPage({
                       size="sm"
                       variant="secondary"
                     >
-                      内容
+                      {t("Content", "内容")}
                     </Button>
                     {profile.kind === "subscription" && (
                       <Button
@@ -453,7 +502,7 @@ export function ProfilesPage({
                         size="sm"
                         variant="secondary"
                       >
-                        更新
+                        {t("Update", "更新")}
                       </Button>
                     )}
                     <Button
@@ -464,7 +513,7 @@ export function ProfilesPage({
                       size="sm"
                       variant="ghost"
                     >
-                      删除
+                      {t("Delete", "删除")}
                     </Button>
                   </div>
                 </div>
@@ -475,7 +524,10 @@ export function ProfilesPage({
       </Card>
 
       <Modal
-        description="Merge/Script 由默认配置创建，不在 UI 中新增。"
+        description={t(
+          "Merge/Script profiles are created by the default configuration and cannot be added here.",
+          "Merge/Script 由默认配置创建，不在 UI 中新增。",
+        )}
         footer={
           <>
             <Button
@@ -483,7 +535,7 @@ export function ProfilesPage({
               onClick={requestCloseCreate}
               variant="secondary"
             >
-              取消
+              {t("Cancel", "取消")}
             </Button>
             <Button
               disabled={
@@ -494,17 +546,17 @@ export function ProfilesPage({
               type="submit"
               variant="primary"
             >
-              创建
+              {t("Create", "创建")}
             </Button>
           </>
         }
         onClose={requestCloseCreate}
         open={createOpen}
         size="lg"
-        title="新建 profile"
+        title={t("New profile", "新建 profile")}
       >
         <form className="form-grid" id="create-profile-form" onSubmit={createProfile}>
-          <Field htmlFor="profile-name" label="名称">
+          <Field htmlFor="profile-name" label={t("Name", "名称")}>
             <input
               autoFocus
               className="input"
@@ -515,7 +567,7 @@ export function ProfilesPage({
               value={name}
             />
           </Field>
-          <Field htmlFor="profile-kind" label="类型">
+          <Field htmlFor="profile-kind" label={t("Type", "类型")}>
             <SelectField
               id="profile-kind"
               onChange={(next) => setKind(next)}
@@ -530,9 +582,12 @@ export function ProfilesPage({
             <>
               <Field
                 className="span-full"
-                hint="订阅会由 daemon 定期更新；URL 只保存在 daemon 配置中。"
+                hint={t(
+                  "The daemon updates subscriptions periodically; the URL is stored only in daemon config.",
+                  "订阅会由 daemon 定期更新；URL 只保存在 daemon 配置中。",
+                )}
                 htmlFor="profile-url"
-                label="订阅 URL"
+                label={t("Subscription URL", "订阅 URL")}
               >
                 <input
                   className="input mono"
@@ -544,9 +599,12 @@ export function ProfilesPage({
                 />
               </Field>
               <Field
-                hint="按分钟保存；后端调度按到期时间更新。"
+                hint={t(
+                  "Stored in minutes; the scheduler updates when due.",
+                  "按分钟保存；后端调度按到期时间更新。",
+                )}
                 htmlFor="profile-interval"
-                label="更新间隔（分钟）"
+                label={t("Update interval (minutes)", "更新间隔（分钟）")}
               >
                 <input
                   className="input mono"
@@ -563,9 +621,12 @@ export function ProfilesPage({
           ) : (
             <Field
               className="span-full"
-              hint="保存后仍可在此页面编辑内容。"
+              hint={t(
+                "Content remains editable on this page after saving.",
+                "保存后仍可在此页面编辑内容。",
+              )}
               htmlFor="profile-content"
-              label="初始 YAML"
+              label={t("Initial YAML", "初始 YAML")}
             >
               <textarea
                 className="input textarea mono"
@@ -579,7 +640,7 @@ export function ProfilesPage({
           )}
           {createError && (
             <div className="span-full">
-              <Banner title="创建失败" tone="danger">
+              <Banner title={t("Create failed", "创建失败")} tone="danger">
                 {createError}
               </Banner>
             </div>
@@ -588,11 +649,14 @@ export function ProfilesPage({
       </Modal>
 
       <Modal
-        description="一次完成创建、下载、校验、选中和应用；失败会删除刚创建的 profile。"
+        description={t(
+          "Create, download, validate, select and apply in one transaction; failure removes the new profile.",
+          "一次完成创建、下载、校验、选中和应用；失败会删除刚创建的 profile。",
+        )}
         footer={
           <>
             <Button disabled={busy === "import"} onClick={closeImport} variant="secondary">
-              取消
+              {t("Cancel", "取消")}
             </Button>
             <Button
               disabled={!importUrl.trim()}
@@ -601,21 +665,24 @@ export function ProfilesPage({
               type="submit"
               variant="primary"
             >
-              导入并应用
+              {t("Import and apply", "导入并应用")}
             </Button>
           </>
         }
         onClose={closeImport}
         open={importOpen}
         size="lg"
-        title="导入订阅"
+        title={t("Import subscription", "导入订阅")}
       >
         <form className="form-grid" id="import-profile-form" onSubmit={importSubscription}>
           <Field
             className="span-full"
-            hint="支持 Clash/mihomo YAML；内容会先写入 profile 再校验。"
+            hint={t(
+              "Supports Clash/mihomo YAML; content is written to the profile before validation.",
+              "支持 Clash/mihomo YAML；内容会先写入 profile 再校验。",
+            )}
             htmlFor="import-url"
-            label="订阅 URL"
+            label={t("Subscription URL", "订阅 URL")}
           >
             <input
               autoFocus
@@ -628,16 +695,22 @@ export function ProfilesPage({
               value={importUrl}
             />
           </Field>
-          <Field htmlFor="import-name" label="名称（可选）">
+          <Field htmlFor="import-name" label={t("Name (optional)", "名称（可选）")}>
             <input
               className="input"
               id="import-name"
               onChange={(event) => setImportName(event.target.value)}
-              placeholder="留空使用订阅主机名"
+              placeholder={t(
+                "Leave empty to use the subscription hostname",
+                "留空使用订阅主机名",
+              )}
               value={importName}
             />
           </Field>
-          <Field htmlFor="import-interval" label="更新间隔（分钟）">
+          <Field
+            htmlFor="import-interval"
+            label={t("Update interval (minutes)", "更新间隔（分钟）")}
+          >
             <input
               className="input mono"
               id="import-interval"
@@ -651,17 +724,17 @@ export function ProfilesPage({
           </Field>
           <Toggle
             checked={importSelect}
-            label="导入后选中并应用"
+            label={t("Select and apply after import", "导入后选中并应用")}
             onChange={setImportSelect}
           />
           <Toggle
             checked={importStart}
-            label="应用后启动内核"
+            label={t("Start core after applying", "应用后启动内核")}
             onChange={setImportStart}
           />
           {importError && (
             <div className="span-full">
-              <Banner title="导入失败" tone="danger">
+              <Banner title={t("Import failed", "导入失败")} tone="danger">
                 {importError}
               </Banner>
             </div>
@@ -672,7 +745,9 @@ export function ProfilesPage({
       <Modal
         description={
           editing ? (
-            <span className="mono">{editing.file ?? "profile content"}</span>
+            <span className="mono">
+              {editing.file ?? t("profile content", "profile 内容")}
+            </span>
           ) : undefined
         }
         footer={
@@ -682,24 +757,24 @@ export function ProfilesPage({
               onClick={requestCloseEditor}
               variant="secondary"
             >
-              取消
+              {t("Cancel", "取消")}
             </Button>
             <Button
               loading={editing ? busy === editing.id : false}
               onClick={() => void saveContent()}
               variant="primary"
             >
-              保存更改
+              {t("Save changes", "保存更改")}
             </Button>
           </>
         }
         onClose={requestCloseEditor}
         open={editing !== null}
         size="xl"
-        title={editing?.name ?? "编辑 profile"}
+        title={editing?.name ?? t("Edit profile", "编辑 profile")}
       >
         {editError && (
-          <Banner title="保存失败" tone="danger">
+          <Banner title={t("Save failed", "保存失败")} tone="danger">
             {editError}
           </Banner>
         )}
@@ -708,7 +783,7 @@ export function ProfilesPage({
             <Field
               className="span-full"
               htmlFor="profile-edit-url"
-              label="订阅 URL"
+              label={t("Subscription URL", "订阅 URL")}
             >
               <input
                 className="input mono"
@@ -718,9 +793,12 @@ export function ProfilesPage({
               />
             </Field>
             <Field
-              hint="按分钟保存；后端调度按到期时间更新。"
+              hint={t(
+                "Stored in minutes; the scheduler updates when due.",
+                "按分钟保存；后端调度按到期时间更新。",
+              )}
               htmlFor="profile-edit-interval"
-              label="更新间隔（分钟）"
+              label={t("Update interval (minutes)", "更新间隔（分钟）")}
             >
               <input
                 className="input mono"
@@ -733,13 +811,13 @@ export function ProfilesPage({
                 value={editInterval}
               />
             </Field>
-            <Field htmlFor="profile-edit-auto" label="自动更新">
+            <Field htmlFor="profile-edit-auto" label={t("Automatic updates", "自动更新")}>
               <SelectField
                 id="profile-edit-auto"
                 onChange={(value) => setEditAutoUpdate(value === "on")}
                 options={[
-                  { value: "on", label: "on" },
-                  { value: "off", label: "off" },
+                  { value: "on", label: t("on", "开") },
+                  { value: "off", label: t("off", "关") },
                 ]}
                 value={editAutoUpdate ? "on" : "off"}
               />
@@ -756,26 +834,33 @@ export function ProfilesPage({
       </Modal>
 
       <ConfirmDialog
-        confirmLabel="删除"
+        confirmLabel={t("Delete", "删除")}
         description={
           deleteTarget
-            ? `删除 profile「${deleteTarget.name}」及其内容？当前激活的 profile 不能删除。`
+            ? t(
+                "Delete profile \"{name}\" and its content? The active profile cannot be deleted.",
+                "删除 profile「{name}」及其内容？当前激活的 profile 不能删除。",
+                { name: deleteTarget.name },
+              )
             : undefined
         }
         busy={deleteTarget !== null && busy === deleteTarget.id}
         onCancel={() => setDeleteTarget(null)}
         onConfirm={() => void confirmDelete()}
         open={deleteTarget !== null}
-        title="删除 profile？"
+        title={t("Delete profile?", "删除 profile？")}
       />
 
       <ConfirmDialog
-        confirmLabel="放弃并关闭"
-        description="关闭后，当前弹窗中的未保存内容会丢失。"
+        confirmLabel={t("Discard and close", "放弃并关闭")}
+        description={t(
+          "Unsaved content in this dialog will be lost.",
+          "关闭后，当前弹窗中的未保存内容会丢失。",
+        )}
         onCancel={() => setDiscard(null)}
         onConfirm={confirmDiscard}
         open={discard !== null}
-        title="放弃未保存的内容？"
+        title={t("Discard unsaved content?", "放弃未保存的内容？")}
       />
     </div>
   );

@@ -2,14 +2,64 @@
 
 use std::fs;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, WindowEvent};
+use tauri::webview::PageLoadEvent;
+use tauri::{AppHandle, Manager, Runtime, WindowEvent};
 
 #[derive(Default)]
-struct TrayState(AtomicBool);
+struct TrayState {
+    available: AtomicBool,
+    language: AtomicU8,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Language {
+    #[default]
+    English,
+    Chinese,
+}
+
+impl Language {
+    fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "en" | "en-us" | "en-gb" | "english" => Some(Self::English),
+            "zh" | "zh-cn" | "zh-hans" | "chinese" | "中文" => Some(Self::Chinese),
+            _ => None,
+        }
+    }
+
+    fn code(self) -> &'static str {
+        match self {
+            Self::English => "en",
+            Self::Chinese => "zh-CN",
+        }
+    }
+
+    fn text(self, english: &'static str, chinese: &'static str) -> &'static str {
+        match self {
+            Self::English => english,
+            Self::Chinese => chinese,
+        }
+    }
+
+    fn from_u8(value: u8) -> Self {
+        if value == 1 {
+            Self::Chinese
+        } else {
+            Self::English
+        }
+    }
+
+    fn as_u8(self) -> u8 {
+        match self {
+            Self::English => 0,
+            Self::Chinese => 1,
+        }
+    }
+}
 
 fn main() {
     configure_linux_webview();
@@ -27,12 +77,19 @@ fn main() {
             }
             Ok(())
         })
+        .on_page_load(|webview, payload| {
+            if webview.label() == "main" && payload.event() == PageLoadEvent::Finished {
+                let app = webview.app_handle();
+                let language = current_language(app);
+                apply_language_to_webview(app, language, false);
+            }
+        })
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event
                 && window
                     .app_handle()
                     .state::<TrayState>()
-                    .0
+                    .available
                     .load(Ordering::Relaxed)
             {
                 api.prevent_close();
@@ -44,38 +101,16 @@ fn main() {
 }
 
 fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
-    let show = MenuItem::with_id(app, "show", "显示窗口", true, None::<&str>)?;
-    let hide = MenuItem::with_id(app, "hide", "隐藏窗口", true, None::<&str>)?;
-    let web = MenuItem::with_id(app, "web", "打开 WebUI", true, None::<&str>)?;
-    let autostart = CheckMenuItem::with_id(
-        app,
-        "autostart",
-        "开机自启",
-        true,
-        autostart_enabled(),
-        None::<&str>,
-    )?;
-    let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
-    let separator_one = PredefinedMenuItem::separator(app)?;
-    let separator_two = PredefinedMenuItem::separator(app)?;
-    let menu = Menu::with_items(
-        app,
-        &[
-            &show,
-            &hide,
-            &web,
-            &separator_one,
-            &autostart,
-            &separator_two,
-            &quit,
-        ],
-    )?;
-    let autostart_item = autostart.clone();
+    let language = configured_language();
+    app.state::<TrayState>()
+        .language
+        .store(language.as_u8(), Ordering::Relaxed);
+    let menu = tray_menu(app, language)?;
     let mut builder = TrayIconBuilder::with_id("relaydeck")
         .menu(&menu)
         .tooltip("RelayDeck")
         .show_menu_on_left_click(false)
-        .on_menu_event(move |app, event| match event.id().as_ref() {
+        .on_menu_event(|app, event| match event.id().as_ref() {
             "show" => show_window(app),
             "hide" => {
                 if let Some(window) = app.get_webview_window("main") {
@@ -84,11 +119,11 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
             }
             "web" => open_webui(),
             "autostart" => match toggle_autostart() {
-                Ok(enabled) => {
-                    let _ = autostart_item.set_checked(enabled);
-                }
+                Ok(_) => rebuild_tray_menu(app),
                 Err(error) => eprintln!("relaydeck: failed to update autostart: {error}"),
             },
+            "lang-en" => switch_language(app, Language::English),
+            "lang-zh" => switch_language(app, Language::Chinese),
             "quit" => app.exit(0),
             _ => {}
         })
@@ -109,8 +144,146 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     if !app.manage(tray) {
         eprintln!("relaydeck: tray handle was already managed");
     }
-    app.state::<TrayState>().0.store(true, Ordering::Relaxed);
+    app.state::<TrayState>()
+        .available
+        .store(true, Ordering::Relaxed);
     Ok(())
+}
+
+fn tray_menu<R: Runtime>(app: &AppHandle<R>, language: Language) -> tauri::Result<Menu<R>> {
+    let show = MenuItem::with_id(
+        app,
+        "show",
+        language.text("Show window", "显示窗口"),
+        true,
+        None::<&str>,
+    )?;
+    let hide = MenuItem::with_id(
+        app,
+        "hide",
+        language.text("Hide window", "隐藏窗口"),
+        true,
+        None::<&str>,
+    )?;
+    let web = MenuItem::with_id(
+        app,
+        "web",
+        language.text("Open WebUI", "打开 WebUI"),
+        true,
+        None::<&str>,
+    )?;
+    let autostart = CheckMenuItem::with_id(
+        app,
+        "autostart",
+        language.text("Launch at login", "开机自启"),
+        true,
+        autostart_enabled(),
+        None::<&str>,
+    )?;
+    let language_label = MenuItem::with_id(
+        app,
+        "language-label",
+        language.text("Language", "语言"),
+        false,
+        None::<&str>,
+    )?;
+    let english = CheckMenuItem::with_id(
+        app,
+        "lang-en",
+        "English",
+        true,
+        language == Language::English,
+        None::<&str>,
+    )?;
+    let chinese = CheckMenuItem::with_id(
+        app,
+        "lang-zh",
+        "中文",
+        true,
+        language == Language::Chinese,
+        None::<&str>,
+    )?;
+    let quit = MenuItem::with_id(
+        app,
+        "quit",
+        language.text("Quit", "退出"),
+        true,
+        None::<&str>,
+    )?;
+    let separator_one = PredefinedMenuItem::separator(app)?;
+    let separator_two = PredefinedMenuItem::separator(app)?;
+    let separator_three = PredefinedMenuItem::separator(app)?;
+    Menu::with_items(
+        app,
+        &[
+            &show,
+            &hide,
+            &web,
+            &separator_one,
+            &autostart,
+            &separator_two,
+            &language_label,
+            &english,
+            &chinese,
+            &separator_three,
+            &quit,
+        ],
+    )
+}
+
+fn current_language<R: Runtime>(app: &AppHandle<R>) -> Language {
+    Language::from_u8(
+        app.state::<TrayState>()
+            .language
+            .load(Ordering::Relaxed),
+    )
+}
+
+fn rebuild_tray_menu<R: Runtime>(app: &AppHandle<R>) {
+    let Some(tray) = app.tray_by_id("relaydeck") else {
+        return;
+    };
+    let language = current_language(app);
+    match tray_menu(app, language) {
+        Ok(menu) => {
+            if let Err(error) = tray.set_menu(Some(menu)) {
+                eprintln!("relaydeck: failed to update tray menu: {error}");
+            }
+        }
+        Err(error) => eprintln!("relaydeck: failed to build tray menu: {error}"),
+    }
+}
+
+fn switch_language<R: Runtime>(app: &AppHandle<R>, language: Language) {
+    app.state::<TrayState>()
+        .language
+        .store(language.as_u8(), Ordering::Relaxed);
+    if let Err(error) = save_language(language) {
+        eprintln!("relaydeck: failed to persist tray language: {error}");
+    }
+    rebuild_tray_menu(app);
+    apply_language_to_webview(app, language, true);
+}
+
+fn apply_language_to_webview<R: Runtime>(
+    app: &AppHandle<R>,
+    language: Language,
+    force: bool,
+) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    let code = language.code();
+    let script = if force {
+        format!(
+            "try{{localStorage.setItem('relaydeck.lang','{code}');location.reload();}}catch(_){{}}"
+        )
+    } else {
+        format!(
+            "try{{if(!localStorage.getItem('relaydeck.lang')){{localStorage.setItem('relaydeck.lang','{code}');location.reload();}}}}catch(_){{}}"
+        )
+    };
+    let _ = window.eval(script);
 }
 
 fn toggle_window(app: &AppHandle) {
@@ -140,12 +313,42 @@ fn open_webui() {
 }
 
 fn autostart_path() -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_CONFIG_HOME")
+    Some(config_base()?.join("autostart/relaydeck.desktop"))
+}
+
+fn language_path() -> Option<PathBuf> {
+    Some(config_base()?.join("relaydeck/desktop-language"))
+}
+
+fn config_base() -> Option<PathBuf> {
+    std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .or_else(|| {
             std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config"))
-        })?;
-    Some(base.join("autostart/relaydeck.desktop"))
+        })
+}
+
+fn configured_language() -> Language {
+    if let Some(language) = std::env::var("RELAYDECK_LANG")
+        .ok()
+        .as_deref()
+        .and_then(Language::parse)
+    {
+        return language;
+    }
+    language_path()
+        .and_then(|path| fs::read_to_string(path).ok())
+        .and_then(|value| Language::parse(&value))
+        .unwrap_or_default()
+}
+
+fn save_language(language: Language) -> std::io::Result<()> {
+    let path = language_path()
+        .ok_or_else(|| std::io::Error::other("neither XDG_CONFIG_HOME nor HOME is available"))?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(path, language.code())
 }
 
 fn autostart_enabled() -> bool {

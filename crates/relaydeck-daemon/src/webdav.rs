@@ -245,7 +245,6 @@ fn preserve_local_secrets(
     previous: &relaydeck_protocol::AppConfig,
 ) -> relaydeck_protocol::AppConfig {
     restored.core.api_secret = previous.core.api_secret.clone();
-    restored.web.token = previous.web.token.clone();
     restored.webdav.password = previous.webdav.password.clone();
     restored.webdav.backup_passphrase = previous.webdav.backup_passphrase.clone();
     restored
@@ -279,17 +278,14 @@ mod tests {
     fn restore_keeps_local_control_plane_secrets() {
         let mut previous = relaydeck_protocol::AppConfig::default();
         previous.core.api_secret = "local-api".into();
-        previous.web.token = "local_web_token".into();
         previous.webdav.password = "local_dav_password".into();
         previous.webdav.backup_passphrase = "local_backup_passphrase".into();
         let mut restored = relaydeck_protocol::AppConfig::default();
         restored.core.api_secret = "remote-api".into();
-        restored.web.token = "***redacted***".into();
         restored.webdav.password = "***redacted***".into();
         restored.webdav.backup_passphrase = "***redacted***".into();
         let merged = preserve_local_secrets(restored, &previous);
         assert_eq!(merged.core.api_secret, "local-api");
-        assert_eq!(merged.web.token, "local_web_token");
         assert_eq!(merged.webdav.password, "local_dav_password");
         assert_eq!(merged.webdav.backup_passphrase, "local_backup_passphrase");
     }

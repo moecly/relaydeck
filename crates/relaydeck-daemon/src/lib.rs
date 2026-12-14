@@ -1,5 +1,6 @@
 //! RelayDeck daemon: the only process that owns proxy state.
 
+mod auth;
 pub mod backup;
 mod backup_crypto;
 pub(crate) mod core_manager;
@@ -35,15 +36,38 @@ pub async fn run(options: RunOptions) -> anyhow::Result<()> {
     daemon.start_pac_server().await?;
     daemon.start_auto().await;
     tokio::spawn(daemon.clone().run_scheduler());
-    let shutdown = tokio::signal::ctrl_c();
     let daemon_for_signal = daemon.clone();
     tokio::select! {
         result = daemon.run_servers() => result?,
-        _ = shutdown => {
+        _ = shutdown_signal() => {
             tracing::info!("shutdown signal received");
             daemon_for_signal.request_shutdown();
         }
     }
     daemon.shutdown().await;
     Ok(())
+}
+
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+
+        match signal(SignalKind::terminate()) {
+            Ok(mut sigterm) => {
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => {}
+                    _ = sigterm.recv() => {}
+                }
+            }
+            Err(error) => {
+                tracing::warn!(%error, "failed to install SIGTERM handler; falling back to Ctrl-C");
+                let _ = tokio::signal::ctrl_c().await;
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
 }

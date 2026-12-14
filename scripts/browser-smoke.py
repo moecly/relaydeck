@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Drive the RelayDeck WebUI through Firefox Marionette.
 
-The script starts an isolated daemon with the fake core, opens the bootstrap URL
-from `relaydeck web url`, and exercises the P1 browser paths without external
-Python packages.
+The script starts an isolated daemon with the fake core, creates a password
+session, opens the WebUI from `relaydeck web url`, and exercises the browser
+paths without external Python packages.
 """
 
 import argparse
@@ -22,6 +22,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
+
+from smoke_auth import DEFAULT_PASSWORD, ensure_session
 
 
 class MarionetteError(RuntimeError):
@@ -112,11 +114,18 @@ class Marionette:
         raise MarionetteError(f"timed out waiting for script: {source[:120]}")
 
     def wait_text(self, text: str, timeout: float = 15.0):
-        return self.wait_script(
-            "return document.body && document.body.innerText.includes(arguments[0]);",
-            [text],
-            timeout,
-        )
+        try:
+            return self.wait_script(
+                "return document.body && document.body.innerText.includes(arguments[0]);",
+                [text],
+                timeout,
+            )
+        except MarionetteError:
+            body = self.script(
+                "return document.body ? document.body.innerText.slice(0, 2000) : '';"
+            )
+            print(f"wait_text {text!r} timeout; body={body!r}", file=sys.stderr)
+            raise
 
     def wait_text_absent(self, text: str, timeout: float = 15.0):
         self.wait_script(
@@ -210,7 +219,10 @@ class Marionette:
             const list = document.getElementById(`${base}-listbox`);
             if (!list) return false;
             const option = Array.from(list.querySelectorAll('[role="option"]'))
-              .find((candidate) => candidate.textContent.trim().startsWith(wanted));
+              .find((candidate) =>
+                candidate.dataset.value === wanted ||
+                candidate.textContent.trim().startsWith(wanted)
+              );
             if (!option) return false;
             option.click();
             return true;
@@ -486,20 +498,19 @@ def main():
             stderr=daemon_log,
         )
         wait_http(f"http://127.0.0.1:{args.port}/healthz")
-        token_output = run(
-            [args.daemon, "--home", str(home), "web", "token"],
-            capture_output=True,
-        ).stdout
-        token = next(
-            line.split(": ", 1)[1]
-            for line in token_output.splitlines()
-            if line.startswith("Token:")
-        )
+        token = ensure_session(args.port, "browser smoke API")
         bootstrap_url = run(
             [args.daemon, "--home", str(home), "web", "url"],
             capture_output=True,
         ).stdout.strip()
-        checks.append(("bootstrap-url", bootstrap_url.startswith(f"http://127.0.0.1:{args.port}/#token=")))
+        checks.append(
+            (
+                "web-url",
+                bootstrap_url.startswith(f"http://127.0.0.1:{args.port}")
+                and "#" not in bootstrap_url
+                and "token" not in bootstrap_url,
+            )
+        )
         config_url = f"http://127.0.0.1:{args.port}/api/v1/config"
         config = json_api(config_url, token)
         config["core"]["kind"] = "fake"
@@ -534,23 +545,44 @@ def main():
         marionette.new_session()
         marionette.set_window_rect(1440, 900)
         marionette.navigate(bootstrap_url)
+        marionette.wait_text("Sign in")
+        checks.append(
+            (
+                "default-language",
+                marionette.script(
+                    "return document.documentElement.lang === 'en';"
+                )
+                is True,
+            )
+        )
+        marionette.script(
+            "document.querySelector('.language-toggle').click();"
+        )
+        marionette.wait_text("登录")
+        checks.append(
+            (
+                "language-switch",
+                marionette.script(
+                    "return document.documentElement.lang === 'zh-CN' && "
+                    "localStorage.getItem('relaydeck.lang') === 'zh-CN';"
+                )
+                is True,
+            )
+        )
+        marionette.set_value("#login-password", DEFAULT_PASSWORD)
+        marionette.wait_button_enabled("登录")
+        marionette.click_text("登录", exact=True)
         marionette.wait_text("运行概览")
-        marionette.wait_text("SSE live")
+        marionette.wait_text("SSE 已连接", timeout=30)
         time.sleep(0.2)
         if screenshot_dir:
             marionette.screenshot(screenshot_dir / "overview-desktop.png")
-        checks.append(("bootstrap-login", True))
-        checks.append(
-            (
-                "bootstrap-hash-cleared",
-                marionette.script("return window.location.hash === '';") is True,
-            )
-        )
+        checks.append(("password-login", True))
 
         marionette.click_text("启动", exact=True)
         marionette.wait_text("running")
         marionette.click_text("重载配置", exact=True)
-        marionette.wait_text("core 已重载")
+        marionette.wait_text("内核已重载")
         marionette.click_text("停止", exact=True)
         marionette.wait_text("stopped")
         checks.append(("core-lifecycle", True))
@@ -572,7 +604,7 @@ def main():
 
         marionette.click_text("运行")
         marionette.wait_text("运行时工作台")
-        marionette.wait_text("controller ready")
+        marionette.wait_text("控制器 就绪")
         marionette.wait_text("example.org")
         marionette.click_text("node-b")
         marionette.wait_text("Proxy → node-b")
@@ -593,7 +625,9 @@ def main():
 
         theme_states = []
         for _ in range(3):
-            marionette.script('document.querySelector(".theme-toggle").click();')
+            marionette.script(
+                'document.querySelector(".theme-toggle:not(.language-toggle)").click();'
+            )
             time.sleep(0.15)
             state = marionette.script(
                 """
@@ -612,7 +646,9 @@ def main():
             )
         )
         for _ in range(2):
-            marionette.script('document.querySelector(".theme-toggle").click();')
+            marionette.script(
+                'document.querySelector(".theme-toggle:not(.language-toggle)").click();'
+            )
             time.sleep(0.15)
         if screenshot_dir:
             marionette.screenshot(screenshot_dir / "overview-dark.png")
@@ -634,7 +670,9 @@ def main():
                 is True,
             )
         )
-        marionette.script('document.querySelector(".theme-toggle").click();')
+        marionette.script(
+            'document.querySelector(".theme-toggle:not(.language-toggle)").click();'
+        )
         time.sleep(0.15)
 
         marionette.click_text("Profiles")
@@ -679,13 +717,14 @@ def main():
         checks.append(
             (
                 "modal-semantics",
-                marionette.script(
+                marionette.wait_script(
                     """
                     const dialog = document.querySelector("dialog[open]");
                     return Boolean(dialog) &&
                       dialog.contains(document.activeElement) &&
                       document.activeElement?.id === "profile-name";
-                    """
+                    """,
+                    timeout=5,
                 )
                 is True,
             )
@@ -906,7 +945,7 @@ def main():
                     const root = document.documentElement;
                     const body = document.body;
                     const logout = Array.from(document.querySelectorAll(".sidebar-actions .btn"))
-                      .find((button) => button.getAttribute("aria-label") === "断开 token");
+                      .find((button) => button.getAttribute("aria-label") === "退出登录");
                     return {
                       requested: arguments[0],
                       actual: window.innerWidth,
@@ -928,7 +967,7 @@ def main():
             abs(state["actual"] - state["requested"]) <= 1
             and not state["overflow"]
             and state["logoutVisible"]
-            and state["navItems"] == 5
+            and state["navItems"] == 6
             and state["headings"] == 1
             for state in responsive_states
         )
@@ -1007,7 +1046,7 @@ def main():
                     const win = frame.contentWindow;
                     const logout = Array.from(
                       doc.querySelectorAll(".sidebar-actions .btn")
-                    ).find((button) => button.getAttribute("aria-label") === "断开 token");
+                    ).find((button) => button.getAttribute("aria-label") === "退出登录");
                     return {
                       requested: arguments[0],
                       actual: win.innerWidth,
@@ -1034,7 +1073,7 @@ def main():
             abs(state["actual"] - state["requested"]) <= 1
             and not state["overflow"]
             and state["logoutVisible"]
-            and state["navItems"] == 5
+            and state["navItems"] == 6
             and state["headings"] == 1
             for state in narrow_states
         )
@@ -1057,7 +1096,7 @@ def main():
             const frame = document.getElementById("responsive-preview");
             const button = Array.from(
               frame?.contentDocument?.querySelectorAll(".sidebar-actions .btn") ?? []
-            ).find((candidate) => candidate.getAttribute("aria-label") === "断开 token");
+            ).find((candidate) => candidate.getAttribute("aria-label") === "退出登录");
             if (!button || button.disabled) return false;
             button.click();
             return true;
@@ -1067,7 +1106,7 @@ def main():
             """
             const frame = document.getElementById("responsive-preview");
             return Boolean(
-              frame?.contentDocument?.body?.innerText.includes("连接控制面")
+              frame?.contentDocument?.body?.innerText.includes("登录")
             );
             """
         )
@@ -1109,14 +1148,66 @@ def main():
 
         marionette.set_window_rect(1440, 900)
         marionette.navigate(f"http://127.0.0.1:{args.port}/")
-        marionette.wait_text("连接控制面")
+        marionette.wait_text("登录")
         if screenshot_dir:
             marionette.screenshot(screenshot_dir / "login-desktop.png")
-        marionette.set_value("input[type=password]", token)
-        marionette.wait_button_enabled("连接")
-        marionette.click_text("连接", exact=True)
+        marionette.set_value("#login-password", DEFAULT_PASSWORD)
+        marionette.wait_button_enabled("登录")
+        marionette.click_text("登录", exact=True)
         marionette.wait_text("运行概览")
         checks.append(("manual-login", True))
+
+        marionette.click_text("账户")
+        marionette.wait_text("账户与设备")
+        checks.append(
+            (
+                "account-page",
+                marionette.script(
+                    """
+                    const text = document.body.innerText;
+                    return text.includes("当前设备") &&
+                      text.includes("设备会话") &&
+                      text.includes("修改密码");
+                    """
+                )
+                is True,
+            )
+        )
+        marionette.click_text("登出其他设备", exact=True)
+        marionette.wait_script(
+            """
+            const dialog = document.querySelector("dialog[open]");
+            if (!dialog) return false;
+            const button = Array.from(dialog.querySelectorAll("button"))
+              .find((candidate) => candidate.textContent.trim() === "登出其他设备");
+            if (!button) return false;
+            button.click();
+            return true;
+            """
+        )
+        marionette.wait_text("已撤销")
+        try:
+            json_api(config_url, token)
+            other_session_revoked = False
+        except urllib.error.HTTPError as error:
+            other_session_revoked = error.code == 401
+        checks.append(("revoke-other-devices", other_session_revoked))
+
+        marionette.script(
+            """
+            const button = Array.from(document.querySelectorAll(".sidebar-actions .btn"))
+              .find((candidate) => candidate.getAttribute("aria-label") === "退出登录");
+            if (!button) return false;
+            button.click();
+            return true;
+            """
+        )
+        marionette.wait_text("登录")
+        marionette.set_value("#login-password", DEFAULT_PASSWORD)
+        marionette.wait_button_enabled("登录")
+        marionette.click_text("登录", exact=True)
+        marionette.wait_text("运行概览")
+        checks.append(("relogin-after-logout", True))
 
         failed = [name for name, ok in checks if not ok]
         for name, ok in checks:

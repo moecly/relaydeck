@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { KeyboardEvent, ReactNode } from "react";
+import { useI18n } from "../i18n";
 import { Icon } from "./icons";
 
 export interface SelectOption<T extends string> {
@@ -14,7 +15,7 @@ export function SelectField<T extends string>({
   options,
   onChange,
   disabled = false,
-  placeholder = "请选择",
+  placeholder,
   ariaLabel,
 }: {
   id?: string;
@@ -25,6 +26,7 @@ export function SelectField<T extends string>({
   placeholder?: string;
   ariaLabel?: string;
 }) {
+  const { t } = useI18n();
   const generatedId = useId();
   const baseId = id ?? generatedId;
   const listId = `${baseId}-listbox`;
@@ -131,7 +133,7 @@ export function SelectField<T extends string>({
         type="button"
       >
         <span className={selected ? "select-value" : "select-placeholder"}>
-          {selected?.label ?? placeholder}
+          {selected?.label ?? placeholder ?? t("Select…", "请选择")}
         </span>
         <Icon className="select-chevron" name="chevron-down" size={15} />
       </button>
@@ -141,6 +143,7 @@ export function SelectField<T extends string>({
             <button
               aria-selected={option.value === value}
               className={`select-option${index === activeIndex ? " is-active" : ""}`}
+              data-value={option.value}
               id={optionId(index)}
               key={option.value}
               onClick={() => choose(index)}

@@ -3,6 +3,7 @@ import { api } from "../api/client";
 import type { AppConfig, Rule } from "../api/types";
 import { useDraft } from "../hooks/useDraft";
 import { errorMessage } from "../format";
+import { useI18n } from "../i18n";
 import { ConfirmDialog } from "./Modal";
 import { Icon } from "./icons";
 import {
@@ -32,6 +33,7 @@ export function RulesPage({
   onNotice: (message: string) => void;
   onDirtyChange: (dirty: boolean) => void;
 }) {
+  const { t } = useI18n();
   const serverRules = config.rules.rules;
   const draft = useDraft<Rule[]>(serverRules, JSON.stringify(serverRules));
   const [saving, setSaving] = useState(false);
@@ -86,7 +88,7 @@ export function RulesPage({
 
   async function save() {
     if (draft.value.some((rule) => !rule.value.trim())) {
-      setValidation("规则值不能为空");
+      setValidation(t("Rule values cannot be empty.", "规则值不能为空。"));
       return;
     }
     setSaving(true);
@@ -95,7 +97,7 @@ export function RulesPage({
       await api.updateRules(draft.value);
       await onRefresh();
       draft.markSaved(draft.value);
-      onNotice("规则已保存");
+      onNotice(t("Rules saved.", "规则已保存。"));
     } catch (error) {
       onError(errorMessage(error));
     } finally {
@@ -119,7 +121,7 @@ export function RulesPage({
               size="sm"
               variant="secondary"
             >
-              重置
+              {t("Reset", "重置")}
             </Button>
             <Button
               disabled={!draft.dirty}
@@ -128,24 +130,33 @@ export function RulesPage({
               size="sm"
               variant="primary"
             >
-              保存更改
+              {t("Save changes", "保存更改")}
             </Button>
           </div>
         }
-        description="规则按顺序匹配；保存后写入 daemon 配置，并在 core running 时由重载流程应用。"
+        description={t(
+          "Rules match in order. Saving writes the daemon config and reloads the running core.",
+          "规则按顺序匹配；保存后写入 daemon 配置，并在 core running 时由重载流程应用。",
+        )}
         eyebrow="RULES"
         meta={
           <>
             <span>mode: {config.rules.mode}</span>
-            <span>{draft.value.length} 条</span>
+            <span>
+              {t("{count} rules", "{count} 条", { count: draft.value.length })}
+            </span>
             <DirtyBadge dirty={draft.dirty} />
           </>
         }
-        title="规则编辑"
+        title={t("Rule editor", "规则编辑")}
       />
 
       {validation && (
-        <Banner onDismiss={() => setValidation(null)} title="无法保存" tone="danger">
+        <Banner
+          onDismiss={() => setValidation(null)}
+          title={t("Cannot save", "无法保存")}
+          tone="danger"
+        >
           {validation}
         </Banner>
       )}
@@ -158,23 +169,29 @@ export function RulesPage({
             size="sm"
             variant="secondary"
           >
-            添加规则
+            {t("Add rule", "添加规则")}
           </Button>
         }
         icon="rules"
-        subtitle="至少保留一条 MATCH 兜底规则；停用的规则仍保留顺序。"
-        title="规则列表"
+        subtitle={t(
+          "Keep at least one MATCH fallback rule; disabled rules keep their position.",
+          "至少保留一条 MATCH 兜底规则；停用的规则仍保留顺序。",
+        )}
+        title={t("Rule list", "规则列表")}
       >
         {draft.value.length === 0 ? (
           <EmptyState
             action={
               <Button onClick={addRule} variant="primary">
-                添加第一条规则
+                {t("Add first rule", "添加第一条规则")}
               </Button>
             }
-            hint="建议以 MATCH,DIRECT 或 MATCH,PROXY 作为最后一条兜底规则。"
+            hint={t(
+              "Use MATCH,DIRECT or MATCH,PROXY as the final fallback rule.",
+              "建议以 MATCH,DIRECT 或 MATCH,PROXY 作为最后一条兜底规则。",
+            )}
             icon="rules"
-            title="没有规则"
+            title={t("No rules", "没有规则")}
           />
         ) : (
           <div className="rule-list">
@@ -184,7 +201,9 @@ export function RulesPage({
                   {String(index + 1).padStart(2, "0")}
                 </span>
                 <input
-                  aria-label={`第 ${index + 1} 条规则`}
+                  aria-label={t("Rule {number}", "第 {number} 条规则", {
+                    number: index + 1,
+                  })}
                   className="input mono rule-input"
                   onChange={(event) => updateRule(rule.id, { value: event.target.value })}
                   spellCheck={false}
@@ -194,7 +213,7 @@ export function RulesPage({
                   <Toggle
                     checked={rule.enabled}
                     compact
-                    label="启用"
+                    label={t("Enabled", "启用")}
                     onChange={(checked) => updateRule(rule.id, { enabled: checked })}
                   />
                 </div>
@@ -205,7 +224,7 @@ export function RulesPage({
                     size="sm"
                     variant="ghost"
                   >
-                    上移
+                    {t("Move up", "上移")}
                   </Button>
                   <Button
                     disabled={index === draft.value.length - 1}
@@ -213,7 +232,7 @@ export function RulesPage({
                     size="sm"
                     variant="ghost"
                   >
-                    下移
+                    {t("Move down", "下移")}
                   </Button>
                 </div>
                 <Button
@@ -223,7 +242,7 @@ export function RulesPage({
                   size="sm"
                   variant="ghost"
                 >
-                  删除
+                  {t("Delete", "删除")}
                 </Button>
               </div>
             ))}
@@ -232,16 +251,24 @@ export function RulesPage({
       </Card>
 
       <ConfirmDialog
-        confirmLabel="删除规则"
+        confirmLabel={t("Delete rule", "删除规则")}
         description={
           deleteTarget
-            ? `第 ${deleteTarget.index + 1} 条：${deleteTarget.rule.value || "（空规则）"}`
+            ? t(
+                "Rule {number}: {value}",
+                "第 {number} 条：{value}",
+                {
+                  number: deleteTarget.index + 1,
+                  value:
+                    deleteTarget.rule.value || t("(empty rule)", "（空规则）"),
+                },
+              )
             : undefined
         }
         onCancel={() => setDeleteTarget(null)}
         onConfirm={confirmRemove}
         open={deleteTarget !== null}
-        title="删除这条规则？"
+        title={t("Delete this rule?", "删除这条规则？")}
       />
     </div>
   );

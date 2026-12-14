@@ -9,6 +9,7 @@ import type {
   TunPermissionStatus,
 } from "../api/types";
 import { errorMessage } from "../format";
+import { useI18n } from "../i18n";
 import { Icon } from "./icons";
 import {
   Badge,
@@ -36,6 +37,7 @@ export function CoreManagerCard({
   onRefresh: () => Promise<void>;
   onNotice: (message: string) => void;
 }) {
+  const { t } = useI18n();
   const [status, setStatus] = useState<CoreUpdateStatus | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -61,8 +63,12 @@ export function CoreManagerCard({
       setStatus(next);
       onNotice(
         next.available_version
-          ? `可用内核版本 ${next.available_version}`
-          : "内核检查完成",
+          ? t(
+              "Core version {version} is available.",
+              "可用内核版本 {version}。",
+              { version: next.available_version },
+            )
+          : t("Core check complete.", "内核检查完成。"),
       );
     } catch (nextError) {
       setError(errorMessage(nextError));
@@ -78,7 +84,11 @@ export function CoreManagerCard({
       const next = await api.installCore({ version: null, force });
       setStatus(next);
       await onRefresh();
-      onNotice(`内核已安装：${next.current_version ?? "unknown"}`);
+      onNotice(
+        t("Core installed: {version}", "内核已安装：{version}", {
+          version: next.current_version ?? t("unknown", "未知"),
+        }),
+      );
     } catch (nextError) {
       setError(errorMessage(nextError));
     } finally {
@@ -93,7 +103,11 @@ export function CoreManagerCard({
       const next = await api.rollbackCore({ version: null });
       setStatus(next);
       await onRefresh();
-      onNotice(`内核已回滚：${next.current_version ?? "unknown"}`);
+      onNotice(
+        t("Core rolled back: {version}", "内核已回滚：{version}", {
+          version: next.current_version ?? t("unknown", "未知"),
+        }),
+      );
     } catch (nextError) {
       setError(errorMessage(nextError));
     } finally {
@@ -103,6 +117,7 @@ export function CoreManagerCard({
 
   const hasRollback = (status?.versions.length ?? 0) > 1;
   const systemdManaged = status?.source === "systemd";
+  const bundled = status?.source === "bundled";
 
   return (
     <Card
@@ -118,16 +133,23 @@ export function CoreManagerCard({
             size="sm"
             variant="secondary"
           >
-            检查更新
+            {t("Check for updates", "检查更新")}
           </Button>
         </div>
       }
       icon="download"
-      subtitle="运行时下载并校验 mihomo；仓库和安装包不携带 GPL 二进制。默认 stable。"
-      title="托管内核"
+      subtitle={t(
+        "Packages include a static mihomo fallback; managed updates download and verify newer versions at runtime. Default channel: stable.",
+        "安装包内置静态 mihomo 作为兜底；托管更新会在运行时下载并校验新版本。默认 stable。",
+      )}
+      title={t("Managed core", "托管内核")}
     >
       {error && (
-        <Banner onDismiss={() => setError(null)} title="内核操作失败" tone="danger">
+        <Banner
+          onDismiss={() => setError(null)}
+          title={t("Core operation failed", "内核操作失败")}
+          tone="danger"
+        >
           {error}
         </Banner>
       )}
@@ -135,17 +157,20 @@ export function CoreManagerCard({
         <div>
           <dt>source</dt>
           <dd>
-            <Badge tone={status?.source === "managed" ? "success" : "neutral"}>
+            <Badge tone={status?.source === "managed" || bundled ? "success" : "neutral"}>
               {status?.source ?? "unknown"}
             </Badge>
           </dd>
         </div>
         <div>
-          <dt>current</dt>
-          <dd className="mono">{status?.current_version ?? "未安装"}</dd>
+          <dt>{t("current", "当前")}</dt>
+          <dd className="mono">
+            {status?.current_version ??
+              (bundled ? t("bundled", "内置") : t("not installed", "未安装"))}
+          </dd>
         </div>
         <div>
-          <dt>available</dt>
+          <dt>{t("available", "可用")}</dt>
           <dd className="mono">{status?.available_version ?? "—"}</dd>
         </div>
         <div>
@@ -154,10 +179,13 @@ export function CoreManagerCard({
         </div>
         <div>
           <dt>managed</dt>
-          <dd>{config.core.managed ? "on" : "off"} · {config.core.channel}</dd>
+          <dd>
+            {config.core.managed ? t("on", "开") : t("off", "关")} ·{" "}
+            {config.core.channel}
+          </dd>
         </div>
         <div>
-          <dt>last check</dt>
+          <dt>{t("last check", "最后检查")}</dt>
           <dd>{status?.last_checked ?? "—"}</dd>
         </div>
       </dl>
@@ -169,7 +197,9 @@ export function CoreManagerCard({
           size="sm"
           variant="primary"
         >
-          {status?.current_version ? "安装 / 更新" : "安装 stable"}
+          {status?.current_version
+            ? t("Install / update", "安装 / 更新")
+            : t("Install stable", "安装 stable")}
         </Button>
         <Button
           disabled={busy !== null || !config.core.managed || systemdManaged}
@@ -178,7 +208,7 @@ export function CoreManagerCard({
           size="sm"
           variant="secondary"
         >
-          强制重装
+          {t("Force reinstall", "强制重装")}
         </Button>
         <Button
           disabled={busy !== null || !hasRollback || systemdManaged}
@@ -187,17 +217,23 @@ export function CoreManagerCard({
           size="sm"
           variant="secondary"
         >
-          回滚上一版本
+          {t("Roll back one version", "回滚上一版本")}
         </Button>
       </div>
       {!config.core.managed && (
         <p className="section-note">
-          当前关闭了 managed；请在 Core 与网络分区启用托管内核，或使用外部 binary。
+          {t(
+            "Managed mode is disabled. Enable it in the Core and network section, or use an external binary.",
+            "当前关闭了 managed；请在 Core 与网络分区启用托管内核，或使用外部 binary。",
+          )}
         </p>
       )}
       {systemdManaged && (
         <p className="section-note">
-          内核由 systemd unit 管理；请通过 RelayDeck/NixOS 包更新，托管安装和回滚在这里不可用。
+          {t(
+            "The core is managed by a systemd unit. Update it through RelayDeck/NixOS packages; managed install and rollback are unavailable here.",
+            "内核由 systemd unit 管理；请通过 RelayDeck/NixOS 包更新，托管安装和回滚在这里不可用。",
+          )}
         </p>
       )}
       {status && status.versions.length > 0 && (
@@ -205,10 +241,10 @@ export function CoreManagerCard({
           <table className="data-table">
             <thead>
               <tr>
-                <th>版本</th>
-                <th>大小</th>
-                <th>状态</th>
-                <th>路径</th>
+                <th>{t("Version", "版本")}</th>
+                <th>{t("Size", "大小")}</th>
+                <th>{t("Status", "状态")}</th>
+                <th>{t("Path", "路径")}</th>
               </tr>
             </thead>
             <tbody>
@@ -218,7 +254,7 @@ export function CoreManagerCard({
                   <td className="mono">{formatSize(version.size)}</td>
                   <td>
                     <Badge tone={version.active ? "success" : "neutral"}>
-                      {version.active ? "active" : "installed"}
+                      {version.active ? t("active", "当前") : t("installed", "已安装")}
                     </Badge>
                   </td>
                   <td className="mono truncate">{version.path}</td>
@@ -239,6 +275,7 @@ export function TunPermissionCard({
   onError: (message: string) => void;
   onNotice: (message: string) => void;
 }) {
+  const { t } = useI18n();
   const [status, setStatus] = useState<TunPermissionStatus | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -261,7 +298,7 @@ export function TunPermissionCard({
     if (!status?.command) return;
     try {
       await navigator.clipboard.writeText(status.command);
-      onNotice("授权命令已复制");
+      onNotice(t("Authorization command copied.", "授权命令已复制。"));
     } catch (error) {
       onError(errorMessage(error));
     }
@@ -281,23 +318,32 @@ export function TunPermissionCard({
           size="sm"
           variant="secondary"
         >
-          重新检测
+          {t("Check again", "重新检测")}
         </Button>
       }
       icon="shield"
-      subtitle="daemon 不自动提权；只展示固定 setcap 命令，由用户确认执行。"
-      title="TUN 按需授权"
+      subtitle={t(
+        "The daemon never elevates privileges; it only shows the fixed setcap command for the user to run.",
+        "daemon 不自动提权；只展示固定 setcap 命令，由用户确认执行。",
+      )}
+      title={t("TUN on-demand authorization", "TUN 按需授权")}
     >
       <div className="section-toggle-head">
         <Badge tone={ready ? "success" : "warning"}>
-          {ready ? "capability ready" : "authorization required"}
+          {ready
+            ? t("capability ready", "能力已就绪")
+            : t("authorization required", "需要授权")}
         </Badge>
-        <span className="muted">{status?.message ?? "检测中…"}</span>
+        <span className="muted">
+          {status?.message ?? t("Checking…", "检测中…")}
+        </span>
       </div>
       <dl className="kv">
         <div>
           <dt>binary</dt>
-          <dd className="mono truncate">{status?.binary ?? "未安装"}</dd>
+          <dd className="mono truncate">
+            {status?.binary ?? t("not installed", "未安装")}
+          </dd>
         </div>
         <div>
           <dt>CAP_NET_ADMIN</dt>
@@ -317,11 +363,14 @@ export function TunPermissionCard({
           <pre className="mono command-block">{status.command}</pre>
           <div className="button-row">
             <Button onClick={() => void copy()} size="sm" variant="secondary">
-              复制命令
+              {t("Copy command", "复制命令")}
             </Button>
           </div>
           <p className="section-note">
-            在终端执行后点击“重新检测”。授权只作用于当前 mihomo 二进制；升级内核后需要重新执行。
+            {t(
+              "Run it in a terminal, then select Check again. Authorization applies to the current mihomo binary and must be repeated after a core upgrade.",
+              "在终端执行后点击“重新检测”。授权只作用于当前 mihomo 二进制；升级内核后需要重新执行。",
+            )}
           </p>
         </>
       )}
@@ -340,6 +389,7 @@ function StringListEditor({
   placeholder?: string;
   addLabel: string;
 }) {
+  const { t } = useI18n();
   return (
     <div className="list-editor">
       {values.map((value, index) => (
@@ -361,7 +411,7 @@ function StringListEditor({
             size="sm"
             variant="ghost"
           >
-            删除
+            {t("Delete", "删除")}
           </Button>
         </div>
       ))}
@@ -389,6 +439,7 @@ export function DnsSettingsCard({
   onReset: () => void;
   onChange: (updater: (current: DnsConfig) => DnsConfig) => void;
 }) {
+  const { t } = useI18n();
   const [policyText, setPolicyText] = useState(() =>
     formatPolicy(value.nameserver_policy),
   );
@@ -410,27 +461,30 @@ export function DnsSettingsCard({
       actions={
         <div className="button-row">
           <Badge tone={dirty ? "warning" : "neutral"}>
-            {dirty ? "unsaved" : "saved"}
+            {dirty ? t("unsaved", "未保存") : t("saved", "已保存")}
           </Badge>
           <Button disabled={!dirty || disabled} onClick={onReset} size="sm" variant="secondary">
-            重置
+            {t("Reset", "重置")}
           </Button>
         </div>
       }
       icon="server"
-      subtitle="关闭时保留 profile 原有 DNS；启用后由 daemon 在 Merge/Script 之后覆盖。"
+      subtitle={t(
+        "When disabled, the profile DNS is preserved; when enabled, the daemon overrides it after Merge/Script.",
+        "关闭时保留 profile 原有 DNS；启用后由 daemon 在 Merge/Script 之后覆盖。",
+      )}
       title="DNS"
     >
       <div className="section-toggle-head">
         <Toggle
           checked={value.enabled}
-          label="接管 DNS"
+          label={t("Manage DNS", "接管 DNS")}
           onChange={(checked) =>
             onChange((current) => ({ ...current, enabled: checked }))
           }
         />
         <Badge tone={value.enabled ? "success" : "neutral"}>
-          {value.enabled ? "managed" : "profile"}
+          {value.enabled ? t("managed", "托管") : t("profile", "profile")}
         </Badge>
       </div>
       <fieldset className="settings-fieldset" disabled={disabled}>
@@ -478,14 +532,14 @@ export function DnsSettingsCard({
           />
           <Toggle
             checked={value.use_hosts}
-            label="使用 hosts"
+            label={t("Use hosts", "使用 hosts")}
             onChange={(checked) =>
               onChange((current) => ({ ...current, use_hosts: checked }))
             }
           />
           <Toggle
             checked={value.respect_rules}
-            label="遵循 rules"
+            label={t("Respect rules", "遵循 rules")}
             onChange={(checked) =>
               onChange((current) => ({ ...current, respect_rules: checked }))
             }
@@ -493,9 +547,16 @@ export function DnsSettingsCard({
         </div>
 
         <div className="form-grid">
-          <Field className="span-full" hint="每行一个服务器；daemon 会拒绝空列表。" label="Nameserver">
+          <Field
+            className="span-full"
+            hint={t(
+              "One server per line; the daemon rejects empty lists.",
+              "每行一个服务器；daemon 会拒绝空列表。",
+            )}
+            label="Nameserver"
+          >
             <StringListEditor
-              addLabel="添加 nameserver"
+              addLabel={t("Add nameserver", "添加 nameserver")}
               onChange={(values) =>
                 onChange((current) => ({ ...current, nameserver: values }))
               }
@@ -505,7 +566,7 @@ export function DnsSettingsCard({
           </Field>
           <Field className="span-full" label="Default nameserver">
             <StringListEditor
-              addLabel="添加 default nameserver"
+              addLabel={t("Add default nameserver", "添加 default nameserver")}
               onChange={(values) =>
                 onChange((current) => ({ ...current, default_nameserver: values }))
               }
@@ -515,7 +576,7 @@ export function DnsSettingsCard({
           </Field>
           <Field className="span-full" label="Fallback">
             <StringListEditor
-              addLabel="添加 fallback"
+              addLabel={t("Add fallback", "添加 fallback")}
               onChange={(values) =>
                 onChange((current) => ({ ...current, fallback: values }))
               }
@@ -525,7 +586,7 @@ export function DnsSettingsCard({
           </Field>
           <Field className="span-full" label="Fake-IP filter">
             <StringListEditor
-              addLabel="添加过滤规则"
+              addLabel={t("Add filter rule", "添加过滤规则")}
               onChange={(values) =>
                 onChange((current) => ({ ...current, fake_ip_filter: values }))
               }
@@ -535,7 +596,7 @@ export function DnsSettingsCard({
           </Field>
           <Field className="span-full" label="Proxy server nameserver">
             <StringListEditor
-              addLabel="添加代理服务器 DNS"
+              addLabel={t("Add proxy server DNS", "添加代理服务器 DNS")}
               onChange={(values) =>
                 onChange((current) => ({
                   ...current,
@@ -580,7 +641,7 @@ export function DnsSettingsCard({
         <div className="form-grid">
           <Field className="span-full" label="fallback-filter ipcidr">
             <StringListEditor
-              addLabel="添加 CIDR"
+              addLabel={t("Add CIDR", "添加 CIDR")}
               onChange={(values) =>
                 onChange((current) => ({
                   ...current,
@@ -596,7 +657,7 @@ export function DnsSettingsCard({
           </Field>
           <Field className="span-full" label="fallback-filter domain">
             <StringListEditor
-              addLabel="添加域名"
+              addLabel={t("Add domain", "添加域名")}
               onChange={(values) =>
                 onChange((current) => ({
                   ...current,
@@ -612,7 +673,10 @@ export function DnsSettingsCard({
           </Field>
           <Field
             className="span-full"
-            hint="每行 domain=server1,server2；保存时由 daemon 校验。"
+            hint={t(
+              "One domain=server1,server2 entry per line; the daemon validates on save.",
+              "每行 domain=server1,server2；保存时由 daemon 校验。",
+            )}
             htmlFor="settings-dns-policy"
             label="Nameserver policy"
           >
@@ -648,6 +712,7 @@ export function GeoSettingsCard({
   onError: (message: string) => void;
   onNotice: (message: string) => void;
 }) {
+  const { t } = useI18n();
   const [status, setStatus] = useState<GeoStatus | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -670,7 +735,11 @@ export function GeoSettingsCard({
     try {
       const result = await api.updateGeo();
       setStatus(result.status);
-      onNotice(`Geo 已更新：${result.updated.join("、")}`);
+      onNotice(
+        t("Geo updated: {files}", "Geo 已更新：{files}", {
+          files: result.updated.join(t(", ", "、")),
+        }),
+      );
     } catch (nextError) {
       setError(errorMessage(nextError));
       onError(errorMessage(nextError));
@@ -684,7 +753,7 @@ export function GeoSettingsCard({
     setError(null);
     try {
       setStatus(await api.rollbackGeo());
-      onNotice("Geo 已回滚到上一份数据");
+      onNotice(t("Geo rolled back to the previous data.", "Geo 已回滚到上一份数据。"));
     } catch (nextError) {
       setError(errorMessage(nextError));
       onError(errorMessage(nextError));
@@ -698,7 +767,7 @@ export function GeoSettingsCard({
       actions={
         <div className="button-row">
           <Badge tone={status?.all_present ? "success" : "warning"}>
-            {status?.all_present ? "ready" : "incomplete"}
+            {status?.all_present ? t("ready", "就绪") : t("incomplete", "不完整")}
           </Badge>
           <Button
             disabled={!dirty || disabled}
@@ -706,32 +775,39 @@ export function GeoSettingsCard({
             size="sm"
             variant="secondary"
           >
-            重置
+            {t("Reset", "重置")}
           </Button>
           <Button disabled={busy !== null} onClick={() => void load()} size="sm" variant="secondary">
-            刷新状态
+            {t("Refresh status", "刷新状态")}
           </Button>
         </div>
       }
       icon="cloud"
-      subtitle="Geo 文件写入 mihomo -d home；关闭时不修改 profile 的 geodata 字段。"
-      title="Geo 数据"
+      subtitle={t(
+        "Geo files are written to the mihomo -d home; missing or empty files are seeded from the package snapshot on core start. When disabled, the profile geodata fields are untouched.",
+        "Geo 文件写入 mihomo -d home；启动核心时缺失或空的文件会从安装包内置快照补齐；关闭时不修改 profile 的 geodata 字段。",
+      )}
+      title={t("Geo data", "Geo 数据")}
     >
       {error && (
-        <Banner onDismiss={() => setError(null)} title="Geo 操作失败" tone="danger">
+        <Banner
+          onDismiss={() => setError(null)}
+          title={t("Geo operation failed", "Geo 操作失败")}
+          tone="danger"
+        >
           {error}
         </Banner>
       )}
       <div className="section-toggle-head">
         <Toggle
           checked={value.enabled}
-          label="启用托管 Geo"
+          label={t("Enable managed Geo", "启用托管 Geo")}
           onChange={(checked) =>
             onChange((current) => ({ ...current, enabled: checked }))
           }
         />
         <Badge tone={status?.enabled ? "success" : "neutral"}>
-          {status?.message ?? "status unknown"}
+          {status?.message ?? t("status unknown", "状态未知")}
         </Badge>
       </div>
       <fieldset className="settings-fieldset" disabled={disabled}>
@@ -786,7 +862,7 @@ export function GeoSettingsCard({
           size="sm"
           variant="primary"
         >
-          下载并替换
+          {t("Download and replace", "下载并替换")}
         </Button>
         <Button
           disabled={busy !== null || !status?.files.some((file) => file.backup)}
@@ -795,19 +871,26 @@ export function GeoSettingsCard({
           size="sm"
           variant="secondary"
         >
-          回滚 Geo
+          {t("Roll back Geo", "回滚 Geo")}
         </Button>
       </div>
-      {dirty && <p className="section-note">先保存 Geo 设置，再下载数据。</p>}
+      {dirty && (
+        <p className="section-note">
+          {t(
+            "Save the Geo settings before downloading data.",
+            "先保存 Geo 设置，再下载数据。",
+          )}
+        </p>
+      )}
       {status && status.files.length > 0 && (
         <div className="table-wrap">
           <table className="data-table">
             <thead>
               <tr>
-                <th>文件</th>
-                <th>状态</th>
-                <th>大小</th>
-                <th>备份</th>
+                <th>{t("File", "文件")}</th>
+                <th>{t("Status", "状态")}</th>
+                <th>{t("Size", "大小")}</th>
+                <th>{t("Backup", "备份")}</th>
               </tr>
             </thead>
             <tbody>
@@ -816,11 +899,11 @@ export function GeoSettingsCard({
                   <td className="mono">{file.name}</td>
                   <td>
                     <Badge tone={file.present ? "success" : "warning"}>
-                      {file.present ? "present" : "missing"}
+                      {file.present ? t("present", "存在") : t("missing", "缺失")}
                     </Badge>
                   </td>
                   <td className="mono">{formatSize(file.size)}</td>
-                  <td>{file.backup ? "yes" : "no"}</td>
+                  <td>{file.backup ? t("yes", "是") : t("no", "否")}</td>
                 </tr>
               ))}
             </tbody>

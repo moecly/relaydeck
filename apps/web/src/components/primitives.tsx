@@ -4,6 +4,7 @@ import type { Tone } from "../format";
 import { Icon } from "./icons";
 import type { IconName } from "./icons";
 import { useTheme } from "../hooks/useTheme";
+import { useI18n } from "../i18n";
 
 function cx(...values: Array<string | false | null | undefined>) {
   return values.filter(Boolean).join(" ");
@@ -265,6 +266,7 @@ export function Banner({
   children: ReactNode;
   onDismiss?: () => void;
 }) {
+  const { t } = useI18n();
   return (
     <div
       aria-live={tone === "danger" ? "assertive" : "polite"}
@@ -279,7 +281,11 @@ export function Banner({
         <div>{children}</div>
       </div>
       {onDismiss && (
-        <IconButton label="关闭提示" onClick={onDismiss} size="sm">
+        <IconButton
+          label={t("Dismiss notification", "关闭提示")}
+          onClick={onDismiss}
+          size="sm"
+        >
           <Icon name="x" size={15} />
         </IconButton>
       )}
@@ -310,44 +316,71 @@ export function EmptyState({
   );
 }
 
-export function Spinner({ label = "加载中", inline = false }: { label?: string; inline?: boolean }) {
+export function Spinner({ label, inline = false }: { label?: string; inline?: boolean }) {
+  const { t } = useI18n();
   return (
     <span className={cx("spinner", inline && "spinner-inline")} role="status">
       <span aria-hidden="true" className="spinner-ring" />
-      <span>{label}</span>
+      <span>{label ?? t("Loading", "加载中")}</span>
     </span>
   );
 }
 
 export function DirtyBadge({ dirty }: { dirty: boolean }) {
+  const { t } = useI18n();
   if (!dirty) return null;
   return (
     <Badge className="dirty-badge" dot tone="warning">
-      未保存
+      {t("Unsaved", "未保存")}
     </Badge>
   );
 }
 
-const themeLabels = {
-  system: "跟随系统",
-  light: "浅色",
-  dark: "深色",
-} as const;
-
 export function ThemeToggle() {
   const { preference, setPreference } = useTheme();
+  const { t } = useI18n();
+  const themeLabels = {
+    system: t("System", "跟随系统"),
+    light: t("Light", "浅色"),
+    dark: t("Dark", "深色"),
+  } as const;
   const next = preference === "system" ? "light" : preference === "light" ? "dark" : "system";
   const icon = preference === "system" ? "monitor" : preference === "light" ? "sun" : "moon";
   return (
     <button
-      aria-label={`主题：${themeLabels[preference]}，切换为${themeLabels[next]}`}
+      aria-label={t(
+        "Theme: {current}. Switch to {next}.",
+        "主题：{current}，切换为{next}",
+        { current: themeLabels[preference], next: themeLabels[next] },
+      )}
       className={cx("theme-toggle", `theme-${preference}`)}
       onClick={() => setPreference(next)}
-      title={`主题：${themeLabels[preference]}`}
+      title={t("Theme: {current}", "主题：{current}", {
+        current: themeLabels[preference],
+      })}
       type="button"
     >
       <Icon name={icon} size={16} />
       <span className="theme-toggle-label">{themeLabels[preference]}</span>
+    </button>
+  );
+}
+
+export function LanguageToggle() {
+  const { language, toggleLanguage } = useI18n();
+  const label = language === "en" ? "中文" : "English";
+  return (
+    <button
+      aria-label={
+        language === "en" ? "Switch language to Chinese" : "切换语言为英文"
+      }
+      className="theme-toggle language-toggle"
+      onClick={toggleLanguage}
+      title={language === "en" ? "切换到中文" : "Switch to English"}
+      type="button"
+    >
+      <Icon name="globe" size={16} />
+      <span className="theme-toggle-label">{label}</span>
     </button>
   );
 }

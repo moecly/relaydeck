@@ -10,6 +10,7 @@ import type {
   RuntimeTraffic,
 } from "../api/types";
 import { errorMessage } from "../format";
+import { useI18n } from "../i18n";
 import {
   Badge,
   Banner,
@@ -50,6 +51,7 @@ export function RuntimePage({
   config: AppConfig;
   onNotice: (message: string) => void;
 }) {
+  const { t } = useI18n();
   const [proxies, setProxies] = useState<RuntimeProxies | null>(null);
   const [connections, setConnections] = useState<RuntimeConnections | null>(null);
   const [health, setHealth] = useState<RuntimeHealth | null>(null);
@@ -82,7 +84,10 @@ export function RuntimePage({
       if (!nextHealth.ready) {
         setProxies(null);
         setConnections(null);
-        setError(nextHealth.error ?? "external-controller is not ready");
+        setError(
+          nextHealth.error ??
+            t("external-controller is not ready", "external-controller 尚未就绪"),
+        );
         return;
       }
       const [nextProxies, nextConnections, nextProviders] = await Promise.all([
@@ -133,7 +138,19 @@ export function RuntimePage({
       const result = await api.selectRuntimeProxy(group, name);
       await load();
       onNotice(
-        `${group} → ${name}${result.followed_group ? `（父组 ${result.followed_group}）` : ""}`,
+        t(
+          "{group} → {name}{parent}",
+          "{group} → {name}{parent}",
+          {
+            group,
+            name,
+            parent: result.followed_group
+              ? t(" (parent group {group})", "（父组 {group}）", {
+                  group: result.followed_group,
+                })
+              : "",
+          },
+        ),
       );
     } catch (nextError) {
       setError(errorMessage(nextError));
@@ -148,7 +165,9 @@ export function RuntimePage({
       const result = await api.setRuntimeMode(next);
       setMode(result.mode);
       await load();
-      onNotice(`运行模式：${result.mode}`);
+      onNotice(
+        t("Runtime mode: {mode}", "运行模式：{mode}", { mode: result.mode }),
+      );
     } catch (nextError) {
       setError(errorMessage(nextError));
     } finally {
@@ -169,12 +188,22 @@ export function RuntimePage({
   }
 
   async function closeAll() {
-    if (!window.confirm("关闭全部活动连接？")) return;
+    if (
+      !window.confirm(
+        t("Close all active connections?", "关闭全部活动连接？"),
+      )
+    ) {
+      return;
+    }
     setBusy("close-all");
     try {
       const result = await api.closeAllRuntimeConnections();
       await load();
-      onNotice(`已关闭 ${result.closed} 条连接`);
+      onNotice(
+        t("Closed {count} connection(s).", "已关闭 {count} 条连接。", {
+          count: result.closed,
+        }),
+      );
     } catch (nextError) {
       setError(errorMessage(nextError));
     } finally {
@@ -188,7 +217,9 @@ export function RuntimePage({
       const result = await api.runtimeDelay({ name, group });
       setDelays((current) => ({
         ...current,
-        [name]: result.error ? `失败: ${result.error}` : `${result.delay} ms`,
+        [name]: result.error
+          ? t("failed: {error}", "失败：{error}", { error: result.error })
+          : `${result.delay} ms`,
       }));
       if (result.error) {
         setError(result.error);
@@ -207,7 +238,9 @@ export function RuntimePage({
     try {
       setProviders(await api.refreshRuntimeProvider({ kind, name }));
       await load();
-      onNotice(`provider ${name} 已刷新`);
+      onNotice(
+        t("Provider {name} refreshed.", "provider {name} 已刷新。", { name }),
+      );
     } catch (nextError) {
       setError(errorMessage(nextError));
     } finally {
@@ -219,8 +252,18 @@ export function RuntimePage({
     return (
       <Card>
         <EmptyState
-          title="运行时代理数据不可用"
-          hint="fake core 不提供 external-controller；请在设置中切换到真实 mihomo 并启动 core。"
+          title={t(
+            "Runtime proxy data unavailable",
+            "运行时代理数据不可用",
+          )}
+          hint={t(
+            config.core.kind === "fake"
+              ? "The fake core does not provide external-controller. Switch to real mihomo in Settings and start the core."
+              : "Mihomo is not running or external-controller is not ready. Start the core in Settings and check the controller address and secret.",
+            config.core.kind === "fake"
+              ? "fake core 不提供 external-controller；请在设置中切换到真实 mihomo 并启动 core。"
+              : "mihomo 未启动或 external-controller 未就绪；请在设置中启动 core，并检查控制器地址和 secret。",
+          )}
         />
         <Banner tone="danger">{error}</Banner>
       </Card>
@@ -230,7 +273,12 @@ export function RuntimePage({
   if (!proxies && !error) {
     return (
       <Card>
-        <Spinner label="读取运行时代理与连接…" />
+        <Spinner
+          label={t(
+            "Reading runtime proxies and connections…",
+            "读取运行时代理与连接…",
+          )}
+        />
       </Card>
     );
   }
@@ -265,22 +313,26 @@ export function RuntimePage({
         actions={
           <div className="button-row">
             <Badge tone={trafficLive ? "success" : "warning"}>
-              traffic {trafficLive ? "live" : "offline"}
+              {t("traffic", "流量")} {trafficLive ? t("live", "在线") : t("offline", "离线")}
             </Badge>
             <Badge tone={logsLive ? "success" : "warning"}>
-              logs {logsLive ? "live" : "offline"}
+              {t("logs", "日志")} {logsLive ? t("live", "在线") : t("offline", "离线")}
             </Badge>
             <Badge tone={health?.ready ? "success" : "danger"}>
-              controller {health?.ready ? "ready" : "offline"}
+              {t("controller", "控制器")}{" "}
+              {health?.ready ? t("ready", "就绪") : t("offline", "离线")}
             </Badge>
             <Button onClick={() => void load()} size="sm">
-              刷新
+              {t("Refresh", "刷新")}
             </Button>
           </div>
         }
-        description="所有操作通过 daemon → mihomo external-controller，前端不直接访问内核 API。"
+        description={t(
+          "All actions go through daemon → mihomo external-controller; the UI never calls the core API directly.",
+          "所有操作通过 daemon → mihomo external-controller，前端不直接访问内核 API。",
+        )}
         eyebrow="RUNTIME"
-        title="运行时工作台"
+        title={t("Runtime workbench", "运行时工作台")}
       />
 
       <div className="stat-grid">
@@ -324,17 +376,26 @@ export function RuntimePage({
               : "mihomo"}
           </strong>
           <span className="muted">
-            {health?.mode ?? mode} · {visibleGroups.length} groups
+            {health?.mode ?? mode} · {visibleGroups.length} {t("groups", "个组")}
           </span>
         </Card>
       </div>
 
       <Card
-        title="代理组"
-        subtitle="Selector 可直接切换节点；URLTest/Fallback 显示当前选择与延迟。"
+        title={t("Proxy groups", "代理组")}
+        subtitle={t(
+          "Selector groups switch nodes directly; URLTest/Fallback show the current choice and delay.",
+          "Selector 可直接切换节点；URLTest/Fallback 显示当前选择与延迟。",
+        )}
       >
         {visibleGroups.length === 0 ? (
-          <EmptyState title="没有代理组" hint="配置中需要 proxy-groups。" />
+          <EmptyState
+            title={t("No proxy groups", "没有代理组")}
+            hint={t(
+              "The configuration needs proxy-groups.",
+              "配置中需要 proxy-groups。",
+            )}
+          />
         ) : (
           <div className="proxy-groups">
             {visibleGroups.map((group) => {
@@ -357,7 +418,7 @@ export function RuntimePage({
                         size="sm"
                         variant="secondary"
                       >
-                        整组测速
+                        {t("Test group", "整组测速")}
                       </Button>
                       {group.now && (
                         <Button
@@ -366,7 +427,7 @@ export function RuntimePage({
                           size="sm"
                           variant="secondary"
                         >
-                          当前节点测速
+                          {t("Test current node", "当前节点测速")}
                         </Button>
                       )}
                     </div>
@@ -397,7 +458,9 @@ export function RuntimePage({
                               className="chip-delay"
                               disabled={busy === `delay:${member}`}
                               onClick={() => void testDelay(member, false)}
-                              title={`测试 ${member} 延迟`}
+                              title={t("Test {name} delay", "测试 {name} 延迟", {
+                                name: member,
+                              })}
                             >
                               ⚡
                             </button>
@@ -421,14 +484,18 @@ export function RuntimePage({
                             className="chip-delay"
                             disabled={busy === `delay:${member}`}
                             onClick={() => void testDelay(member, false)}
-                            title={`测试 ${member} 延迟`}
+                            title={t("Test {name} delay", "测试 {name} 延迟", {
+                              name: member,
+                            })}
                           >
                             ⚡
                           </button>
                         </span>
                       ))}
                       {group.members.length > 40 && (
-                        <span className="muted">+{group.members.length - 40} more</span>
+                        <span className="muted">
+                          +{group.members.length - 40} {t("more", "更多")}
+                        </span>
                       )}
                     </div>
                   )}
@@ -440,23 +507,37 @@ export function RuntimePage({
       </Card>
 
       <Card
-        actions={<Badge tone="neutral">{(providers?.proxies.length ?? 0) + (providers?.rules.length ?? 0)} 个</Badge>}
+        actions={
+          <Badge tone="neutral">
+            {(providers?.proxies.length ?? 0) + (providers?.rules.length ?? 0)}{" "}
+            {t("items", "个")}
+          </Badge>
+        }
         icon="cloud"
-        subtitle="provider 内容由 mihomo 管理；daemon 只列出元数据并触发刷新。"
+        subtitle={t(
+          "mihomo owns provider content; the daemon lists metadata and triggers refreshes.",
+          "provider 内容由 mihomo 管理；daemon 只列出元数据并触发刷新。",
+        )}
         title="Provider"
       >
         {!providers || (providers.proxies.length === 0 && providers.rules.length === 0) ? (
-          <EmptyState title="没有 provider" hint="配置 proxy-providers 或 rule-providers 后会显示。" />
+          <EmptyState
+            title={t("No providers", "没有 provider")}
+            hint={t(
+              "Providers appear after configuring proxy-providers or rule-providers.",
+              "配置 proxy-providers 或 rule-providers 后会显示。",
+            )}
+          />
         ) : (
           <div className="table-wrap">
             <table className="data-table">
               <thead>
                 <tr>
-                  <th>类型</th>
-                  <th>名称</th>
+                  <th>{t("Type", "类型")}</th>
+                  <th>{t("Name", "名称")}</th>
                   <th>vehicle</th>
-                  <th>条目</th>
-                  <th>更新时间</th>
+                  <th>{t("Items", "条目")}</th>
+                  <th>{t("Updated", "更新时间")}</th>
                   <th />
                 </tr>
               </thead>
@@ -481,7 +562,7 @@ export function RuntimePage({
                         size="sm"
                         variant="secondary"
                       >
-                        刷新
+                        {t("Refresh", "刷新")}
                       </Button>
                     </td>
                   </tr>
@@ -493,14 +574,17 @@ export function RuntimePage({
       </Card>
 
       <Card
-        title="连接"
-        subtitle="关闭连接会直接作用于 mihomo；失败只影响该条操作。"
+        title={t("Connections", "连接")}
+        subtitle={t(
+          "Closing a connection acts on mihomo immediately; failures affect only that action.",
+          "关闭连接会直接作用于 mihomo；失败只影响该条操作。",
+        )}
         actions={
           <div className="button-row">
             <input
               className="input input-compact"
               onChange={(event) => setConnectionQuery(event.target.value)}
-              placeholder="搜索 host / rule / chain"
+              placeholder={t("Search host / rule / chain", "搜索 host / rule / chain")}
               value={connectionQuery}
             />
             <Button
@@ -508,7 +592,7 @@ export function RuntimePage({
               size="sm"
               variant={showClosed ? "primary" : "secondary"}
             >
-              历史 {closedConnections.length}
+              {t("History", "历史")} {closedConnections.length}
             </Button>
             <Button
               disabled={busy === "close-all" || activeConnections.length === 0}
@@ -516,22 +600,28 @@ export function RuntimePage({
               size="sm"
               variant="danger"
             >
-              关闭全部
+              {t("Close all", "关闭全部")}
             </Button>
           </div>
         }
       >
         {filteredConnections.length === 0 ? (
-          <EmptyState title="没有活动连接" hint="产生代理流量后会出现在这里。" />
+          <EmptyState
+            title={t("No active connections", "没有活动连接")}
+            hint={t(
+              "Connections appear here when proxy traffic starts.",
+              "产生代理流量后会出现在这里。",
+            )}
+          />
         ) : (
           <div className="table-wrap">
             <table className="data-table">
               <thead>
                 <tr>
-                  <th>目标</th>
-                  <th>链路</th>
-                  <th>规则</th>
-                  <th>流量</th>
+                  <th>{t("Destination", "目标")}</th>
+                  <th>{t("Chain", "链路")}</th>
+                  <th>{t("Rule", "规则")}</th>
+                  <th>{t("Traffic", "流量")}</th>
                   <th />
                 </tr>
               </thead>
@@ -564,7 +654,7 @@ export function RuntimePage({
                         onClick={() => void closeConnection(connection.id)}
                         size="sm"
                       >
-                        关闭
+                        {t("Close", "关闭")}
                       </Button>
                     </td>
                   </tr>
@@ -578,18 +668,21 @@ export function RuntimePage({
             <div className="section-divider" />
             {closedConnections.length === 0 ? (
               <EmptyState
-                title="没有连接历史"
-                hint="daemon 会在轮询快照时保留最近 200 条已关闭连接。"
+                title={t("No connection history", "没有连接历史")}
+                hint={t(
+                  "The daemon keeps the latest 200 closed connections from polled snapshots.",
+                  "daemon 会在轮询快照时保留最近 200 条已关闭连接。",
+                )}
               />
             ) : (
               <div className="table-wrap">
                 <table className="data-table">
                   <thead>
                     <tr>
-                      <th>目标</th>
-                      <th>链路</th>
-                      <th>规则</th>
-                      <th>流量</th>
+                      <th>{t("Destination", "目标")}</th>
+                      <th>{t("Chain", "链路")}</th>
+                      <th>{t("Rule", "规则")}</th>
+                      <th>{t("Traffic", "流量")}</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -634,14 +727,17 @@ export function RuntimePage({
       </Card>
 
       <Card
-        title="内核日志"
-        subtitle="通过 mihomo /logs WebSocket 转发；只保留本页面最近 300 条。"
+        title={t("Core logs", "内核日志")}
+        subtitle={t(
+          "Forwarded from the mihomo /logs WebSocket; only the latest 300 lines are kept on this page.",
+          "通过 mihomo /logs WebSocket 转发；只保留本页面最近 300 条。",
+        )}
         actions={
           <div className="button-row">
             <input
               className="input input-compact"
               onChange={(event) => setLogFilter(event.target.value)}
-              placeholder="过滤日志"
+              placeholder={t("Filter logs", "过滤日志")}
               value={logFilter}
             />
             <Button
@@ -649,10 +745,10 @@ export function RuntimePage({
               size="sm"
               variant={logsPaused ? "primary" : "secondary"}
             >
-              {logsPaused ? "继续" : "暂停"}
+              {logsPaused ? t("Resume", "继续") : t("Pause", "暂停")}
             </Button>
             <Button onClick={() => setLogs([])} size="sm" variant="secondary">
-              清空
+              {t("Clear", "清空")}
             </Button>
             <select
               className="input input-compact"
@@ -668,7 +764,13 @@ export function RuntimePage({
         }
       >
         {filteredLogs.length === 0 ? (
-          <EmptyState title="还没有日志" hint="mihomo 产生日志后会实时显示。" />
+          <EmptyState
+            title={t("No logs yet", "还没有日志")}
+            hint={t(
+              "mihomo logs appear here in real time.",
+              "mihomo 产生日志后会实时显示。",
+            )}
+          />
         ) : (
           <ul className="log-list">
             {filteredLogs

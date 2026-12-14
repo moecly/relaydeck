@@ -1,0 +1,17 @@
+Bundled mihomo attribution
+==========================
+
+RelayDeck release packages include a statically linked mihomo binary
+built from the Nixpkgs revision pinned in flake.lock:
+
+  https://github.com/MetaCubeX/mihomo
+  https://github.com/NixOS/nixpkgs
+
+The bundled binary is built with CGO disabled from the mihomo source
+revision pinned by the Nixpkgs input in flake.lock, then installed as
+share/relaydeck/core/mihomo. It is used only when no explicit or managed
+core takes precedence.
+
+mihomo is distributed under GPL-3.0. The full license text is in the
+LICENSE file next to this notice. RelayDeck's own source code remains MIT
+licensed.

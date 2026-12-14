@@ -5,6 +5,7 @@
 
 pub mod engine;
 pub mod fake;
+pub(crate) mod geo_bundle;
 pub mod mihomo;
 pub mod mihomo_service;
 

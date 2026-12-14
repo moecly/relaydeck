@@ -335,13 +335,13 @@ mod tests {
     fn restore_bundle_rolls_back_profiles_when_a_later_file_fails() {
         let (_root, store) = test_store();
         let mut config = AppConfig::default();
-        config.web.token = "seed-token".into();
+        config.web.port = 16170;
         store.save(&config).expect("save config");
         store.write_profile("a.yaml", "original-a").expect("seed a");
         std::fs::create_dir_all(store.paths().profile_path("z.yaml").expect("path"))
             .expect("block z with a directory");
         let mut restored = config.clone();
-        restored.web.token = "restored-token".into();
+        restored.web.port = 16171;
         let bundle = relaydeck_protocol::BackupBundle {
             version: 1,
             created_at: chrono::Utc::now(),
@@ -353,6 +353,6 @@ mod tests {
         };
         assert!(store.restore_bundle(&bundle).is_err());
         assert_eq!(store.read_profile("a.yaml").expect("read a"), "original-a");
-        assert_eq!(store.load().expect("load config").web.token, "seed-token");
+        assert_eq!(store.load().expect("load config").web.port, 16170);
     }
 }

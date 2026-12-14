@@ -19,11 +19,13 @@ use relaydeck_protocol::{
 use tokio::sync::{Mutex, RwLock, broadcast, watch};
 use uuid::Uuid;
 
+use crate::auth::AuthStore;
 use crate::server;
 
 pub struct Daemon {
     pub(crate) paths: Paths,
     pub(crate) store: ConfigStore,
+    pub(crate) auth: AuthStore,
     pub(crate) config: RwLock<AppConfig>,
     pub(crate) core: Mutex<Box<dyn CoreEngine>>,
     pub(crate) core_service: Option<MihomoServiceOptions>,
@@ -102,10 +104,6 @@ impl Daemon {
         let store = ConfigStore::new(paths.clone());
         let mut config = store.load_or_create()?;
         let mut changed = false;
-        if config.web.token.is_empty() {
-            config.web.token = Uuid::new_v4().to_string();
-            changed = true;
-        }
         if config.core.api_secret.is_empty() {
             config.core.api_secret = Uuid::new_v4().to_string();
             changed = true;
@@ -138,6 +136,7 @@ impl Daemon {
             },
         };
         let daemon = Arc::new(Self {
+            auth: AuthStore::load(paths.auth_file.clone())?,
             paths,
             store,
             config: RwLock::new(config),
@@ -244,6 +243,9 @@ impl Daemon {
 
     pub async fn shutdown(&self) {
         let _ = self.stop_core().await;
+        if let Err(error) = self.auth.flush().await {
+            tracing::warn!(%error, "failed to flush auth store during shutdown");
+        }
         self.emit("daemon.stopping", serde_json::json!({}));
         self.request_shutdown();
     }
@@ -393,14 +395,12 @@ impl Daemon {
             });
             restart_required.push("web.enabled".to_string());
         }
-        if incoming.web.token != current.web.token
-            || incoming.web.allowed_origins != current.web.allowed_origins
-        {
+        if incoming.web.allowed_origins != current.web.allowed_origins {
             effects.push(ConfigEffect {
-                field: "web.auth".to_string(),
+                field: "web.allowed_origins".to_string(),
                 effect: ConfigEffectKind::Immediate,
             });
-            applied.push("web.auth".to_string());
+            applied.push("web.allowed_origins".to_string());
         }
         if incoming.webdav != current.webdav {
             effects.push(ConfigEffect {
@@ -1606,6 +1606,7 @@ mod tests {
             Some(MihomoServiceOptions {
                 unit: "relaydeck-mihomo.service".to_string(),
                 binary: binary.clone(),
+                validate_binary: None,
             }),
         )
         .await
@@ -1664,7 +1665,6 @@ mod tests {
         assert_eq!(updated.config.network.mixed_port, 7899);
         let raw = daemon.raw_config().await;
         assert_eq!(raw.core.api_secret, original.core.api_secret);
-        assert_eq!(raw.web.token, original.web.token);
         assert_eq!(raw.webdav.password, original.webdav.password);
     }
 

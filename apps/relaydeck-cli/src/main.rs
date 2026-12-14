@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::{env, io};
 
 use anyhow::Context;
 use clap::{Args, CommandFactory, Parser, Subcommand};
@@ -7,8 +8,10 @@ use relaydeck_client::Client;
 use relaydeck_config::{ConfigStore, Paths};
 use relaydeck_daemon::MihomoServiceOptions;
 use relaydeck_helper::{HelperClient, HelperRequest};
+use relaydeck_i18n::{I18n, Language};
 use relaydeck_protocol::{
-    AppConfig, ConfigUpdateResult, CoreInstallRequest, CoreRollbackRequest, CoreStatus,
+    AppConfig, AuthPasswordChangeRequest, AuthRevokeRequest, AuthSessions, AuthSetupRequest,
+    AuthStatus, ConfigUpdateResult, CoreInstallRequest, CoreRollbackRequest, CoreStatus,
     CoreUpdateStatus, DaemonStatus, GeoStatus, GeoUpdateResult, ProfileCreateRequest,
     ProfileImportRequest, ProfileImportResult, ProfileKind, ProfileUpdateRequest, RenderRequest,
     RenderResult, Rule, RulesUpdateRequest, RuntimeCloseResult, RuntimeConnections,
@@ -32,6 +35,10 @@ struct Cli {
     #[arg(long, global = true)]
     json: bool,
 
+    /// Interface language: en or zh-CN (default: en).
+    #[arg(long, env = "RELAYDECK_LANG", global = true, value_name = "LANG")]
+    lang: Option<String>,
+
     #[command(subcommand)]
     command: Command,
 }
@@ -52,6 +59,8 @@ enum Command {
     Proxy(ToggleArgs),
     Geo(GeoArgs),
     Webdav(WebdavArgs),
+    /// Manage the HTTP control-plane password and device sessions.
+    Auth(AuthArgs),
     Update(UpdateArgs),
     Helper,
     Service(ServiceArgs),
@@ -75,6 +84,14 @@ struct DaemonArgs {
     /// mihomo binary executed by the core service unit.
     #[arg(long, env = "RELAYDECK_CORE_SERVICE_BINARY", requires = "core_service")]
     core_service_binary: Option<PathBuf>,
+
+    /// Unwrapped mihomo binary used for config validation.
+    #[arg(
+        long,
+        env = "RELAYDECK_CORE_SERVICE_VALIDATE_BINARY",
+        requires = "core_service"
+    )]
+    core_service_validate_binary: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]
@@ -366,9 +383,29 @@ struct WebArgs {
     command: WebCommand,
 }
 
+#[derive(Debug, Args)]
+struct AuthArgs {
+    #[command(subcommand)]
+    command: AuthCommand,
+}
+
+#[derive(Debug, Subcommand)]
+enum AuthCommand {
+    /// Show whether a password is configured.
+    Status,
+    /// Create the first password.
+    Setup,
+    /// Change the password; all other device sessions are revoked.
+    ChangePassword,
+    /// List active device sessions.
+    Sessions,
+    /// Revoke one device session by ID.
+    Revoke { id: String },
+}
+
 #[derive(Debug, Subcommand)]
 enum WebCommand {
-    Token,
+    Status,
     Url,
 }
 
@@ -380,6 +417,12 @@ async fn main() -> anyhow::Result<()> {
         )
         .init();
     let cli = Cli::parse();
+    let language = match cli.lang.as_deref() {
+        Some(value) => Language::parse(value)
+            .ok_or_else(|| anyhow::anyhow!("unsupported language {value}; use en or zh-CN"))?,
+        None => Language::from_env(),
+    };
+    let i18n = I18n::new(language);
     if let Command::Completions { shell } = &cli.command {
         let mut command = Cli::command();
         generate(*shell, &mut command, "relaydeck", &mut std::io::stdout());
@@ -395,7 +438,11 @@ async fn main() -> anyhow::Result<()> {
                 candidate.exists().then_some(candidate)
             });
             let core_service = match (args.core_service, args.core_service_binary) {
-                (Some(unit), Some(binary)) => Some(MihomoServiceOptions { unit, binary }),
+                (Some(unit), Some(binary)) => Some(MihomoServiceOptions {
+                    unit,
+                    binary,
+                    validate_binary: args.core_service_validate_binary,
+                }),
                 (None, None) => None,
                 _ => unreachable!("clap requires both core service arguments"),
             };
@@ -412,7 +459,7 @@ async fn main() -> anyhow::Result<()> {
         }
         Command::Status => {
             let status = client.status().await?;
-            print_status(cli.json, &status)?;
+            print_status(cli.json, &i18n, &status)?;
         }
         Command::Config(args) => match args.command {
             ConfigCommand::Get => {
@@ -460,7 +507,13 @@ async fn main() -> anyhow::Result<()> {
                     && dns_nameserver.is_none()
                     && geo_enabled.is_none()
                 {
-                    anyhow::bail!("config set requires at least one field flag");
+                    anyhow::bail!(
+                        "{}",
+                        i18n.text(
+                            "config set requires at least one field flag",
+                            "config set 至少需要一个字段参数"
+                        )
+                    );
                 }
                 let mut config: AppConfig = client.call(method::CONFIG_GET, &Value::Null).await?;
                 if let Some(value) = mixed_port {
@@ -512,32 +565,38 @@ async fn main() -> anyhow::Result<()> {
                 if cli.json {
                     print_json(true, &result)?;
                 } else {
+                    let applied = if result.applied.is_empty() {
+                        "-".to_string()
+                    } else {
+                        result.applied.join(", ")
+                    };
+                    let restart = if result.restart_required.is_empty() {
+                        "-".to_string()
+                    } else {
+                        result.restart_required.join(", ")
+                    };
                     println!(
-                        "configuration saved; applied: {}; restart required: {}",
-                        if result.applied.is_empty() {
-                            "-".to_string()
-                        } else {
-                            result.applied.join(", ")
-                        },
-                        if result.restart_required.is_empty() {
-                            "-".to_string()
-                        } else {
-                            result.restart_required.join(", ")
-                        }
+                        "{}",
+                        i18n.render(
+                            "configuration saved; applied: {}; restart required: {}",
+                            "配置已保存；已应用：{}；需要重启：{}",
+                            &[&applied, &restart]
+                        )
                     );
                 }
             }
         },
-        Command::Profile(args) => handle_profile(&client, cli.json, args).await?,
-        Command::Subscription(args) => handle_subscription(&client, cli.json, args).await?,
-        Command::Rules(args) => handle_rules(&client, cli.json, args).await?,
-        Command::Core(args) => handle_core(&client, cli.json, args).await?,
-        Command::Runtime(args) => handle_runtime(&client, cli.json, args).await?,
-        Command::Tun(args) => handle_tun(&client, cli.json, args).await?,
-        Command::Proxy(args) => handle_proxy(&client, cli.json, args).await?,
-        Command::Geo(args) => handle_geo(&client, cli.json, args).await?,
-        Command::Webdav(args) => handle_webdav(&client, cli.json, args).await?,
-        Command::Update(args) => handle_update(&client, cli.json, args).await?,
+        Command::Profile(args) => handle_profile(&client, cli.json, &i18n, args).await?,
+        Command::Subscription(args) => handle_subscription(&client, cli.json, &i18n, args).await?,
+        Command::Rules(args) => handle_rules(&client, cli.json, &i18n, args).await?,
+        Command::Core(args) => handle_core(&client, cli.json, &i18n, args).await?,
+        Command::Runtime(args) => handle_runtime(&client, cli.json, &i18n, args).await?,
+        Command::Tun(args) => handle_tun(&client, cli.json, &i18n, args).await?,
+        Command::Proxy(args) => handle_proxy(&client, cli.json, &i18n, args).await?,
+        Command::Geo(args) => handle_geo(&client, cli.json, &i18n, args).await?,
+        Command::Webdav(args) => handle_webdav(&client, cli.json, &i18n, args).await?,
+        Command::Auth(args) => handle_auth(&client, cli.json, &i18n, args).await?,
+        Command::Update(args) => handle_update(&client, cli.json, &i18n, args).await?,
         Command::Helper => {
             let helper = relaydeck_helper::HelperClient::new(&paths.helper_socket)
                 .call(&HelperRequest::Status)
@@ -545,30 +604,31 @@ async fn main() -> anyhow::Result<()> {
                 .map_err(|error| anyhow::anyhow!(error))?;
             print_json(cli.json, &helper)?;
         }
-        Command::Service(args) => handle_service(&paths, cli.json, args).await?,
+        Command::Service(args) => handle_service(&paths, cli.json, &i18n, args).await?,
         Command::Web(args) => {
             let store = ConfigStore::new(paths.clone());
             let config = store.load_or_create()?;
             let url = format!("http://{}:{}", config.web.bind, config.web.port);
-            let bootstrap_url = format!("{url}/#token={}", fragment_encode(&config.web.token));
             match args.command {
-                WebCommand::Token => {
+                WebCommand::Status => {
                     if cli.json {
                         println!(
                             "{}",
                             serde_json::to_string_pretty(&serde_json::json!({
-                                "token": config.web.token,
                                 "url": url,
-                                "bootstrap_url": bootstrap_url,
+                                "enabled": config.web.enabled,
+                                "bind": config.web.bind,
+                                "port": config.web.port,
                             }))?
                         );
                     } else {
-                        println!("URL:   {url}");
-                        println!("Token: {}", config.web.token);
-                        println!("Login: {bootstrap_url}");
+                        println!("URL:     {url}");
+                        println!("Enabled: {}", config.web.enabled);
+                        println!("Bind:    {}", config.web.bind);
+                        println!("Port:    {}", config.web.port);
                     }
                 }
-                WebCommand::Url => println!("{bootstrap_url}"),
+                WebCommand::Url => println!("{url}"),
             }
         }
         Command::Completions { .. } => unreachable!("completions handled before daemon paths"),
@@ -576,7 +636,12 @@ async fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn handle_profile(client: &Client, json: bool, args: ProfileArgs) -> anyhow::Result<()> {
+async fn handle_profile(
+    client: &Client,
+    json: bool,
+    i18n: &I18n,
+    args: ProfileArgs,
+) -> anyhow::Result<()> {
     match args.command {
         ProfileCommand::List => {
             let profiles: Value = client.call(method::PROFILES_LIST, &Value::Null).await?;
@@ -614,13 +679,13 @@ async fn handle_profile(client: &Client, json: bool, args: ProfileArgs) -> anyho
             client
                 .call::<Value, _>(method::PROFILE_SELECT, &serde_json::json!({"id": id}))
                 .await?;
-            println!("selected {id}");
+            println!("{} {id}", i18n.text("selected", "已选择"));
         }
         ProfileCommand::Delete { id } => {
             client
                 .call::<Value, _>(method::PROFILE_DELETE, &serde_json::json!({"id": id}))
                 .await?;
-            println!("deleted {id}");
+            println!("{} {id}", i18n.text("deleted", "已删除"));
         }
         ProfileCommand::Content { id } => {
             let content: Value = client
@@ -646,7 +711,13 @@ async fn handle_profile(client: &Client, json: bool, args: ProfileArgs) -> anyho
             auto_update,
         } => {
             if name.is_none() && url.is_none() && interval.is_none() && auto_update.is_none() {
-                anyhow::bail!("profile update requires at least one field flag");
+                anyhow::bail!(
+                    "{}",
+                    i18n.text(
+                        "profile update requires at least one field flag",
+                        "profile update 至少需要一个字段参数"
+                    )
+                );
             }
             let profile: Value = client
                 .call(
@@ -685,16 +756,26 @@ async fn handle_profile(client: &Client, json: bool, args: ProfileArgs) -> anyho
                 print_json(true, &result)?;
             } else {
                 println!(
-                    "imported {} ({} bytes){}",
-                    result.profile.name,
-                    result.update.bytes,
-                    if result.selected { "; selected" } else { "" }
+                    "{}",
+                    i18n.render(
+                        "imported {} ({} bytes){}",
+                        "已导入 {}（{} 字节）{}",
+                        &[
+                            &result.profile.name,
+                            &result.update.bytes.to_string(),
+                            if result.selected {
+                                i18n.text("; selected", "；已选中")
+                            } else {
+                                ""
+                            },
+                        ]
+                    )
                 );
                 if result.core_started {
-                    println!("core started");
+                    println!("{}", i18n.text("core started", "内核已启动"));
                 }
                 for warning in &result.warnings {
-                    println!("warning: {warning}");
+                    println!("{} {warning}", i18n.text("warning:", "警告："));
                 }
             }
         }
@@ -705,6 +786,7 @@ async fn handle_profile(client: &Client, json: bool, args: ProfileArgs) -> anyho
 async fn handle_subscription(
     client: &Client,
     json: bool,
+    _i18n: &I18n,
     args: SubscriptionArgs,
 ) -> anyhow::Result<()> {
     match args.command {
@@ -725,7 +807,12 @@ async fn handle_subscription(
     Ok(())
 }
 
-async fn handle_rules(client: &Client, json: bool, args: RulesArgs) -> anyhow::Result<()> {
+async fn handle_rules(
+    client: &Client,
+    json: bool,
+    i18n: &I18n,
+    args: RulesArgs,
+) -> anyhow::Result<()> {
     match args.command {
         RulesCommand::List => {
             let rules: Value = client.call(method::RULES_GET, &Value::Null).await?;
@@ -733,8 +820,12 @@ async fn handle_rules(client: &Client, json: bool, args: RulesArgs) -> anyhow::R
         }
         RulesCommand::Set { file } => {
             let content = std::fs::read_to_string(file)?;
-            let rules: Vec<Rule> = serde_yaml_ng::from_str(&content)
-                .context("rules file must be a JSON or YAML array")?;
+            let rules: Vec<Rule> = serde_yaml_ng::from_str(&content).with_context(|| {
+                i18n.text(
+                    "rules file must be a JSON or YAML array",
+                    "规则文件必须是 JSON 或 YAML 数组",
+                )
+            })?;
             let result: Value = client
                 .call(method::RULES_UPDATE, &RulesUpdateRequest { rules })
                 .await?;
@@ -744,38 +835,47 @@ async fn handle_rules(client: &Client, json: bool, args: RulesArgs) -> anyhow::R
     Ok(())
 }
 
-async fn handle_core(client: &Client, json: bool, args: CoreArgs) -> anyhow::Result<()> {
+async fn handle_core(
+    client: &Client,
+    json: bool,
+    i18n: &I18n,
+    args: CoreArgs,
+) -> anyhow::Result<()> {
     match args.command {
-        CoreCommand::Start => print_core_status(client, json, method::CORE_START, "start").await?,
-        CoreCommand::Stop => print_core_status(client, json, method::CORE_STOP, "stop").await?,
+        CoreCommand::Start => {
+            print_core_status(client, json, i18n, method::CORE_START, "start").await?
+        }
+        CoreCommand::Stop => {
+            print_core_status(client, json, i18n, method::CORE_STOP, "stop").await?
+        }
         CoreCommand::Reload => {
-            print_core_status(client, json, method::CORE_RELOAD, "reload").await?
+            print_core_status(client, json, i18n, method::CORE_RELOAD, "reload").await?
         }
         CoreCommand::Status => {
-            print_core_status(client, json, method::CORE_STATUS, "status").await?
+            print_core_status(client, json, i18n, method::CORE_STATUS, "status").await?
         }
         CoreCommand::Check => {
             let status: CoreUpdateStatus =
                 client.call(method::CORE_UPDATE_CHECK, &Value::Null).await?;
-            print_core_update(json, "check", &status)?;
+            print_core_update(json, i18n, "check", &status)?;
         }
         CoreCommand::UpdateStatus => {
             let status: CoreUpdateStatus = client
                 .call(method::CORE_UPDATE_STATUS, &Value::Null)
                 .await?;
-            print_core_update(json, "status", &status)?;
+            print_core_update(json, i18n, "status", &status)?;
         }
         CoreCommand::Install { version, force } => {
             let status: CoreUpdateStatus = client
                 .call(method::CORE_INSTALL, &CoreInstallRequest { version, force })
                 .await?;
-            print_core_update(json, "install", &status)?;
+            print_core_update(json, i18n, "install", &status)?;
         }
         CoreCommand::Rollback { version } => {
             let status: CoreUpdateStatus = client
                 .call(method::CORE_ROLLBACK, &CoreRollbackRequest { version })
                 .await?;
-            print_core_update(json, "rollback", &status)?;
+            print_core_update(json, i18n, "rollback", &status)?;
         }
     }
     Ok(())
@@ -784,6 +884,7 @@ async fn handle_core(client: &Client, json: bool, args: CoreArgs) -> anyhow::Res
 async fn print_core_status(
     client: &Client,
     json: bool,
+    i18n: &I18n,
     method: &str,
     label: &str,
 ) -> anyhow::Result<()> {
@@ -791,12 +892,24 @@ async fn print_core_status(
     if json {
         print_json(true, &status)?;
     } else {
+        let label = match label {
+            "start" => i18n.text("start", "启动"),
+            "stop" => i18n.text("stop", "停止"),
+            "reload" => i18n.text("reload", "重载"),
+            "status" => i18n.text("status", "状态"),
+            _ => label,
+        };
         println!("{label}: {:?} {}", status.state, status.message);
     }
     Ok(())
 }
 
-fn print_core_update(json: bool, label: &str, status: &CoreUpdateStatus) -> anyhow::Result<()> {
+fn print_core_update(
+    json: bool,
+    i18n: &I18n,
+    label: &str,
+    status: &CoreUpdateStatus,
+) -> anyhow::Result<()> {
     if json {
         return print_json(true, status);
     }
@@ -808,12 +921,17 @@ fn print_core_update(json: bool, label: &str, status: &CoreUpdateStatus) -> anyh
         status.available_version.as_deref().unwrap_or("-")
     );
     if let Some(error) = &status.error {
-        println!("error: {error}");
+        println!("{} {error}", i18n.text("error:", "错误："));
     }
     Ok(())
 }
 
-async fn handle_runtime(client: &Client, json: bool, args: RuntimeArgs) -> anyhow::Result<()> {
+async fn handle_runtime(
+    client: &Client,
+    json: bool,
+    i18n: &I18n,
+    args: RuntimeArgs,
+) -> anyhow::Result<()> {
     match args.command {
         RuntimeCommand::Health => {
             let health: RuntimeHealth = client.call(method::RUNTIME_HEALTH, &Value::Null).await?;
@@ -821,14 +939,27 @@ async fn handle_runtime(client: &Client, json: bool, args: RuntimeArgs) -> anyho
                 print_json(true, &health)?;
             } else if health.ready {
                 println!(
-                    "controller ready: mode={} version={}",
-                    health.mode.as_deref().unwrap_or("-"),
-                    health.version.as_deref().unwrap_or("-")
+                    "{}",
+                    i18n.render(
+                        "controller ready: mode={} version={}",
+                        "控制器就绪：模式={} 版本={}",
+                        &[
+                            health.mode.as_deref().unwrap_or("-"),
+                            health.version.as_deref().unwrap_or("-"),
+                        ]
+                    )
                 );
             } else {
                 println!(
-                    "controller unavailable: {}",
-                    health.error.as_deref().unwrap_or("unknown error")
+                    "{}",
+                    i18n.render(
+                        "controller unavailable: {}",
+                        "控制器不可用：{}",
+                        &[health
+                            .error
+                            .as_deref()
+                            .unwrap_or(i18n.text("unknown error", "未知错误"))]
+                    )
                 );
             }
         }
@@ -843,9 +974,12 @@ async fn handle_runtime(client: &Client, json: bool, args: RuntimeArgs) -> anyho
                 print_json(true, &proxies)?;
             } else {
                 println!(
-                    "mode: {}  version: {}",
-                    proxies.mode,
-                    proxies.version.as_deref().unwrap_or("-")
+                    "{}",
+                    i18n.render(
+                        "mode: {}  version: {}",
+                        "模式：{}  版本：{}",
+                        &[&proxies.mode, proxies.version.as_deref().unwrap_or("-")]
+                    )
                 );
                 for group in &proxies.groups {
                     if group.hidden {
@@ -894,17 +1028,36 @@ async fn handle_runtime(client: &Client, json: bool, args: RuntimeArgs) -> anyho
                 print_json(true, &result)?;
             } else {
                 println!(
-                    "selected {group} -> {name}{}{}",
-                    result
-                        .followed_group
-                        .as_deref()
-                        .map(|parent| format!("; followed parent {parent}"))
-                        .unwrap_or_default(),
-                    if result.closed_connections > 0 {
-                        format!("; closed {} stale connections", result.closed_connections)
-                    } else {
-                        String::new()
-                    }
+                    "{}",
+                    i18n.render(
+                        "selected {} -> {}{}{}",
+                        "已选择 {} -> {}{}{}",
+                        &[
+                            &group,
+                            &name,
+                            result
+                                .followed_group
+                                .as_deref()
+                                .map(|parent| {
+                                    format!(
+                                        "{} {parent}",
+                                        i18n.text("; followed parent", "；已跟随父组")
+                                    )
+                                })
+                                .unwrap_or_default()
+                                .as_str(),
+                            if result.closed_connections > 0 {
+                                format!(
+                                    "{} {}",
+                                    i18n.text("; closed stale connections:", "；已关闭旧连接："),
+                                    result.closed_connections
+                                )
+                            } else {
+                                String::new()
+                            }
+                            .as_str(),
+                        ]
+                    )
                 );
             }
         }
@@ -919,7 +1072,7 @@ async fn handle_runtime(client: &Client, json: bool, args: RuntimeArgs) -> anyho
             if json {
                 print_json(true, &mode)?;
             } else {
-                println!("mode: {}", mode.mode);
+                println!("{} {}", i18n.text("mode:", "模式："), mode.mode);
             }
         }
         RuntimeCommand::Connections => {
@@ -930,10 +1083,16 @@ async fn handle_runtime(client: &Client, json: bool, args: RuntimeArgs) -> anyho
                 print_json(true, &connections)?;
             } else {
                 println!(
-                    "{} connections  down={}  up={}",
-                    connections.connections.len(),
-                    connections.download_total,
-                    connections.upload_total
+                    "{}",
+                    i18n.render(
+                        "{} connections  down={}  up={}",
+                        "{} 条连接  下行={}  上行={}",
+                        &[
+                            &connections.connections.len().to_string(),
+                            &connections.download_total.to_string(),
+                            &connections.upload_total.to_string(),
+                        ]
+                    )
                 );
                 for connection in &connections.connections {
                     println!(
@@ -962,7 +1121,7 @@ async fn handle_runtime(client: &Client, json: bool, args: RuntimeArgs) -> anyho
             if json {
                 print_json(true, &result)?;
             } else {
-                println!("closed {}", result.closed);
+                println!("{} {}", i18n.text("closed", "已关闭"), result.closed);
             }
         }
         RuntimeCommand::Delay {
@@ -985,12 +1144,19 @@ async fn handle_runtime(client: &Client, json: bool, args: RuntimeArgs) -> anyho
             if json {
                 print_json(true, &result)?;
             } else if let Some(error) = &result.error {
-                println!("{}: failed: {error}", result.name);
+                println!(
+                    "{}: {} {error}",
+                    result.name,
+                    i18n.text("failed:", "失败：")
+                );
             } else {
                 println!("{}: {} ms", result.name, result.delay);
             }
             if let Some(error) = result.error {
-                anyhow::bail!("delay test failed: {error}");
+                anyhow::bail!(
+                    "{} {error}",
+                    i18n.text("delay test failed:", "延迟测试失败：")
+                );
             }
         }
         RuntimeCommand::Providers => {
@@ -1024,7 +1190,7 @@ async fn handle_runtime(client: &Client, json: bool, args: RuntimeArgs) -> anyho
     Ok(())
 }
 
-async fn handle_tun(client: &Client, json: bool, args: TunArgs) -> anyhow::Result<()> {
+async fn handle_tun(client: &Client, json: bool, i18n: &I18n, args: TunArgs) -> anyhow::Result<()> {
     match args.command {
         TunCommand::Status => {
             let status: Value = client.call(method::TUN_GET, &Value::Null).await?;
@@ -1075,27 +1241,47 @@ async fn handle_tun(client: &Client, json: bool, args: TunArgs) -> anyhow::Resul
             }
             if apply {
                 if status.root || (status.cap_net_admin && status.cap_net_raw) {
-                    println!("TUN capabilities are already available");
+                    println!(
+                        "{}",
+                        i18n.text("TUN capabilities are already available", "TUN 能力已可用")
+                    );
                     return Ok(());
                 }
                 let Some(command) = status.command.as_deref() else {
                     anyhow::bail!(
-                        "TUN capabilities are managed by the deployment; fix myRelayDeck.tun / security.wrappers.mihomo"
+                        "{}",
+                        i18n.text(
+                            "TUN capabilities are managed by the deployment; fix myRelayDeck.tun / security.wrappers.mihomo",
+                            "TUN 能力由部署管理；请修复 myRelayDeck.tun / security.wrappers.mihomo"
+                        )
                     );
                 };
-                let binary = status
-                    .binary
-                    .as_deref()
-                    .ok_or_else(|| anyhow::anyhow!("mihomo binary is not installed"))?;
+                let binary = status.binary.as_deref().ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "{}",
+                        i18n.text("mihomo binary is not installed", "mihomo 二进制未安装")
+                    )
+                })?;
                 if !command.contains(binary) {
-                    anyhow::bail!("refusing to apply an unexpected TUN command: {command}");
+                    anyhow::bail!(
+                        "{} {command}",
+                        i18n.text(
+                            "refusing to apply an unexpected TUN command:",
+                            "拒绝执行非预期的 TUN 命令："
+                        )
+                    );
                 }
                 let exit = std::process::Command::new("sudo")
                     .args(["setcap", "cap_net_admin,cap_net_raw+ep", binary])
                     .status()
-                    .context("failed to run sudo setcap")?;
+                    .with_context(|| {
+                        i18n.text("failed to run sudo setcap", "执行 sudo setcap 失败")
+                    })?;
                 if !exit.success() {
-                    anyhow::bail!("sudo setcap exited with {exit}");
+                    anyhow::bail!(
+                        "{} {exit}",
+                        i18n.text("sudo setcap exited with", "sudo setcap 退出码：")
+                    );
                 }
                 let status: TunPermissionStatus = client
                     .call(method::CORE_TUN_PERMISSION, &Value::Null)
@@ -1107,36 +1293,48 @@ async fn handle_tun(client: &Client, json: bool, args: TunArgs) -> anyhow::Resul
     Ok(())
 }
 
-async fn handle_geo(client: &Client, json: bool, args: GeoArgs) -> anyhow::Result<()> {
+async fn handle_geo(client: &Client, json: bool, i18n: &I18n, args: GeoArgs) -> anyhow::Result<()> {
     match args.command {
         GeoCommand::Status => {
             let status: GeoStatus = client.call(method::GEO_STATUS, &Value::Null).await?;
-            print_geo(json, &status)?;
+            print_geo(json, i18n, &status)?;
         }
         GeoCommand::Update => {
             let result: GeoUpdateResult = client.call(method::GEO_UPDATE, &Value::Null).await?;
             if json {
                 print_json(true, &result)?;
             } else {
-                println!("updated: {}", result.updated.join(", "));
-                print_geo(false, &result.status)?;
+                println!(
+                    "{} {}",
+                    i18n.text("updated:", "已更新："),
+                    result.updated.join(", ")
+                );
+                print_geo(false, i18n, &result.status)?;
             }
         }
         GeoCommand::Rollback => {
             let status: GeoStatus = client.call(method::GEO_ROLLBACK, &Value::Null).await?;
-            print_geo(json, &status)?;
+            print_geo(json, i18n, &status)?;
         }
     }
     Ok(())
 }
 
-fn print_geo(json: bool, status: &GeoStatus) -> anyhow::Result<()> {
+fn print_geo(json: bool, i18n: &I18n, status: &GeoStatus) -> anyhow::Result<()> {
     if json {
         return print_json(true, status);
     }
     println!(
-        "enabled={} ready={} {}",
-        status.enabled, status.all_present, status.message
+        "{}",
+        i18n.render(
+            "enabled={} ready={} {}",
+            "启用={} 就绪={} {}",
+            &[
+                &status.enabled.to_string(),
+                &status.all_present.to_string(),
+                &status.message,
+            ]
+        )
     );
     for file in &status.files {
         println!(
@@ -1147,7 +1345,12 @@ fn print_geo(json: bool, status: &GeoStatus) -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn handle_proxy(client: &Client, json: bool, args: ToggleArgs) -> anyhow::Result<()> {
+async fn handle_proxy(
+    client: &Client,
+    json: bool,
+    _i18n: &I18n,
+    args: ToggleArgs,
+) -> anyhow::Result<()> {
     match args.command {
         ToggleCommand::Status => {
             let status: Value = client.call(method::SYSTEM_PROXY_GET, &Value::Null).await?;
@@ -1181,7 +1384,12 @@ async fn handle_proxy(client: &Client, json: bool, args: ToggleArgs) -> anyhow::
     Ok(())
 }
 
-async fn handle_webdav(client: &Client, json: bool, args: WebdavArgs) -> anyhow::Result<()> {
+async fn handle_webdav(
+    client: &Client,
+    json: bool,
+    _i18n: &I18n,
+    args: WebdavArgs,
+) -> anyhow::Result<()> {
     match args.command {
         WebdavCommand::Status => {
             let status: Value = client.call(method::WEBDAV_GET, &Value::Null).await?;
@@ -1203,29 +1411,165 @@ async fn handle_webdav(client: &Client, json: bool, args: WebdavArgs) -> anyhow:
     Ok(())
 }
 
-async fn handle_update(client: &Client, json: bool, args: UpdateArgs) -> anyhow::Result<()> {
+async fn handle_auth(
+    client: &Client,
+    json: bool,
+    i18n: &I18n,
+    args: AuthArgs,
+) -> anyhow::Result<()> {
+    match args.command {
+        AuthCommand::Status => {
+            let status: AuthStatus = client.call(method::AUTH_STATUS, &Value::Null).await?;
+            if json {
+                print_json(true, &status)?;
+            } else {
+                println!(
+                    "{} {}",
+                    i18n.text("password configured:", "密码已配置："),
+                    status.configured
+                );
+            }
+        }
+        AuthCommand::Setup => {
+            let password = read_password(i18n, i18n.text("Password: ", "密码："))?;
+            let confirmation = read_password(i18n, i18n.text("Confirm password: ", "确认密码："))?;
+            if password != confirmation {
+                anyhow::bail!(
+                    "{}",
+                    i18n.text("passwords do not match", "两次输入的密码不一致")
+                );
+            }
+            let request = AuthSetupRequest {
+                password,
+                device_name: None,
+            };
+            let status: AuthStatus = client.call(method::AUTH_SETUP, &request).await?;
+            if json {
+                print_json(true, &status)?;
+            } else {
+                println!("{}", i18n.text("password configured", "密码已配置"));
+            }
+        }
+        AuthCommand::ChangePassword => {
+            let current_password = read_named_password(
+                i18n,
+                i18n.text("Current password: ", "当前密码："),
+                "RELAYDECK_CURRENT_PASSWORD",
+            )?;
+            let new_password = read_named_password(
+                i18n,
+                i18n.text("New password: ", "新密码："),
+                "RELAYDECK_NEW_PASSWORD",
+            )?;
+            let confirmation =
+                read_password(i18n, i18n.text("Confirm new password: ", "确认新密码："))?;
+            if new_password != confirmation {
+                anyhow::bail!(
+                    "{}",
+                    i18n.text("passwords do not match", "两次输入的密码不一致")
+                );
+            }
+            let request = AuthPasswordChangeRequest {
+                current_password,
+                new_password,
+            };
+            let status: AuthStatus = client.call(method::AUTH_CHANGE_PASSWORD, &request).await?;
+            if json {
+                print_json(true, &status)?;
+            } else {
+                println!(
+                    "{}",
+                    i18n.text(
+                        "password changed; other device sessions were revoked",
+                        "密码已修改；其他设备会话已撤销"
+                    )
+                );
+            }
+        }
+        AuthCommand::Sessions => {
+            let sessions: AuthSessions = client.call(method::AUTH_SESSIONS, &Value::Null).await?;
+            if json {
+                print_json(true, &sessions)?;
+            } else if sessions.sessions.is_empty() {
+                println!(
+                    "{}",
+                    i18n.text("no active device sessions", "没有活动的设备会话")
+                );
+            } else {
+                for session in sessions.sessions {
+                    println!(
+                        "{}  {}  {} {}  {} {}{}",
+                        session.id,
+                        session.device_name,
+                        i18n.text("last seen", "最后活跃"),
+                        session.last_seen_at.to_rfc3339(),
+                        i18n.text("expires", "到期"),
+                        session.expires_at.to_rfc3339(),
+                        if session.current {
+                            i18n.text("  [current]", "  [当前]")
+                        } else {
+                            ""
+                        }
+                    );
+                }
+            }
+        }
+        AuthCommand::Revoke { id } => {
+            let request = AuthRevokeRequest { id };
+            let result: relaydeck_protocol::AuthRevokeResult =
+                client.call(method::AUTH_SESSION_REVOKE, &request).await?;
+            if json {
+                print_json(true, &result)?;
+            } else {
+                println!(
+                    "{}",
+                    i18n.render(
+                        "revoked {} device session(s)",
+                        "已撤销 {} 个设备会话",
+                        &[&result.revoked.to_string()]
+                    )
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn handle_update(
+    client: &Client,
+    json: bool,
+    i18n: &I18n,
+    args: UpdateArgs,
+) -> anyhow::Result<()> {
     let (method, label) = match args.command {
-        UpdateCommand::Status => (method::UPDATE_STATUS, "status"),
-        UpdateCommand::Check => (method::UPDATE_CHECK, "check"),
-        UpdateCommand::Apply => (method::UPDATE_APPLY, "apply"),
-        UpdateCommand::Install => (method::UPDATE_INSTALL, "install"),
-        UpdateCommand::Rollback => (method::UPDATE_ROLLBACK, "rollback"),
+        UpdateCommand::Status => (method::UPDATE_STATUS, i18n.text("status", "状态")),
+        UpdateCommand::Check => (method::UPDATE_CHECK, i18n.text("check", "检查")),
+        UpdateCommand::Apply => (method::UPDATE_APPLY, i18n.text("apply", "应用")),
+        UpdateCommand::Install => (method::UPDATE_INSTALL, i18n.text("install", "安装")),
+        UpdateCommand::Rollback => (method::UPDATE_ROLLBACK, i18n.text("rollback", "回滚")),
     };
     let status: UpdateStatus = client.call(method, &Value::Null).await?;
     if json {
         print_json(true, &status)?;
     } else {
         println!(
-            "{label}: {:?} current={} available={}",
+            "{label}: {:?} {}={} {}={}",
             status.state,
+            i18n.text("current", "当前"),
             status.current_version,
+            i18n.text("available", "可用"),
             status.available_version.unwrap_or_else(|| "-".to_string())
         );
     }
     Ok(())
 }
 
-async fn handle_service(paths: &Paths, json: bool, args: ServiceArgs) -> anyhow::Result<()> {
+async fn handle_service(
+    paths: &Paths,
+    json: bool,
+    _i18n: &I18n,
+    args: ServiceArgs,
+) -> anyhow::Result<()> {
     let client = HelperClient::new(&paths.helper_socket);
     let request = match args.command {
         ServiceCommand::Install => {
@@ -1269,31 +1613,70 @@ fn print_json<T: serde::Serialize>(_json: bool, value: &T) -> anyhow::Result<()>
     Ok(())
 }
 
-fn fragment_encode(value: &str) -> String {
-    let mut encoded = String::new();
-    for byte in value.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                encoded.push(byte as char);
-            }
-            _ => encoded.push_str(&format!("%{byte:02X}")),
-        }
+fn read_named_password(
+    i18n: &I18n,
+    prompt: &'static str,
+    environment: &str,
+) -> anyhow::Result<String> {
+    if let Ok(password) = env::var(environment)
+        && !password.is_empty()
+    {
+        return Ok(password);
     }
-    encoded
+    read_password(i18n, prompt)
 }
 
-fn print_status(json: bool, status: &DaemonStatus) -> anyhow::Result<()> {
+fn read_password(i18n: &I18n, prompt: &'static str) -> anyhow::Result<String> {
+    use std::io::Write;
+
+    if let Ok(password) = env::var("RELAYDECK_PASSWORD")
+        && !password.is_empty()
+    {
+        return Ok(password);
+    }
+    eprint!("{prompt}");
+    io::stderr().flush()?;
+    let mut line = String::new();
+    io::stdin().read_line(&mut line)?;
+    let password = line.trim_end_matches(['\r', '\n']).to_string();
+    if password.is_empty() {
+        anyhow::bail!("{}", i18n.text("password cannot be empty", "密码不能为空"));
+    }
+    Ok(password)
+}
+
+fn print_status(json: bool, i18n: &I18n, status: &DaemonStatus) -> anyhow::Result<()> {
     if json {
         return print_json(true, status);
     }
     println!("RelayDeck {} (pid {})", status.daemon_version, status.pid);
-    println!("uptime: {}s", status.uptime_secs);
-    println!("core:   {:?} {}", status.core.state, status.core.message);
-    println!("socket: {}", status.socket_path);
-    println!("web:    {} {}", status.web.url, status.web.enabled);
     println!(
-        "profiles: {} active={}",
+        "{} {}s",
+        i18n.text("uptime:", "运行时长："),
+        status.uptime_secs
+    );
+    println!(
+        "{} {:?} {}",
+        i18n.text("core:  ", "内核：  "),
+        status.core.state,
+        status.core.message
+    );
+    println!(
+        "{} {}",
+        i18n.text("socket:", "套接字："),
+        status.socket_path
+    );
+    println!(
+        "{} {} {}",
+        i18n.text("web:   ", "Web：   "),
+        status.web.url,
+        status.web.enabled
+    );
+    println!(
+        "{} {} {}={}",
+        i18n.text("profiles:", "Profiles："),
         status.profile_count,
+        i18n.text("active", "当前"),
         status.active_profile.as_deref().unwrap_or("-")
     );
     Ok(())
@@ -1301,19 +1684,10 @@ fn print_status(json: bool, status: &DaemonStatus) -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Cli, fragment_encode, user_service_home};
+    use super::{Cli, user_service_home};
     use clap::CommandFactory;
     use relaydeck_config::Paths;
     use std::path::PathBuf;
-
-    #[test]
-    fn fragment_encoding_preserves_uuid_and_escapes_specials() {
-        assert_eq!(
-            fragment_encode("3fa85f64-5717-4562-b3fc-2c963f66afa6"),
-            "3fa85f64-5717-4562-b3fc-2c963f66afa6"
-        );
-        assert_eq!(fragment_encode("a b#c"), "a%20b%23c");
-    }
 
     #[test]
     fn service_install_derives_home_style_override() {

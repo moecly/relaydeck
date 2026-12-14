@@ -219,7 +219,7 @@ mod tests {
                 .expect("valid snapshot");
         assert_eq!(value["version"], 1);
         assert_eq!(value["config"]["core"]["api_secret"], "***redacted***");
-        assert_eq!(value["config"]["web"]["token"], "***redacted***");
+        assert!(value["config"]["web"].get("token").is_none());
         assert_eq!(
             value["config"]["webdav"]["backup_passphrase"],
             "***redacted***"

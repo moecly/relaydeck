@@ -10,6 +10,7 @@ pub struct Paths {
     pub state_dir: PathBuf,
     pub runtime_dir: PathBuf,
     pub config_file: PathBuf,
+    pub auth_file: PathBuf,
     pub profiles_dir: PathBuf,
     pub runtime_config: PathBuf,
     pub socket_path: PathBuf,
@@ -62,6 +63,7 @@ impl Paths {
         runtime_dir: PathBuf,
     ) -> Self {
         let config_file = config_dir.join("config.yaml");
+        let auth_file = config_dir.join("auth.json");
         let profiles_dir = data_dir.join("profiles");
         let runtime_config = data_dir.join("runtime").join("config.yaml");
         let socket_path = runtime_dir.join("daemon.sock");
@@ -72,6 +74,7 @@ impl Paths {
             state_dir,
             runtime_dir,
             config_file,
+            auth_file,
             profiles_dir,
             runtime_config,
             socket_path,
