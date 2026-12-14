@@ -420,6 +420,67 @@ class FakeController:
         self.server.server_close()
 
 
+class FakeSubscription:
+    """Small Clash subscription fixture for profile creation checks."""
+
+    def __init__(self) -> None:
+        self.body = (
+            "proxies:\n"
+            "  - name: node\n"
+            "    type: ss\n"
+            "    server: example.com\n"
+            "    port: 443\n"
+            "    cipher: aes-128-gcm\n"
+            "    password: test\n"
+        )
+        self.userinfo = (
+            "upload=1048576; download=2097152; total=1073741824; expire=1800000000"
+        )
+        self.requests = 0
+        fixture = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *_args):
+                pass
+
+            def do_GET(self):
+                path = urllib.parse.urlparse(self.path).path
+                if path == "/sub":
+                    fixture.requests += 1
+                    body = fixture.body.encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/yaml")
+                    self.send_header(
+                        "Content-Disposition",
+                        "attachment; filename*=UTF-8''Smoke%20Airport.yaml",
+                    )
+                    self.send_header("Subscription-Userinfo", fixture.userinfo)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                if path == "/fail":
+                    body = b"subscription unavailable"
+                    self.send_response(500)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                self.send_response(404)
+                self.end_headers()
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.port = self.server.server_address[1]
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+
+    def start(self) -> None:
+        self.thread.start()
+
+    def stop(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+
+
 def find_firefox(explicit: str | None):
     candidates = [
         explicit,
@@ -481,10 +542,12 @@ def main():
     firefox = None
     marionette = None
     controller = FakeController()
+    subscription_fixture = FakeSubscription()
     checks = []
     run_id = os.getpid()
     try:
         controller.start()
+        subscription_fixture.start()
         daemon = subprocess.Popen(
             [
                 args.daemon,
@@ -691,7 +754,7 @@ def main():
             )
         )
         marionette.click_text("导入订阅", exact=True)
-        marionette.wait_text("一次完成创建、下载、校验、选中和应用")
+        marionette.wait_text("先下载并校验，再创建并可选选中和应用")
         checks.append(
             (
                 "profile-import-modal",
@@ -713,7 +776,24 @@ def main():
             marionette.screenshot(screenshot_dir / "profiles-desktop.png")
         profile_name = f"browser-smoke-{os.getpid()}"
         marionette.click_text("新建 profile", exact=True)
-        marionette.wait_text("初始 YAML")
+        marionette.wait_text("订阅 URL")
+        checks.append(
+            (
+                "profile-create-default-subscription",
+                marionette.script(
+                    """
+                    const dialog = document.querySelector("dialog[open]");
+                    const trigger = document.querySelector("#profile-kind");
+                    return Boolean(dialog) &&
+                      dialog.innerText.includes("订阅 URL") &&
+                      !dialog.innerText.includes("初始 YAML") &&
+                      Boolean(trigger) &&
+                      trigger.textContent.includes("subscription");
+                    """
+                )
+                is True,
+            )
+        )
         checks.append(
             (
                 "modal-semantics",
@@ -769,6 +849,8 @@ def main():
         )
         if screenshot_dir:
             marionette.screenshot(screenshot_dir / "profile-create-modal.png")
+        marionette.select_option("profile-kind", "local")
+        marionette.wait_text("初始 YAML")
         marionette.set_value("dialog[open] #profile-name", profile_name)
         marionette.wait_button_enabled("创建")
         marionette.click_text("创建", exact=True)
@@ -790,35 +872,78 @@ def main():
         marionette.wait_text(f"已选择 {profile_name}")
         checks.append(("profile-create-select", True))
 
+        subscription_url = f"http://127.0.0.1:{subscription_fixture.port}/sub"
         marionette.click_text("新建 profile", exact=True)
-        marionette.wait_text("初始 YAML")
-        marionette.set_value("#profile-name", "browser-sub")
-        marionette.select_option("profile-kind", "subscription")
+        marionette.wait_text("订阅 URL")
         marionette.wait_text("更新间隔（分钟）")
-        marionette.set_value("#profile-url", "https://example.com/sub.yaml")
+        marionette.set_value("#profile-url", subscription_url)
         marionette.set_value("#profile-interval", "45")
         marionette.wait_button_enabled("创建")
         marionette.click_text("创建", exact=True)
-        marionette.wait_text("browser-sub")
-        marionette.wait_text("profile 已创建")
+        marionette.wait_text("Smoke Airport.yaml")
+        marionette.wait_text("已创建")
+        config = json_api(config_url, token)
+        subscription = next(
+            (
+                profile
+                for profile in config["profiles"]
+                if profile["name"] == "Smoke Airport.yaml"
+            ),
+            None,
+        )
+        subscription_content = (
+            json_api(
+                f"http://127.0.0.1:{args.port}/api/v1/profiles/{subscription['id']}/content",
+                token,
+            )
+            if subscription
+            else {}
+        )
+        row_has_quota = marionette.wait_script(
+            """
+            const row = Array.from(document.querySelectorAll(".profile-row"))
+              .find((candidate) => candidate.textContent.includes(arguments[0]));
+            return Boolean(row) &&
+              row.textContent.includes("更新于") &&
+              !row.textContent.includes("—") &&
+              row.textContent.includes("↓ 2.0 MiB") &&
+              row.textContent.includes("↑ 1.0 MiB");
+            """,
+            ["Smoke Airport.yaml"],
+            timeout=5,
+        )
+        checks.append(
+            (
+                "profile-subscription-fetch",
+                subscription is not None
+                and subscription["url"] == subscription_url
+                and subscription["interval_minutes"] == 45
+                and subscription["updated_at"] is not None
+                and subscription["subscription_userinfo"] == subscription_fixture.userinfo
+                and "name: node" in subscription_content.get("content", "")
+                and subscription_fixture.requests == 1
+                and row_has_quota is True,
+            )
+        )
         marionette.wait_script(
             """
             const row = Array.from(document.querySelectorAll(".profile-row"))
-              .find((candidate) => candidate.textContent.includes("browser-sub"));
+              .find((candidate) => candidate.textContent.includes("Smoke Airport.yaml"));
             if (!row) return false;
             const button = Array.from(row.querySelectorAll("button"))
-              .find((candidate) => candidate.textContent.trim() === "内容");
+              .find((candidate) => candidate.textContent.trim() === "编辑");
             if (!button) return false;
             button.click();
             return true;
             """
         )
         marionette.wait_text("保存更改")
+        marionette.set_value("#profile-edit-name", "browser-sub")
         marionette.set_value("#profile-edit-url", "https://example.com/edited.yaml")
         marionette.set_value("#profile-edit-interval", "30")
         marionette.select_option("profile-edit-auto", "off")
         marionette.click_text("保存更改", exact=True)
-        marionette.wait_text("profile 内容与订阅设置已保存")
+        marionette.wait_text("profile 与订阅设置已保存")
         config = json_api(config_url, token)
         subscription = next(
             profile for profile in config["profiles"] if profile["name"] == "browser-sub"
@@ -826,9 +951,31 @@ def main():
         checks.append(
             (
                 "profile-subscription-edit",
-                subscription["url"] == "https://example.com/edited.yaml"
+                subscription["name"] == "browser-sub"
+                and subscription["url"] == "https://example.com/edited.yaml"
                 and subscription["interval_minutes"] == 30
                 and subscription["auto_update"] is False,
+            )
+        )
+
+        before_failure = len(json_api(config_url, token)["profiles"])
+        marionette.click_text("新建 profile", exact=True)
+        marionette.wait_text("订阅 URL")
+        marionette.set_value(
+            "#profile-url", f"http://127.0.0.1:{subscription_fixture.port}/fail"
+        )
+        marionette.wait_button_enabled("创建")
+        marionette.click_text("创建", exact=True)
+        marionette.wait_text("创建失败")
+        after_failure = len(json_api(config_url, token)["profiles"])
+        marionette.click_text("取消", exact=True)
+        marionette.wait_text("放弃并关闭")
+        marionette.click_text("放弃并关闭", exact=True)
+        time.sleep(0.2)
+        checks.append(
+            (
+                "profile-subscription-failure",
+                after_failure == before_failure,
             )
         )
 
@@ -1230,6 +1377,7 @@ def main():
             except subprocess.TimeoutExpired:
                 daemon.kill()
         controller.stop()
+        subscription_fixture.stop()
         daemon_log.close()
         firefox_log.close()
         shutil.rmtree(profile, ignore_errors=True)

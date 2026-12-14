@@ -43,13 +43,14 @@ export function ProfilesPage({
   const { t } = useI18n();
   const [createOpen, setCreateOpen] = useState(false);
   const [name, setName] = useState("");
-  const [kind, setKind] = useState<ProfileKind>("local");
+  const [kind, setKind] = useState<ProfileKind>("subscription");
   const [url, setUrl] = useState("");
   const [intervalMinutes, setIntervalMinutes] = useState(60);
   const [content, setContent] = useState(DEFAULT_CONTENT);
   const [createError, setCreateError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [editing, setEditing] = useState<Profile | null>(null);
+  const [editName, setEditName] = useState("");
   const [editContent, setEditContent] = useState("");
   const [editOriginal, setEditOriginal] = useState("");
   const [editUrl, setEditUrl] = useState("");
@@ -73,7 +74,8 @@ export function ProfilesPage({
       : name.trim() !== "" || content !== DEFAULT_CONTENT);
   const editDirty =
     editing !== null &&
-    (editContent !== editOriginal ||
+    (editName !== editing.name ||
+      editContent !== editOriginal ||
       (editing.kind === "subscription" &&
         (editUrl.trim() !== (editing.url ?? "") ||
           editInterval !== editing.interval_minutes ||
@@ -96,7 +98,7 @@ export function ProfilesPage({
 
   function resetCreate() {
     setName("");
-    setKind("local");
+    setKind("subscription");
     setUrl("");
     setIntervalMinutes(60);
     setContent(DEFAULT_CONTENT);
@@ -140,6 +142,7 @@ export function ProfilesPage({
 
   function closeEditor() {
     setEditing(null);
+    setEditName("");
     setEditContent("");
     setEditOriginal("");
     setEditUrl("");
@@ -159,7 +162,7 @@ export function ProfilesPage({
 
   async function createProfile(event: React.FormEvent) {
     event.preventDefault();
-    if (!name.trim()) {
+    if (kind === "local" && !name.trim()) {
       setCreateError(t("Name cannot be empty.", "名称不能为空。"));
       return;
     }
@@ -170,16 +173,37 @@ export function ProfilesPage({
     setBusy("create");
     setCreateError(null);
     try {
-      await api.createProfile({
-        content: kind === "local" ? content : undefined,
-        interval_minutes: kind === "subscription" ? intervalMinutes : undefined,
-        kind,
-        name: name.trim(),
-        url: kind === "subscription" ? url.trim() : undefined,
-      });
-      closeCreate();
-      await onRefresh();
-      onNotice(t("Profile created.", "profile 已创建。"));
+      if (kind === "subscription") {
+        const result = await api.importProfile({
+          name: name.trim() || null,
+          url: url.trim(),
+          interval_minutes: intervalMinutes,
+          select: false,
+          start_core: false,
+        });
+        closeCreate();
+        await onRefresh();
+        onNotice(
+          t(
+            "Subscription \"{name}\" created ({size}).",
+            "订阅「{name}」已创建（{size}）。",
+            {
+              name: result.profile.name,
+              size: formatBytes(result.update.bytes),
+            },
+          ),
+        );
+        for (const warning of result.warnings) onError(warning);
+      } else {
+        await api.createProfile({
+          content,
+          kind: "local",
+          name: name.trim(),
+        });
+        closeCreate();
+        await onRefresh();
+        onNotice(t("Profile created.", "profile 已创建。"));
+      }
     } catch (error) {
       setCreateError(errorMessage(error));
     } finally {
@@ -304,6 +328,7 @@ export function ProfilesPage({
     try {
       const result = await api.profileContent(profile.id);
       setEditing(profile);
+      setEditName(profile.name);
       setEditContent(result.content);
       setEditOriginal(result.content);
       setEditUrl(profile.url ?? "");
@@ -319,6 +344,11 @@ export function ProfilesPage({
 
   async function saveContent() {
     if (!editing) return;
+    const trimmedName = editName.trim();
+    if (!trimmedName) {
+      setEditError(t("Name cannot be empty.", "名称不能为空。"));
+      return;
+    }
     setBusy(editing.id);
     setEditError(null);
     try {
@@ -327,7 +357,13 @@ export function ProfilesPage({
           auto_update: editAutoUpdate,
           id: editing.id,
           interval_minutes: editInterval,
+          name: trimmedName,
           url: editUrl.trim(),
+        });
+      } else if (trimmedName !== editing.name) {
+        await api.updateProfile({
+          id: editing.id,
+          name: trimmedName,
         });
       }
       await api.updateProfileContent(editing.id, editContent);
@@ -335,11 +371,8 @@ export function ProfilesPage({
       await onRefresh();
       onNotice(
         editing.kind === "subscription"
-          ? t(
-              "Profile content and subscription settings saved.",
-              "profile 内容与订阅设置已保存。",
-            )
-          : t("Profile content saved.", "profile 内容已保存。"),
+          ? t("Profile and subscription saved.", "profile 与订阅设置已保存。")
+          : t("Profile saved.", "profile 已保存。"),
       );
     } catch (error) {
       setEditError(errorMessage(error));
@@ -422,8 +455,8 @@ export function ProfilesPage({
               </Button>
             }
             hint={t(
-              "Create a local profile or add a subscription.",
-              "创建一个本地 profile 或添加订阅。",
+              "Add a subscription or create a local profile.",
+              "添加订阅，或创建本地 profile。",
             )}
             icon="profiles"
             title={t("No profiles", "没有 profile")}
@@ -492,7 +525,7 @@ export function ProfilesPage({
                       size="sm"
                       variant="secondary"
                     >
-                      {t("Content", "内容")}
+                      {t("Edit", "编辑")}
                     </Button>
                     {profile.kind === "subscription" && (
                       <Button
@@ -525,8 +558,8 @@ export function ProfilesPage({
 
       <Modal
         description={t(
-          "Merge/Script profiles are created by the default configuration and cannot be added here.",
-          "Merge/Script 由默认配置创建，不在 UI 中新增。",
+          "Subscriptions are downloaded and validated before being added. Merge/Script profiles are created by the default configuration and cannot be added here.",
+          "订阅会先下载并校验，成功后才添加。Merge/Script 由默认配置创建，不在 UI 中新增。",
         )}
         footer={
           <>
@@ -539,7 +572,8 @@ export function ProfilesPage({
             </Button>
             <Button
               disabled={
-                !name.trim() || (kind === "subscription" && !url.trim())
+                (kind === "local" && !name.trim()) ||
+                (kind === "subscription" && !url.trim())
               }
               form="create-profile-form"
               loading={busy === "create"}
@@ -556,14 +590,29 @@ export function ProfilesPage({
         title={t("New profile", "新建 profile")}
       >
         <form className="form-grid" id="create-profile-form" onSubmit={createProfile}>
-          <Field htmlFor="profile-name" label={t("Name", "名称")}>
+          <Field
+            htmlFor="profile-name"
+            label={
+              kind === "subscription"
+                ? t("Name (optional)", "名称（可选）")
+                : t("Name", "名称")
+            }
+          >
             <input
               autoFocus
               className="input"
               data-autofocus
               id="profile-name"
               onChange={(event) => setName(event.target.value)}
-              required
+              placeholder={
+                kind === "subscription"
+                  ? t(
+                      "Leave empty to use the subscription name",
+                      "留空使用订阅名称",
+                    )
+                  : undefined
+              }
+              required={kind === "local"}
               value={name}
             />
           </Field>
@@ -572,8 +621,8 @@ export function ProfilesPage({
               id="profile-kind"
               onChange={(next) => setKind(next)}
               options={[
-                { value: "local", label: "local" },
                 { value: "subscription", label: "subscription" },
+                { value: "local", label: "local" },
               ]}
               value={kind}
             />
@@ -583,8 +632,8 @@ export function ProfilesPage({
               <Field
                 className="span-full"
                 hint={t(
-                  "The daemon updates subscriptions periodically; the URL is stored only in daemon config.",
-                  "订阅会由 daemon 定期更新；URL 只保存在 daemon 配置中。",
+                  "Downloaded and validated before creation; failure leaves no profile. The URL is stored only in daemon config.",
+                  "创建前会先下载并校验；失败不会添加 profile。URL 只保存在 daemon 配置中。",
                 )}
                 htmlFor="profile-url"
                 label={t("Subscription URL", "订阅 URL")}
@@ -650,8 +699,8 @@ export function ProfilesPage({
 
       <Modal
         description={t(
-          "Create, download, validate, select and apply in one transaction; failure removes the new profile.",
-          "一次完成创建、下载、校验、选中和应用；失败会删除刚创建的 profile。",
+          "Download and validate first, then create and optionally select and apply; failure leaves no new profile.",
+          "先下载并校验，再创建并可选选中和应用；失败不会留下新 profile。",
         )}
         footer={
           <>
@@ -678,8 +727,8 @@ export function ProfilesPage({
           <Field
             className="span-full"
             hint={t(
-              "Supports Clash/mihomo YAML; content is written to the profile before validation.",
-              "支持 Clash/mihomo YAML；内容会先写入 profile 再校验。",
+              "Supports Clash/mihomo YAML; content is downloaded and validated before the profile is created.",
+              "支持 Clash/mihomo YAML；创建 profile 前会先下载并校验内容。",
             )}
             htmlFor="import-url"
             label={t("Subscription URL", "订阅 URL")}
@@ -701,8 +750,8 @@ export function ProfilesPage({
               id="import-name"
               onChange={(event) => setImportName(event.target.value)}
               placeholder={t(
-                "Leave empty to use the subscription hostname",
-                "留空使用订阅主机名",
+                "Leave empty to use the subscription name",
+                "留空使用订阅名称",
               )}
               value={importName}
             />
@@ -778,52 +827,66 @@ export function ProfilesPage({
             {editError}
           </Banner>
         )}
-        {editing?.kind === "subscription" && (
-          <div className="form-grid">
-            <Field
-              className="span-full"
-              htmlFor="profile-edit-url"
-              label={t("Subscription URL", "订阅 URL")}
-            >
-              <input
-                className="input mono"
-                id="profile-edit-url"
-                onChange={(event) => setEditUrl(event.target.value)}
-                value={editUrl}
-              />
-            </Field>
-            <Field
-              hint={t(
-                "Stored in minutes; the scheduler updates when due.",
-                "按分钟保存；后端调度按到期时间更新。",
-              )}
-              htmlFor="profile-edit-interval"
-              label={t("Update interval (minutes)", "更新间隔（分钟）")}
-            >
-              <input
-                className="input mono"
-                id="profile-edit-interval"
-                min={1}
-                onChange={(event) =>
-                  setEditInterval(Math.max(1, Number(event.target.value)))
-                }
-                type="number"
-                value={editInterval}
-              />
-            </Field>
-            <Field htmlFor="profile-edit-auto" label={t("Automatic updates", "自动更新")}>
-              <SelectField
-                id="profile-edit-auto"
-                onChange={(value) => setEditAutoUpdate(value === "on")}
-                options={[
-                  { value: "on", label: t("on", "开") },
-                  { value: "off", label: t("off", "关") },
-                ]}
-                value={editAutoUpdate ? "on" : "off"}
-              />
-            </Field>
-          </div>
-        )}
+        <div className="form-grid">
+          <Field
+            className="span-full"
+            htmlFor="profile-edit-name"
+            label={t("Name", "名称")}
+          >
+            <input
+              className="input"
+              id="profile-edit-name"
+              onChange={(event) => setEditName(event.target.value)}
+              value={editName}
+            />
+          </Field>
+          {editing?.kind === "subscription" && (
+            <>
+              <Field
+                className="span-full"
+                htmlFor="profile-edit-url"
+                label={t("Subscription URL", "订阅 URL")}
+              >
+                <input
+                  className="input mono"
+                  id="profile-edit-url"
+                  onChange={(event) => setEditUrl(event.target.value)}
+                  value={editUrl}
+                />
+              </Field>
+              <Field
+                hint={t(
+                  "Stored in minutes; the scheduler updates when due.",
+                  "按分钟保存；后端调度按到期时间更新。",
+                )}
+                htmlFor="profile-edit-interval"
+                label={t("Update interval (minutes)", "更新间隔（分钟）")}
+              >
+                <input
+                  className="input mono"
+                  id="profile-edit-interval"
+                  min={1}
+                  onChange={(event) =>
+                    setEditInterval(Math.max(1, Number(event.target.value)))
+                  }
+                  type="number"
+                  value={editInterval}
+                />
+              </Field>
+              <Field htmlFor="profile-edit-auto" label={t("Automatic updates", "自动更新")}>
+                <SelectField
+                  id="profile-edit-auto"
+                  onChange={(value) => setEditAutoUpdate(value === "on")}
+                  options={[
+                    { value: "on", label: t("on", "开") },
+                    { value: "off", label: t("off", "关") },
+                  ]}
+                  value={editAutoUpdate ? "on" : "off"}
+                />
+              </Field>
+            </>
+          )}
+        </div>
         <textarea
           className="editor-area"
           data-autofocus

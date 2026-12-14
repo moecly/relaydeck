@@ -1,9 +1,11 @@
+use chrono::Utc;
 use relaydeck_protocol::{
-    ApiError, ApiResult, ProfileCreateRequest, ProfileImportRequest, ProfileImportResult,
-    ProfileKind,
+    ApiError, ApiResult, ErrorCode, ProfileCreateRequest, ProfileImportRequest,
+    ProfileImportResult, ProfileKind, SubscriptionUpdateResult,
 };
 
 use crate::Daemon;
+use crate::subscriptions::{FetchedSubscription, SubscriptionFetch, fetch_subscription};
 
 impl Daemon {
     pub async fn import_profile(
@@ -19,9 +21,33 @@ impl Daemon {
                 "subscription URL must use http or https",
             ));
         }
-        let name = request
+        if request.interval_minutes == Some(0) {
+            return Err(ApiError::bad_request(
+                "profile interval must be greater than zero",
+            ));
+        }
+        let explicit_name = request
             .name
-            .filter(|name| !name.trim().is_empty())
+            .map(|name| name.trim().to_string())
+            .filter(|name| !name.is_empty());
+        let fetched = match fetch_subscription(url, None, None).await? {
+            SubscriptionFetch::NotModified => {
+                return Err(ApiError::new(
+                    ErrorCode::Unavailable,
+                    "subscription returned HTTP 304".to_string(),
+                ));
+            }
+            SubscriptionFetch::Content(fetched) => fetched,
+        };
+        let FetchedSubscription {
+            content,
+            etag,
+            last_modified,
+            subscription_userinfo,
+            suggested_name,
+        } = fetched;
+        let name = explicit_name
+            .or(suggested_name)
             .unwrap_or_else(|| subscription_name(url));
         let previous_active = self.config.read().await.active_profile.clone();
         let profile = self
@@ -29,18 +55,46 @@ impl Daemon {
                 name,
                 kind: ProfileKind::Subscription,
                 url: Some(url.to_string()),
-                content: None,
+                content: Some(content.clone()),
                 interval_minutes: request.interval_minutes,
             })
             .await?;
         let id = profile.id.clone();
-        let update = match self.update_subscription(&id).await {
-            Ok(update) => update,
-            Err(error) => {
-                self.remove_imported_profile(&id, previous_active.as_deref())
-                    .await;
-                return Err(error);
+        let now = Utc::now();
+        let persisted = {
+            let mut config = self.config.write().await;
+            if let Some(stored) = config
+                .profiles
+                .iter_mut()
+                .find(|candidate| candidate.id == id)
+            {
+                stored.updated_at = Some(now);
+                stored.etag = etag;
+                stored.last_modified = last_modified;
+                if subscription_userinfo.is_some() {
+                    stored.subscription_userinfo = subscription_userinfo.clone();
+                }
             }
+            config.last_subscription_update = Some(now);
+            self.store
+                .save(&config)
+                .map_err(|error| ApiError::internal(error.to_string()))
+        };
+        if let Err(error) = persisted {
+            self.remove_imported_profile(&id, previous_active.as_deref())
+                .await;
+            return Err(error);
+        }
+        self.emit(
+            "subscription.updated",
+            serde_json::json!({"id": id, "bytes": content.len()}),
+        );
+        let update = SubscriptionUpdateResult {
+            profile_id: id.clone(),
+            profile_name: profile.name.clone(),
+            bytes: content.len(),
+            updated_at: now,
+            subscription_userinfo,
         };
 
         let mut selected = false;
@@ -155,10 +209,16 @@ mod tests {
 
     async fn subscription() -> impl IntoResponse {
         (
-            [(
-                header::HeaderName::from_static("subscription-userinfo"),
-                "upload=1; download=2; total=3; expire=1700000000",
-            )],
+            [
+                (
+                    header::HeaderName::from_static("subscription-userinfo"),
+                    "upload=1; download=2; total=3; expire=1700000000",
+                ),
+                (
+                    header::CONTENT_DISPOSITION,
+                    "attachment; filename*=UTF-8''Test%20Airport.yaml",
+                ),
+            ],
             "proxies:\n  - name: node\n    type: ss\n    server: example.com\n    port: 443\n    cipher: aes-128-gcm\n    password: test\n",
         )
     }
@@ -196,6 +256,10 @@ mod tests {
             .await
             .expect("import");
         assert!(result.selected);
+        assert_eq!(result.profile.name, "Test Airport.yaml");
+        assert_eq!(result.update.profile_name, "Test Airport.yaml");
+        assert!(result.profile.updated_at.is_some());
+        assert!(result.update.bytes > 0);
         assert_eq!(
             result.update.subscription_userinfo.as_deref(),
             Some("upload=1; download=2; total=3; expire=1700000000")
@@ -204,6 +268,11 @@ mod tests {
             result.profile.subscription_userinfo.as_deref(),
             result.update.subscription_userinfo.as_deref()
         );
+        let content = daemon
+            .profile_content(&result.profile.id)
+            .await
+            .expect("profile content");
+        assert!(content.content.contains("name: node"));
         let config = daemon.raw_config().await;
         assert_eq!(
             config.active_profile.as_deref(),
@@ -228,5 +297,48 @@ mod tests {
             config.active_profile.as_deref(),
             Some(result.profile.id.as_str())
         );
+    }
+
+    #[tokio::test]
+    async fn import_prefers_explicit_name_and_uses_url_path_fallback() {
+        let (_root, daemon) = test_daemon().await;
+        let listener = match TcpListener::bind("127.0.0.1:0").await {
+            Ok(listener) => listener,
+            Err(error) => {
+                eprintln!("skipping profile import name fixture: {error}");
+                return;
+            }
+        };
+        let address = listener.local_addr().expect("addr");
+        let app = Router::new().route("/sub.yaml", get(|| async { "proxies: []\n" }));
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.expect("serve");
+        });
+
+        let fallback = daemon
+            .import_profile(ProfileImportRequest {
+                name: None,
+                url: format!("http://{address}/sub.yaml"),
+                interval_minutes: None,
+                select: false,
+                start_core: false,
+            })
+            .await
+            .expect("import with URL path name");
+        assert_eq!(fallback.profile.name, "sub.yaml");
+        assert!(!fallback.selected);
+
+        let explicit = daemon
+            .import_profile(ProfileImportRequest {
+                name: Some("Custom Name".into()),
+                url: format!("http://{address}/sub.yaml"),
+                interval_minutes: None,
+                select: false,
+                start_core: false,
+            })
+            .await
+            .expect("import with explicit name");
+        assert_eq!(explicit.profile.name, "Custom Name");
+        assert!(!explicit.selected);
     }
 }
