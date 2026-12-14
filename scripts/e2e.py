@@ -12,6 +12,8 @@ import time
 import urllib.request
 from pathlib import Path
 
+from smoke_auth import ensure_session
+
 
 def wait_http(url: str, timeout: float = 20.0):
     deadline = time.monotonic() + timeout
@@ -44,10 +46,7 @@ def cli_smoke(daemon: str, cli: str) -> bool:
     try:
         wait_http("http://127.0.0.1:6170/healthz")
         base = [cli, "--home", str(home)]
-        token = subprocess.run(
-            base + ["web", "token"], check=True, text=True, capture_output=True
-        ).stdout
-        token = next(line.split(": ", 1)[1] for line in token.splitlines() if line.startswith("Token:"))
+        token = ensure_session(6170, "e2e cli")
 
         config = json.loads(
             subprocess.run(

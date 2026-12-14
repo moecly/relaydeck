@@ -12,6 +12,8 @@ import time
 import urllib.request
 from pathlib import Path
 
+from smoke_auth import ensure_session
+
 
 def find_mihomo(explicit: str | None) -> str:
     if explicit:
@@ -71,16 +73,7 @@ def main():
             stderr=daemon_log,
         )
         wait_http(f"http://127.0.0.1:{args.port}/healthz")
-        token = next(
-            line.split(": ", 1)[1]
-            for line in subprocess.run(
-                [args.daemon, "--home", str(home), "web", "token"],
-                check=True,
-                text=True,
-                capture_output=True,
-            ).stdout.splitlines()
-            if line.startswith("Token:")
-        )
+        token = ensure_session(args.port, "core smoke")
         config_url = f"http://127.0.0.1:{args.port}/api/v1/config"
         config = api(config_url, token)
         config["core"].update(

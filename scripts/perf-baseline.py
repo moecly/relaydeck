@@ -13,6 +13,8 @@ import time
 import urllib.request
 from pathlib import Path
 
+from smoke_auth import ensure_session
+
 
 BUDGETS = {
     "cold_start_p95_ms": 2000.0,
@@ -35,14 +37,8 @@ def wait_health(port: int, timeout: float = 20.0) -> float:
     raise RuntimeError(f"daemon did not become healthy on port {port}")
 
 
-def token_for(cli: str, home: Path) -> str:
-    output = subprocess.run(
-        [cli, "--home", str(home), "web", "token"],
-        check=True,
-        text=True,
-        capture_output=True,
-    ).stdout
-    return next(line.split(": ", 1)[1] for line in output.splitlines() if line.startswith("Token:"))
+def token_for(port: int) -> str:
+    return ensure_session(port, "perf baseline")
 
 
 def api_json(port: int, token: str, method: str, path: str, body=None):
@@ -150,7 +146,7 @@ def main():
     log = None
     try:
         process, log, _ = start_daemon(args.daemon, home, args.port)
-        token = token_for(args.cli, home)
+        token = token_for(args.port)
         config = api_json(args.port, token, "GET", "/api/v1/config")
         config["core"]["kind"] = "fake"
         config["core"]["auto_start"] = False
