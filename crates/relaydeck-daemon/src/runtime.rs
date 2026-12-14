@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use relaydeck_protocol::{
-    ApiError, ApiResult, AppConfig, ErrorCode, RuntimeCloseResult, RuntimeConnections,
-    RuntimeDelayRequest, RuntimeDelayResult, RuntimeHealth, RuntimeMode,
+    ApiError, ApiResult, AppConfig, CoreState, CoreStatus, ErrorCode, RuntimeCloseResult,
+    RuntimeConnections, RuntimeDelayRequest, RuntimeDelayResult, RuntimeHealth, RuntimeMode,
     RuntimeProviderRefreshRequest, RuntimeProviders, RuntimeProxies, RuntimeProxyNode, RuntimeRule,
     RuntimeSelectRequest, RuntimeSelectionResult, RuntimeVersion,
 };
@@ -51,12 +51,14 @@ impl Daemon {
                     error: None,
                 })
             }
-            Err(error) => Ok(RuntimeHealth {
-                ready: false,
-                version: None,
-                mode: None,
-                error: Some(error.to_string()),
-            }),
+            Err(error) => {
+                let core = self.core_status().await;
+                if core.state == CoreState::Running {
+                    Ok(unavailable_health(error))
+                } else {
+                    Ok(unavailable_core_health(&core))
+                }
+            }
         }
     }
 
@@ -457,6 +459,26 @@ fn unavailable_health(error: RuntimeError) -> RuntimeHealth {
     }
 }
 
+fn unavailable_core_health(status: &CoreStatus) -> RuntimeHealth {
+    let error = match status.state {
+        CoreState::Stopped => "mihomo core is stopped; start it in Settings".to_string(),
+        CoreState::Starting => "mihomo core is starting".to_string(),
+        CoreState::Stopping => "mihomo core is stopping".to_string(),
+        CoreState::Failed => status
+            .last_error
+            .as_deref()
+            .map(|error| format!("mihomo core failed: {error}"))
+            .unwrap_or_else(|| "mihomo core failed".to_string()),
+        CoreState::Running => "mihomo core is running".to_string(),
+    };
+    RuntimeHealth {
+        ready: false,
+        version: None,
+        mode: None,
+        error: Some(error),
+    }
+}
+
 fn runtime_error(error: RuntimeError) -> ApiError {
     match error {
         RuntimeError::Disabled | RuntimeError::Unsupported => {
@@ -474,6 +496,7 @@ fn runtime_error(error: RuntimeError) -> ApiError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use relaydeck_config::Paths;
 
     fn node(name: &str, kind: &str, now: Option<&str>, all: &[&str]) -> RuntimeProxyNode {
         RuntimeProxyNode {
@@ -551,6 +574,27 @@ mod tests {
                 .error
                 .as_deref()
                 .is_some_and(|error| error.contains("core.kind=mihomo"))
+        );
+    }
+
+    #[tokio::test]
+    async fn health_reports_stopped_core_instead_of_a_controller_connection_error() {
+        let root = tempfile::tempdir().expect("temp");
+        let paths = Paths::from_dirs(
+            root.path().join("config"),
+            root.path().join("data"),
+            root.path().join("state"),
+            root.path().join("run"),
+        );
+        let daemon = crate::Daemon::load(paths, None).await.expect("load daemon");
+
+        let health = daemon.runtime_health().await.expect("runtime health");
+        assert!(!health.ready);
+        assert!(
+            health
+                .error
+                .as_deref()
+                .is_some_and(|error| error.contains("core is stopped"))
         );
     }
 }
