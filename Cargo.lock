@@ -1569,6 +1569,7 @@ dependencies = [
  "relaydeck-config",
  "relaydeck-daemon",
  "relaydeck-helper",
+ "relaydeck-i18n",
  "relaydeck-protocol",
  "serde",
  "serde_json",
@@ -1669,6 +1670,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "relaydeck-i18n"
+version = "0.1.0"
+
+[[package]]
 name = "relaydeck-protocol"
 version = "0.1.0"
 dependencies = [
@@ -1706,6 +1711,7 @@ dependencies = [
  "ratatui",
  "relaydeck-client",
  "relaydeck-config",
+ "relaydeck-i18n",
  "relaydeck-protocol",
  "serde_json",
  "tokio",

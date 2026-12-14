@@ -13,6 +13,7 @@ relaydeck-client.workspace = true
 relaydeck-config.workspace = true
 relaydeck-daemon.workspace = true
 relaydeck-helper.workspace = true
+relaydeck-i18n.workspace = true
 relaydeck-protocol.workspace = true
 serde.workspace = true
 serde_json.workspace = true

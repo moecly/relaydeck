@@ -7,6 +7,7 @@ members = [
   "crates/relaydeck-daemon",
   "crates/relaydeck-client",
   "crates/relaydeck-helper",
+  "crates/relaydeck-i18n",
   "crates/relaydeck-runtime",
   "crates/relaydeck-tui",
   "apps/relaydeck-cli",
@@ -58,6 +59,7 @@ relaydeck-config = { path = "crates/relaydeck-config" }
 relaydeck-core = { path = "crates/relaydeck-core" }
 relaydeck-daemon = { path = "crates/relaydeck-daemon" }
 relaydeck-helper = { path = "crates/relaydeck-helper" }
+relaydeck-i18n = { path = "crates/relaydeck-i18n" }
 relaydeck-protocol = { path = "crates/relaydeck-protocol" }
 relaydeck-runtime = { path = "crates/relaydeck-runtime" }
 
