@@ -75,27 +75,36 @@ export function RuntimePage({
     pausedRef.current = logsPaused;
   }, [logsPaused]);
 
-  const unavailable = health !== null && !health.ready;
+  const offline = health !== null && !health.ready;
 
   const load = useCallback(async () => {
     try {
       const nextHealth = await api.runtimeHealth();
       setHealth(nextHealth);
+      const nextProxies = await api.runtimeProxies().catch((nextError) => {
+        if (nextHealth.ready) throw nextError;
+        return null;
+      });
+      if (nextProxies) setProxies(nextProxies);
       if (!nextHealth.ready) {
-        setProxies(null);
         setConnections(null);
         setError(
-          nextHealth.error ??
-            t("external-controller is not ready", "external-controller 尚未就绪"),
+          nextProxies
+            ? null
+            : (nextHealth.error ??
+              t("external-controller is not ready", "external-controller 尚未就绪")),
         );
         return;
       }
-      const [nextProxies, nextConnections, nextProviders] = await Promise.all([
-        api.runtimeProxies(),
+      if (!nextProxies) {
+        throw new Error(
+          t("Runtime proxy data is unavailable.", "运行时代理数据不可用。"),
+        );
+      }
+      const [nextConnections, nextProviders] = await Promise.all([
         api.runtimeConnections(),
         api.runtimeProviders().catch(() => null),
       ]);
-      setProxies(nextProxies);
       setConnections(nextConnections);
       if (nextProviders) setProviders(nextProviders);
       setMode(nextProxies.mode);
@@ -248,7 +257,7 @@ export function RuntimePage({
     }
   }
 
-  if (error && unavailable) {
+  if (error && !proxies && offline) {
     return (
       <Card>
         <EmptyState
@@ -308,6 +317,14 @@ export function RuntimePage({
 
   return (
     <div className="page-stack">
+      {offline && (
+        <Banner title={t("Offline preview", "离线预览")} tone="warning">
+          {t(
+            "The core is stopped. Proxy groups come from the active profile; connections, traffic, logs and live actions require starting the core.",
+            "核心未运行。这里显示当前 profile 的代理组；连接、流量、日志和实时操作需要启动核心。",
+          )}
+        </Banner>
+      )}
       {error && <Banner tone="danger">{error}</Banner>}
       <PageHeader
         actions={
@@ -343,7 +360,7 @@ export function RuntimePage({
             {["rule", "global", "direct"].map((candidate) => (
               <Button
                 key={candidate}
-                disabled={busy === "mode" || mode === candidate}
+                disabled={offline || busy === "mode" || mode === candidate}
                 onClick={() => void changeMode(candidate)}
                 size="sm"
                 variant={mode === candidate ? "primary" : "secondary"}
@@ -371,9 +388,11 @@ export function RuntimePage({
         <Card className="stat-card">
           <span className="stat-label">Core</span>
           <strong className="stat-value">
-            {health?.version ?? proxies?.version
-              ? `mihomo ${health?.version ?? proxies?.version}`
-              : "mihomo"}
+            {offline
+              ? t("profile preview", "profile 预览")
+              : health?.version ?? proxies?.version
+                ? `mihomo ${health?.version ?? proxies?.version}`
+                : "mihomo"}
           </strong>
           <span className="muted">
             {health?.mode ?? mode} · {visibleGroups.length} {t("groups", "个组")}
@@ -413,7 +432,7 @@ export function RuntimePage({
                       )}
                       <Badge tone="info">{group.now ?? "—"}</Badge>
                       <Button
-                        disabled={busy === `delay:${group.name}`}
+                        disabled={offline || busy === `delay:${group.name}`}
                         onClick={() => void testDelay(group.name, true)}
                         size="sm"
                         variant="secondary"
@@ -422,7 +441,7 @@ export function RuntimePage({
                       </Button>
                       {group.now && (
                         <Button
-                          disabled={busy === `delay:${group.now}`}
+                          disabled={offline || busy === `delay:${group.now}`}
                           onClick={() => void testDelay(group.now!, false)}
                           size="sm"
                           variant="secondary"
@@ -442,7 +461,9 @@ export function RuntimePage({
                           <span className="chip-wrap" key={member}>
                             <button
                               className={`chip ${current ? "chip-active" : ""}`}
-                              disabled={busy === `select:${group.name}:${member}`}
+                              disabled={
+                                offline || busy === `select:${group.name}:${member}`
+                              }
                               onClick={() => void selectNode(group.name, member)}
                               title={node?.type}
                             >
@@ -456,7 +477,7 @@ export function RuntimePage({
                             </button>
                             <button
                               className="chip-delay"
-                              disabled={busy === `delay:${member}`}
+                              disabled={offline || busy === `delay:${member}`}
                               onClick={() => void testDelay(member, false)}
                               title={t("Test {name} delay", "测试 {name} 延迟", {
                                 name: member,
@@ -482,7 +503,7 @@ export function RuntimePage({
                           </span>
                           <button
                             className="chip-delay"
-                            disabled={busy === `delay:${member}`}
+                            disabled={offline || busy === `delay:${member}`}
                             onClick={() => void testDelay(member, false)}
                             title={t("Test {name} delay", "测试 {name} 延迟", {
                               name: member,
@@ -555,7 +576,10 @@ export function RuntimePage({
                     <td className="mono">{provider.updated_at ?? "—"}</td>
                     <td>
                       <Button
-                        disabled={busy === `provider:${provider.kind}:${provider.name}`}
+                        disabled={
+                          offline ||
+                          busy === `provider:${provider.kind}:${provider.name}`
+                        }
                         onClick={() =>
                           void refreshProvider(provider.kind, provider.name)
                         }

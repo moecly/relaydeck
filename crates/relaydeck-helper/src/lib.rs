@@ -215,7 +215,7 @@ pub async fn apply_tun(enabled: bool, config: &TunConfig) -> HelperResult<Helper
             "was not created"
         };
         return Err(HelperError::Operation(format!(
-            "TUN device {} {state}; check that mihomo created it with CAP_NET_ADMIN",
+            "TUN device {} {state}; check that mihomo runs outside a private user namespace and has CAP_NET_ADMIN",
             config.device
         )));
     }
