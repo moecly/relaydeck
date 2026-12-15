@@ -14,7 +14,7 @@ struct Args {
     #[arg(
         long,
         env = "RELAYDECK_HELPER_SOCKET",
-        default_value = "/run/relaydeck/helper.sock"
+        default_value = "/run/relaydeck-helper/helper.sock"
     )]
     socket: PathBuf,
 }

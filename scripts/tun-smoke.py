@@ -120,7 +120,7 @@ def main():
     daemon = None
     checks = []
     try:
-        helper_socket = home / ".run/relaydeck/helper.sock"
+        helper_socket = home / ".run/relaydeck-helper/helper.sock"
         helper = subprocess.Popen(
             [args.helper, "--socket", str(helper_socket)],
             stdout=helper_log,

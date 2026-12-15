@@ -51,6 +51,7 @@ install -m 0644 "${root}/lib/systemd/user/relaydeck-helper.service" "${unitdir}/
 
 if command -v systemctl >/dev/null 2>&1; then
   systemctl --user daemon-reload || true
+  systemctl --user try-restart relaydeck-helper.service || true
   systemctl --user enable --now relaydeck-helper.service || true
 fi
 

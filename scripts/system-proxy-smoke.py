@@ -95,7 +95,7 @@ def run_smoke(args, home: Path):
     schema_dir = find_schema_dir()
     runtime = home / "runtime"
     runtime.mkdir(mode=0o700, exist_ok=True)
-    socket_path = runtime / "helper.sock"
+    socket_path = runtime / "relaydeck-helper" / "helper.sock"
     env = session_env(home)
     env.update(
         {

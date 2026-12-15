@@ -5,13 +5,13 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=%h/.local/bin/relaydeck-helper --socket %t/relaydeck/helper.sock
+ExecStart=%h/.local/bin/relaydeck-helper --socket %t/relaydeck-helper/helper.sock
 Restart=on-failure
 RestartSec=3
 NoNewPrivileges=yes
 CapabilityBoundingSet=
 AmbientCapabilities=
-RuntimeDirectory=relaydeck
+RuntimeDirectory=relaydeck-helper
 RuntimeDirectoryMode=0700
 PrivateTmp=yes
 PrivateDevices=yes

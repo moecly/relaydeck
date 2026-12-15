@@ -55,7 +55,7 @@ def main():
 
     home = Path(tempfile.mkdtemp(prefix="relaydeck-helper-smoke-"))
     fakebin = home / "fakebin"
-    socket_path = home / "runtime" / "relaydeck" / "helper.sock"
+    socket_path = home / "runtime" / "relaydeck-helper" / "helper.sock"
     command_log = home / "commands.log"
     fakebin.mkdir()
     for name in ["systemctl", "gsettings", "kwriteconfig6", "qdbus6"]:

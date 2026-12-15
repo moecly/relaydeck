@@ -70,7 +70,9 @@ impl Paths {
             .join("core-home")
             .join("config.yaml");
         let socket_path = runtime_dir.join("daemon.sock");
-        let helper_socket = runtime_dir.join("helper.sock");
+        let helper_socket = runtime_dir
+            .with_file_name("relaydeck-helper")
+            .join("helper.sock");
         Self {
             config_dir,
             data_dir,
@@ -162,6 +164,25 @@ mod tests {
             paths.runtime_config.parent(),
             Some(core_home.as_path()),
             "mihomo rejects PUT /configs paths outside its -d home"
+        );
+    }
+
+    #[test]
+    fn helper_socket_uses_separate_runtime_directory() {
+        let root = tempfile::tempdir().expect("temp dir");
+        let paths = Paths::discover(Some(root.path())).expect("discover paths");
+        assert_eq!(
+            paths.socket_path,
+            root.path().join(".run/relaydeck/daemon.sock")
+        );
+        assert_eq!(
+            paths.helper_socket,
+            root.path().join(".run/relaydeck-helper/helper.sock")
+        );
+        assert_ne!(
+            paths.socket_path.parent(),
+            paths.helper_socket.parent(),
+            "daemon RuntimeDirectory cleanup must not remove the helper socket"
         );
     }
 }
