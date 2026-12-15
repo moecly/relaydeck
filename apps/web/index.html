@@ -4,7 +4,6 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="color-scheme" content="light dark" />
-    <meta name="theme-color" content="#f4f4f6" />
     <script>
       (() => {
         try {
@@ -21,13 +20,6 @@
           }
           const language = localStorage.getItem("relaydeck.lang");
           root.lang = language === "zh-CN" ? "zh-CN" : "en";
-          const dark =
-            theme === "dark" ||
-            (theme !== "light" &&
-              window.matchMedia("(prefers-color-scheme: dark)").matches);
-          document
-            .querySelector('meta[name="theme-color"]')
-            ?.setAttribute("content", dark ? "#1a1a1e" : "#f4f4f6");
         } catch {
           return;
         }

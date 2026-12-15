@@ -149,7 +149,7 @@ export function SelectField<T extends string>({
         <Icon className="select-chevron" name="chevron-down" size={15} />
       </button>
       {open && (
-        <div className="select-popup" id={listId} role="listbox">
+        <div className="select-popup motion-pop-in" id={listId} role="listbox">
           {options.map((option, index) => (
             <button
               aria-selected={option.value === value}

@@ -4,9 +4,11 @@ import { Icon } from "./icons";
 import {
   Banner,
   Button,
+  ContrastToggle,
   Field,
   IconButton,
   LanguageToggle,
+  PaletteToggle,
   ThemeToggle,
 } from "./primitives";
 
@@ -100,6 +102,8 @@ export function LoginScreen({
       <div className="login-theme">
         <LanguageToggle />
         <ThemeToggle />
+        <PaletteToggle />
+        <ContrastToggle />
       </div>
       <main className="login-panel">
         <div className="login-brand">

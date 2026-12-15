@@ -133,6 +133,7 @@ export function StatusPage({
         label={t("Daemon and runtime metrics", "daemon 与运行指标")}
       >
         <KpiItem
+          flashOnChange
           label="Daemon"
           note={
             <>
@@ -171,6 +172,7 @@ export function StatusPage({
           <Badge tone={coreTone(status.core.state)}>{status.core.state}</Badge>
         </KpiItem>
         <KpiItem
+          flashOnChange
           label="Web"
           note={
             <>
@@ -187,6 +189,7 @@ export function StatusPage({
           value={status.web.enabled ? "enabled" : "disabled"}
         />
         <KpiItem
+          flashOnChange
           label="Active profile"
           note={
             <>

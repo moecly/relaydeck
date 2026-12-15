@@ -77,6 +77,8 @@ export default function App() {
     null,
   );
   const noticeTimer = useRef<number | null>(null);
+  const mainRef = useRef<HTMLElement>(null);
+  const focusPageRef = useRef(false);
 
   const pageItems = useMemo(
     () =>
@@ -137,6 +139,18 @@ export default function App() {
       if (noticeTimer.current) window.clearTimeout(noticeTimer.current);
     };
   }, [notice]);
+
+  const hasStatus = status !== null;
+
+  useEffect(() => {
+    if (!focusPageRef.current || !authStatus?.authenticated || !hasStatus) return;
+    const frame = window.requestAnimationFrame(() => {
+      focusPageRef.current = false;
+      const heading = mainRef.current?.querySelector<HTMLElement>("h1");
+      (heading ?? mainRef.current)?.focus();
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [page, authStatus?.authenticated, hasStatus]);
 
   const checkAuth = useCallback(async () => {
     setAuthChecking(true);
@@ -330,6 +344,7 @@ export default function App() {
       api.setSession(result.token);
       setAuthStatus({ configured: true, authenticated: true });
       setAuthError(null);
+      focusPageRef.current = true;
       setPage("overview");
       setLoadError(null);
     } catch (error) {
@@ -412,6 +427,7 @@ export default function App() {
       setConfirm({ kind: "navigate", page: next });
       return;
     }
+    focusPageRef.current = true;
     setPage(next);
   }
 
@@ -427,6 +443,7 @@ export default function App() {
     if (!confirm) return;
     if (confirm.kind === "navigate") {
       markDirty(page, false);
+      focusPageRef.current = true;
       setPage(confirm.page);
     } else {
       void logout();
@@ -590,7 +607,7 @@ export default function App() {
           </div>
         </header>
 
-        <main className="main" id="main-content" tabIndex={-1}>
+        <main className="main" id="main-content" ref={mainRef} tabIndex={-1}>
           <div className="notice-stack">
             {notice?.kind === "error" && (
               <Banner

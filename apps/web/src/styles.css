@@ -153,15 +153,14 @@ body {
 
 .live-dot {
   position: relative;
-  width: 7px;
-  height: 7px;
+  width: var(--status-dot);
+  height: var(--status-dot);
   border-radius: var(--radius-pill);
   background: var(--text-disabled);
 }
 
 .live-state.is-on .live-dot {
   background: var(--success);
-  box-shadow: 0 0 0 3px var(--success-soft);
 }
 
 .live-state.is-on .live-dot::after {
@@ -269,6 +268,11 @@ body {
   outline: none;
 }
 
+.main:focus-visible {
+  outline: var(--focus-outline);
+  outline-offset: -2px;
+}
+
 .page-stack {
   display: flex;
   flex-direction: column;
@@ -312,6 +316,7 @@ body {
   font-weight: var(--weight-bold);
   letter-spacing: -0.015em;
   line-height: var(--leading-tight);
+  scroll-margin-top: calc(var(--header-height) + var(--space-7));
 }
 
 .page-description {
@@ -687,24 +692,8 @@ textarea.input {
   grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 
-.form-grid .span-2 {
-  grid-column: span 2;
-}
-
 .form-grid .span-full {
   grid-column: 1 / -1;
-}
-
-.form-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: flex-end;
-  gap: var(--space-4);
-}
-
-.form-error {
-  margin-bottom: var(--space-5);
 }
 
 .button-row {
@@ -885,7 +874,7 @@ textarea.input {
   right: 0;
   left: 0;
   z-index: 50;
-  max-height: 240px;
+  max-height: min(240px, 50dvh);
   overflow: auto;
   padding: var(--space-2);
   border: 1px solid var(--border);
@@ -893,7 +882,6 @@ textarea.input {
   background: var(--surface-overlay);
   box-shadow: var(--shadow-2);
   transform-origin: top center;
-  animation: qs-pop-in var(--duration-base) var(--ease-spring) both;
 }
 
 .select-option {
@@ -1210,7 +1198,10 @@ textarea.input {
   top: var(--space-7);
   right: var(--space-7);
   display: flex;
+  max-width: calc(100% - var(--space-10));
+  flex-wrap: wrap;
   align-items: center;
+  justify-content: flex-end;
   gap: var(--space-3);
 }
 
@@ -1719,7 +1710,8 @@ textarea.input {
     overflow-x: auto;
     flex-direction: row;
     gap: var(--space-2);
-    padding-bottom: 2px;
+    margin: -4px;
+    padding: 4px;
     scrollbar-width: none;
   }
 
@@ -1805,10 +1797,6 @@ textarea.input {
   .form-grid,
   .form-grid.three {
     grid-template-columns: minmax(0, 1fr);
-  }
-
-  .form-grid .span-2 {
-    grid-column: auto;
   }
 
   .profile-row {
@@ -2197,6 +2185,12 @@ button.chip:hover:not(:disabled) {
   overflow-x: auto;
 }
 
+.table-wrap :focus-visible,
+.runtime-rules-list :focus-visible,
+.log-list :focus-visible {
+  outline-offset: -2px;
+}
+
 .data-table {
   width: 100%;
   border-collapse: collapse;
@@ -2446,7 +2440,6 @@ button.chip:hover:not(:disabled) {
 
 .settings-group {
   min-width: 0;
-  overflow: hidden;
   border: 1px solid var(--border);
   border-radius: var(--radius-list);
   background: var(--surface-card);
@@ -2548,58 +2541,6 @@ button.chip:hover:not(:disabled) {
   gap: var(--space-3);
 }
 
-.setting-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(160px, 280px);
-  gap: var(--space-6);
-  align-items: center;
-  min-height: var(--row-roomy);
-  padding: var(--space-3) var(--space-2);
-  border-top: 1px solid var(--border-soft);
-}
-
-.setting-row:first-child {
-  border-top: 0;
-}
-
-.setting-row-text {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: 1px;
-}
-
-.setting-row-title {
-  color: var(--text);
-  font-size: var(--text-md);
-  font-weight: var(--weight-medium);
-  line-height: var(--leading-snug);
-}
-
-.setting-row-description {
-  max-width: 52ch;
-  color: var(--text-muted);
-  font-size: var(--text-xs-lg);
-  line-height: var(--leading-body);
-}
-
-.setting-row-control {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  justify-content: flex-end;
-}
-
-.setting-row-control > * {
-  min-width: 0;
-}
-
-.setting-row-control .input,
-.setting-row-control .select-field,
-.setting-row-control .select-trigger {
-  width: 100%;
-}
-
 .btn:active:not(:disabled) {
   transform: scale(var(--press-scale));
 }
@@ -2629,16 +2570,6 @@ button.chip:hover:not(:disabled) {
 }
 
 @media (max-width: 680px) {
-  .setting-row {
-    grid-template-columns: minmax(0, 1fr);
-    gap: var(--space-3);
-    align-items: stretch;
-  }
-
-  .setting-row-control {
-    justify-content: flex-start;
-  }
-
   .settings-group-head,
   .settings-section-head {
     flex-direction: column;

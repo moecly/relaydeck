@@ -1,4 +1,4 @@
-import { cloneElement, isValidElement, useId } from "react";
+import { cloneElement, isValidElement, useEffect, useId, useRef, useState } from "react";
 import type {
   ButtonHTMLAttributes,
   CSSProperties,
@@ -169,7 +169,7 @@ export function PageHeader({
     <header className="page-header">
       <div className="page-header-copy">
         {eyebrow && <span className="eyebrow">{eyebrow}</span>}
-        <h1>{title}</h1>
+        <h1 tabIndex={-1}>{title}</h1>
         {description && <p className="page-description">{description}</p>}
         {meta && <div className="page-meta">{meta}</div>}
       </div>
@@ -423,6 +423,7 @@ export function KpiItem({
   note,
   title,
   className,
+  flashOnChange = false,
   children,
 }: {
   label: ReactNode;
@@ -431,13 +432,36 @@ export function KpiItem({
   note?: ReactNode;
   title?: string;
   className?: string;
+  flashOnChange?: boolean;
   children?: ReactNode;
 }) {
+  const [flashKey, setFlashKey] = useState(0);
+  const previousValue = useRef<ReactNode>(value);
+  const mounted = useRef(false);
+
+  useEffect(() => {
+    if (!flashOnChange) return;
+    if (!mounted.current) {
+      mounted.current = true;
+      previousValue.current = value;
+      return;
+    }
+    if (Object.is(previousValue.current, value)) return;
+    previousValue.current = value;
+    setFlashKey((current) => current + 1);
+    const timer = window.setTimeout(() => setFlashKey(0), 1300);
+    return () => window.clearTimeout(timer);
+  }, [flashOnChange, value]);
+
   return (
     <div className={cx("kpi", className)} title={title}>
       <span className="kpi-label">{label}</span>
       {value !== undefined ? (
-        <strong className="kpi-value metric">
+        <strong
+          className="kpi-value metric"
+          data-motion={flashKey > 0 ? "value-flash" : undefined}
+          key={flashKey}
+        >
           {value}
           {unit ? <span className="kpi-unit"> {unit}</span> : null}
         </strong>
@@ -627,36 +651,6 @@ export function SettingsSection({
       </header>
       {children}
     </section>
-  );
-}
-
-export function SettingRow({
-  label,
-  description,
-  htmlFor,
-  className,
-  children,
-}: {
-  label: ReactNode;
-  description?: ReactNode;
-  htmlFor?: string;
-  className?: string;
-  children: ReactNode;
-}) {
-  return (
-    <div className={cx("setting-row", className)}>
-      <div className="setting-row-text">
-        {htmlFor ? (
-          <label className="setting-row-title" htmlFor={htmlFor}>
-            {label}
-          </label>
-        ) : (
-          <span className="setting-row-title">{label}</span>
-        )}
-        {description && <p className="setting-row-description">{description}</p>}
-      </div>
-      <div className="setting-row-control">{children}</div>
-    </div>
   );
 }
 

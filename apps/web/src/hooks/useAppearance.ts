@@ -72,11 +72,14 @@ function applyToDocument(next: AppearanceState) {
     .getComputedStyle(root)
     .getPropertyValue("--surface-page")
     .trim();
-  if (themeColor) {
-    document
-      .querySelector('meta[name="theme-color"]')
-      ?.setAttribute("content", themeColor);
+  if (!themeColor) return;
+  let meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+  if (!meta) {
+    meta = document.createElement("meta");
+    meta.name = "theme-color";
+    document.head.appendChild(meta);
   }
+  meta.content = themeColor;
 }
 
 function notify() {
