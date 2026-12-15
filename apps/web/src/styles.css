@@ -395,11 +395,6 @@ body {
   gap: var(--space-3);
 }
 
-.card-danger .card-icon {
-  background: var(--danger-soft);
-  color: var(--danger-ink);
-}
-
 .btn {
   display: inline-flex;
   align-items: center;
@@ -1329,6 +1324,11 @@ textarea.input {
   gap: var(--space-3);
 }
 
+.session-title strong {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .session-meta,
 .session-id {
   color: var(--text-muted);
@@ -1443,6 +1443,8 @@ textarea.input {
 }
 
 .profile-title strong {
+  min-width: 0;
+  overflow-wrap: anywhere;
   font-size: var(--text-md);
   font-weight: 600;
 }
@@ -1778,16 +1780,6 @@ textarea.input {
   }
 }
 
-@media (max-width: 760px) {
-  .kpi-strip {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .kpi-strip > .kpi:last-child:nth-child(odd) {
-    grid-column: span 2;
-  }
-}
-
 @media (max-width: 720px) {
   .page-header {
     flex-direction: column;
@@ -1884,35 +1876,10 @@ textarea.input {
   }
 }
 
-@media (max-width: 680px) {
-  .setting-row {
-    grid-template-columns: minmax(0, 1fr);
-    gap: var(--space-3);
-    align-items: stretch;
-  }
-
-  .setting-row-control {
-    justify-content: flex-start;
-  }
-
-  .settings-group-head,
-  .settings-section-head {
-    flex-direction: column;
-    gap: var(--space-4);
-  }
-
-  .settings-group-actions,
-  .settings-section-actions {
-    width: 100%;
-    justify-content: flex-start;
-  }
-}
-
 @media (max-width: 680px), (pointer: coarse) {
   .btn,
   .icon-btn,
   .theme-toggle,
-  .appearance-toggle,
   .select-trigger,
   .input,
   .chip,
@@ -1922,8 +1889,7 @@ textarea.input {
 
   .btn,
   .icon-btn,
-  .theme-toggle,
-  .appearance-toggle {
+  .theme-toggle {
     height: var(--control-touch);
   }
 
@@ -1940,14 +1906,6 @@ textarea.input {
 
   .banner > .icon-btn {
     margin: 0;
-  }
-
-  .segmented {
-    height: var(--control-touch);
-  }
-
-  .chip-delay {
-    min-width: var(--control-touch);
   }
 
   .select-option {
@@ -2031,8 +1989,7 @@ textarea.input {
     display: none;
   }
 
-  .theme-toggle,
-  .appearance-toggle {
+  .theme-toggle {
     width: var(--control-touch);
     justify-content: center;
     padding: 0;
@@ -2047,7 +2004,6 @@ textarea.input {
     display: none;
   }
 
-  .input-compact,
   .select-field-compact {
     width: 100%;
     flex: 1 1 100%;
@@ -2069,16 +2025,6 @@ textarea.input {
   .login-theme {
     top: var(--space-4);
     right: var(--space-4);
-  }
-}
-
-@media (max-width: 420px) {
-  .kpi-strip {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .kpi-strip > .kpi:last-child:nth-child(odd) {
-    grid-column: auto;
   }
 }
 
@@ -2670,4 +2616,81 @@ button.chip:hover:not(:disabled) {
 .input[aria-invalid="true"],
 .select-trigger[aria-invalid="true"] {
   border-color: var(--danger);
+}
+
+@media (max-width: 760px) {
+  .kpi-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .kpi-strip > .kpi:last-child:nth-child(odd) {
+    grid-column: span 2;
+  }
+}
+
+@media (max-width: 680px) {
+  .setting-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-3);
+    align-items: stretch;
+  }
+
+  .setting-row-control {
+    justify-content: flex-start;
+  }
+
+  .settings-group-head,
+  .settings-section-head {
+    flex-direction: column;
+    gap: var(--space-4);
+  }
+
+  .settings-group-actions,
+  .settings-section-actions {
+    width: 100%;
+    justify-content: flex-start;
+  }
+}
+
+@media (max-width: 680px), (pointer: coarse) {
+  .appearance-toggle {
+    min-height: var(--control-touch);
+    height: var(--control-touch);
+  }
+
+  .segmented {
+    height: calc(var(--control-touch) + 6px);
+  }
+
+  .chip {
+    min-height: var(--control-touch);
+    min-width: var(--control-touch);
+  }
+
+  .chip-delay {
+    min-width: var(--control-touch);
+  }
+}
+
+@media (max-width: 560px) {
+  .appearance-toggle {
+    width: var(--control-touch);
+    justify-content: center;
+    padding: 0;
+  }
+
+  .input-compact {
+    width: 100%;
+    flex: 1 1 100%;
+  }
+}
+
+@media (max-width: 420px) {
+  .kpi-strip {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .kpi-strip > .kpi:last-child:nth-child(odd) {
+    grid-column: auto;
+  }
 }

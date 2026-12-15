@@ -480,7 +480,11 @@ export function ProfilesPage({
                       <span className="mono">
                         {profile.file ?? t("no file", "无文件")}
                       </span>
-                      {profile.url && <span className="mono truncate">{profile.url}</span>}
+                      {profile.url && (
+                        <span className="mono truncate" title={profile.url}>
+                          {profile.url}
+                        </span>
+                      )}
                       <span>
                         {t("updated", "更新于")} {formatDate(profile.updated_at)}
                       </span>
@@ -888,6 +892,7 @@ export function ProfilesPage({
           )}
         </div>
         <textarea
+          aria-label={t("Profile content", "Profile 内容")}
           className="editor-area"
           data-autofocus
           onChange={(event) => setEditContent(event.target.value)}

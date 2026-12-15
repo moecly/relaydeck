@@ -15,6 +15,11 @@ export interface LoginSubmission {
   deviceName: string;
 }
 
+type LoginValidation = {
+  field: "password" | "confirm";
+  message: string;
+};
+
 function defaultDeviceName() {
   if (
     typeof window !== "undefined" &&
@@ -62,21 +67,25 @@ export function LoginScreen({
   const [confirmation, setConfirmation] = useState("");
   const [deviceName, setDeviceName] = useState(defaultDeviceName);
   const [visible, setVisible] = useState(false);
-  const [validation, setValidation] = useState<string | null>(null);
+  const [validation, setValidation] = useState<LoginValidation | null>(null);
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
     if (password.length < 8) {
-      setValidation(
-        t(
+      setValidation({
+        field: "password",
+        message: t(
           "Password must contain at least 8 characters.",
           "密码至少需要 8 个字符。",
         ),
-      );
+      });
       return;
     }
     if (!configured && password !== confirmation) {
-      setValidation(t("Passwords do not match.", "两次输入的密码不一致。"));
+      setValidation({
+        field: "confirm",
+        message: t("Passwords do not match.", "两次输入的密码不一致。"),
+      });
       return;
     }
     setValidation(null);
@@ -120,6 +129,11 @@ export function LoginScreen({
         </p>
         <form className="login-form" onSubmit={submit}>
           <Field
+            error={
+              validation?.field === "password"
+                ? validation.message
+                : undefined
+            }
             hint={t(
               "At least 8 characters. The password is never stored in the browser.",
               "至少 8 个字符。密码不会保存在浏览器中。",
@@ -129,6 +143,12 @@ export function LoginScreen({
           >
             <span className="password-field">
               <input
+                aria-describedby={
+                  validation?.field === "password"
+                    ? "login-password-hint login-password-error"
+                    : "login-password-hint"
+                }
+                aria-invalid={validation?.field === "password" || undefined}
                 autoCapitalize="none"
                 autoComplete={configured ? "current-password" : "new-password"}
                 autoCorrect="off"
@@ -161,6 +181,11 @@ export function LoginScreen({
           </Field>
           {!configured && (
             <Field
+              error={
+                validation?.field === "confirm"
+                  ? validation.message
+                  : undefined
+              }
               htmlFor="login-confirm"
               label={t("Confirm password", "确认密码")}
             >
@@ -192,7 +217,7 @@ export function LoginScreen({
               value={deviceName}
             />
           </Field>
-          {(validation || error) && (
+          {error && (
             <Banner
               title={
                 configured
@@ -201,7 +226,7 @@ export function LoginScreen({
               }
               tone="danger"
             >
-              {validation ?? error}
+              {error}
             </Banner>
           )}
           <Button block loading={busy} type="submit" variant="primary">

@@ -17,6 +17,7 @@ import {
   Button,
   Card,
   Field,
+  SettingsSection,
   Toggle,
 } from "./primitives";
 import { SelectField } from "./SelectField";
@@ -32,10 +33,12 @@ export function CoreManagerCard({
   config,
   onRefresh,
   onNotice,
+  embedded = false,
 }: {
   config: AppConfig;
   onRefresh: () => Promise<void>;
   onNotice: (message: string) => void;
+  embedded?: boolean;
 }) {
   const { t } = useI18n();
   const [status, setStatus] = useState<CoreUpdateStatus | null>(null);
@@ -118,32 +121,29 @@ export function CoreManagerCard({
   const hasRollback = (status?.versions.length ?? 0) > 1;
   const systemdManaged = status?.source === "systemd";
   const bundled = status?.source === "bundled";
-
-  return (
-    <Card
-      actions={
-        <div className="button-row">
-          <Badge tone={coreStateTone(status?.state ?? "idle")}>
-            {status?.state ?? "idle"}
-          </Badge>
-          <Button
-            disabled={busy !== null || systemdManaged}
-            icon={<Icon name="refresh" size={14} />}
-            onClick={() => void check()}
-            size="sm"
-            variant="secondary"
-          >
-            {t("Check for updates", "检查更新")}
-          </Button>
-        </div>
-      }
-      icon="download"
-      subtitle={t(
-        "Packages include a static mihomo fallback; managed updates download and verify newer versions at runtime. Default channel: stable.",
-        "安装包内置静态 mihomo 作为兜底；托管更新会在运行时下载并校验新版本。默认 stable。",
-      )}
-      title={t("Managed core", "托管内核")}
-    >
+  const title = t("Managed core", "托管内核");
+  const description = t(
+    "Packages include a static mihomo fallback; managed updates download and verify newer versions at runtime. Default channel: stable.",
+    "安装包内置静态 mihomo 作为兜底；托管更新会在运行时下载并校验新版本。默认 stable。",
+  );
+  const actions = (
+    <div className="button-row">
+      <Badge tone={coreStateTone(status?.state ?? "idle")}>
+        {status?.state ?? "idle"}
+      </Badge>
+      <Button
+        disabled={busy !== null || systemdManaged}
+        icon={<Icon name="refresh" size={14} />}
+        onClick={() => void check()}
+        size="sm"
+        variant="secondary"
+      >
+        {t("Check for updates", "检查更新")}
+      </Button>
+    </div>
+  );
+  const content = (
+    <>
       {error && (
         <Banner
           onDismiss={() => setError(null)}
@@ -239,19 +239,24 @@ export function CoreManagerCard({
       {status && status.versions.length > 0 && (
         <div className="table-wrap">
           <table className="data-table">
+            <caption className="sr-only">
+              {t("Installed core versions", "已安装内核版本")}
+            </caption>
             <thead>
               <tr>
-                <th>{t("Version", "版本")}</th>
-                <th>{t("Size", "大小")}</th>
-                <th>{t("Status", "状态")}</th>
-                <th>{t("Path", "路径")}</th>
+                <th scope="col">{t("Version", "版本")}</th>
+                <th className="num" scope="col">
+                  {t("Size", "大小")}
+                </th>
+                <th scope="col">{t("Status", "状态")}</th>
+                <th scope="col">{t("Path", "路径")}</th>
               </tr>
             </thead>
             <tbody>
               {status.versions.map((version) => (
                 <tr key={version.version}>
                   <td className="mono">{version.version}</td>
-                  <td className="mono">{formatSize(version.size)}</td>
+                  <td className="mono num">{formatSize(version.size)}</td>
                   <td>
                     <Badge tone={version.active ? "success" : "neutral"}>
                       {version.active ? t("active", "当前") : t("installed", "已安装")}
@@ -264,6 +269,20 @@ export function CoreManagerCard({
           </table>
         </div>
       )}
+    </>
+  );
+
+  if (embedded) {
+    return (
+      <SettingsSection actions={actions} description={description} title={title}>
+        {content}
+      </SettingsSection>
+    );
+  }
+
+  return (
+    <Card actions={actions} icon="download" subtitle={description} title={title}>
+      {content}
     </Card>
   );
 }
@@ -271,9 +290,11 @@ export function CoreManagerCard({
 export function TunPermissionCard({
   onError,
   onNotice,
+  embedded = false,
 }: {
   onError: (message: string) => void;
   onNotice: (message: string) => void;
+  embedded?: boolean;
 }) {
   const { t } = useI18n();
   const [status, setStatus] = useState<TunPermissionStatus | null>(null);
@@ -306,28 +327,25 @@ export function TunPermissionCard({
 
   const ready =
     status?.root || (status?.cap_net_admin && status?.cap_net_raw);
-
-  return (
-    <Card
-      actions={
-        <Button
-          disabled={busy}
-          icon={<Icon name="refresh" size={14} />}
-          loading={busy}
-          onClick={() => void load()}
-          size="sm"
-          variant="secondary"
-        >
-          {t("Check again", "重新检测")}
-        </Button>
-      }
-      icon="shield"
-      subtitle={t(
-        "The daemon never elevates privileges; it only shows the fixed setcap command for the user to run.",
-        "daemon 不自动提权；只展示固定 setcap 命令，由用户确认执行。",
-      )}
-      title={t("TUN on-demand authorization", "TUN 按需授权")}
+  const title = t("TUN on-demand authorization", "TUN 按需授权");
+  const description = t(
+    "The daemon never elevates privileges; it only shows the fixed setcap command for the user to run.",
+    "daemon 不自动提权；只展示固定 setcap 命令，由用户确认执行。",
+  );
+  const actions = (
+    <Button
+      disabled={busy}
+      icon={<Icon name="refresh" size={14} />}
+      loading={busy}
+      onClick={() => void load()}
+      size="sm"
+      variant="secondary"
     >
+      {t("Check again", "重新检测")}
+    </Button>
+  );
+  const content = (
+    <>
       <div className="section-toggle-head">
         <Badge tone={ready ? "success" : "warning"}>
           {ready
@@ -374,6 +392,20 @@ export function TunPermissionCard({
           </p>
         </>
       )}
+    </>
+  );
+
+  if (embedded) {
+    return (
+      <SettingsSection actions={actions} description={description} title={title}>
+        {content}
+      </SettingsSection>
+    );
+  }
+
+  return (
+    <Card actions={actions} icon="shield" subtitle={description} title={title}>
+      {content}
     </Card>
   );
 }
@@ -383,11 +415,13 @@ function StringListEditor({
   onChange,
   placeholder,
   addLabel,
+  label,
 }: {
   values: string[];
   onChange: (values: string[]) => void;
   placeholder?: string;
   addLabel: string;
+  label: string;
 }) {
   const { t } = useI18n();
   return (
@@ -395,6 +429,7 @@ function StringListEditor({
       {values.map((value, index) => (
         <div className="list-editor-row" key={index}>
           <input
+            aria-label={`${label} ${index + 1}`}
             className="input mono"
             onChange={(event) =>
               onChange(
@@ -404,6 +439,7 @@ function StringListEditor({
               )
             }
             placeholder={placeholder}
+            type="text"
             value={value}
           />
           <Button
@@ -433,6 +469,7 @@ export function DnsSettingsCard({
   disabled,
   onReset,
   onChange,
+  embedded = false,
 }: {
   value: DnsConfig;
   tunEnabled?: boolean;
@@ -440,6 +477,7 @@ export function DnsSettingsCard({
   disabled: boolean;
   onReset: () => void;
   onChange: (updater: (current: DnsConfig) => DnsConfig) => void;
+  embedded?: boolean;
 }) {
   const { t } = useI18n();
   const effectiveManaged = value.enabled || tunEnabled;
@@ -459,25 +497,23 @@ export function DnsSettingsCard({
     }));
   }
 
-  return (
-    <Card
-      actions={
-        <div className="button-row">
-          <Badge tone={dirty ? "warning" : "neutral"}>
-            {dirty ? t("unsaved", "未保存") : t("saved", "已保存")}
-          </Badge>
-          <Button disabled={!dirty || disabled} onClick={onReset} size="sm" variant="secondary">
-            {t("Reset", "重置")}
-          </Button>
-        </div>
-      }
-      icon="server"
-      subtitle={t(
-        "When TUN is enabled or DNS management is on, the daemon overrides the profile DNS after Merge/Script. Otherwise the profile DNS is preserved.",
-        "TUN 开启或启用接管时，由 daemon 在 Merge/Script 之后覆盖 profile DNS；否则保留 profile 原有 DNS。",
-      )}
-      title="DNS"
-    >
+  const title = "DNS";
+  const description = t(
+    "When TUN is enabled or DNS management is on, the daemon overrides the profile DNS after Merge/Script. Otherwise the profile DNS is preserved.",
+    "TUN 开启或启用接管时，由 daemon 在 Merge/Script 之后覆盖 profile DNS；否则保留 profile 原有 DNS。",
+  );
+  const actions = (
+    <div className="button-row">
+      <Badge tone={dirty ? "warning" : "neutral"}>
+        {dirty ? t("unsaved", "未保存") : t("saved", "已保存")}
+      </Badge>
+      <Button disabled={!dirty || disabled} onClick={onReset} size="sm" variant="secondary">
+        {t("Reset", "重置")}
+      </Button>
+    </div>
+  );
+  const content = (
+    <>
       <div className="section-toggle-head">
         <Toggle
           checked={value.enabled}
@@ -625,6 +661,7 @@ export function DnsSettingsCard({
           >
             <StringListEditor
               addLabel={t("Add nameserver", "添加 nameserver")}
+              label="Nameserver"
               onChange={(values) =>
                 onChange((current) => ({ ...current, nameserver: values }))
               }
@@ -635,6 +672,7 @@ export function DnsSettingsCard({
           <Field className="span-full" label="Default nameserver">
             <StringListEditor
               addLabel={t("Add default nameserver", "添加 default nameserver")}
+              label="Default nameserver"
               onChange={(values) =>
                 onChange((current) => ({ ...current, default_nameserver: values }))
               }
@@ -645,6 +683,7 @@ export function DnsSettingsCard({
           <Field className="span-full" label="Fallback">
             <StringListEditor
               addLabel={t("Add fallback", "添加 fallback")}
+              label="Fallback"
               onChange={(values) =>
                 onChange((current) => ({ ...current, fallback: values }))
               }
@@ -655,6 +694,7 @@ export function DnsSettingsCard({
           <Field className="span-full" label="Fake-IP filter">
             <StringListEditor
               addLabel={t("Add filter rule", "添加过滤规则")}
+              label="Fake-IP filter"
               onChange={(values) =>
                 onChange((current) => ({ ...current, fake_ip_filter: values }))
               }
@@ -665,6 +705,7 @@ export function DnsSettingsCard({
           <Field className="span-full" label="Proxy server nameserver">
             <StringListEditor
               addLabel={t("Add proxy server DNS", "添加代理服务器 DNS")}
+              label="Proxy server nameserver"
               onChange={(values) =>
                 onChange((current) => ({
                   ...current,
@@ -678,6 +719,7 @@ export function DnsSettingsCard({
           <Field className="span-full" label="Direct nameserver">
             <StringListEditor
               addLabel={t("Add direct nameserver", "添加 direct nameserver")}
+              label="Direct nameserver"
               onChange={(values) =>
                 onChange((current) => ({
                   ...current,
@@ -723,6 +765,7 @@ export function DnsSettingsCard({
           <Field className="span-full" label="fallback-filter ipcidr">
             <StringListEditor
               addLabel={t("Add CIDR", "添加 CIDR")}
+              label="fallback-filter ipcidr"
               onChange={(values) =>
                 onChange((current) => ({
                   ...current,
@@ -739,6 +782,7 @@ export function DnsSettingsCard({
           <Field className="span-full" label="fallback-filter domain">
             <StringListEditor
               addLabel={t("Add domain", "添加域名")}
+              label="fallback-filter domain"
               onChange={(values) =>
                 onChange((current) => ({
                   ...current,
@@ -772,6 +816,20 @@ export function DnsSettingsCard({
           </Field>
         </div>
       </fieldset>
+    </>
+  );
+
+  if (embedded) {
+    return (
+      <SettingsSection actions={actions} description={description} title={title}>
+        {content}
+      </SettingsSection>
+    );
+  }
+
+  return (
+    <Card actions={actions} icon="server" subtitle={description} title={title}>
+      {content}
     </Card>
   );
 }
@@ -784,6 +842,7 @@ export function GeoSettingsCard({
   onChange,
   onError,
   onNotice,
+  embedded = false,
 }: {
   value: GeoConfig;
   dirty: boolean;
@@ -792,6 +851,7 @@ export function GeoSettingsCard({
   onChange: (updater: (current: GeoConfig) => GeoConfig) => void;
   onError: (message: string) => void;
   onNotice: (message: string) => void;
+  embedded?: boolean;
 }) {
   const { t } = useI18n();
   const [status, setStatus] = useState<GeoStatus | null>(null);
@@ -843,33 +903,31 @@ export function GeoSettingsCard({
     }
   }
 
-  return (
-    <Card
-      actions={
-        <div className="button-row">
-          <Badge tone={status?.all_present ? "success" : "warning"}>
-            {status?.all_present ? t("ready", "就绪") : t("incomplete", "不完整")}
-          </Badge>
-          <Button
-            disabled={!dirty || disabled}
-            onClick={onReset}
-            size="sm"
-            variant="secondary"
-          >
-            {t("Reset", "重置")}
-          </Button>
-          <Button disabled={busy !== null} onClick={() => void load()} size="sm" variant="secondary">
-            {t("Refresh status", "刷新状态")}
-          </Button>
-        </div>
-      }
-      icon="cloud"
-      subtitle={t(
-        "Geo files are written to the mihomo -d home; missing or empty files are seeded from the package snapshot on core start. When disabled, the profile geodata fields are untouched.",
-        "Geo 文件写入 mihomo -d home；启动核心时缺失或空的文件会从安装包内置快照补齐；关闭时不修改 profile 的 geodata 字段。",
-      )}
-      title={t("Geo data", "Geo 数据")}
-    >
+  const title = t("Geo data", "Geo 数据");
+  const description = t(
+    "Geo files are written to the mihomo -d home; missing or empty files are seeded from the package snapshot on core start. When disabled, the profile geodata fields are untouched.",
+    "Geo 文件写入 mihomo -d home；启动核心时缺失或空的文件会从安装包内置快照补齐；关闭时不修改 profile 的 geodata 字段。",
+  );
+  const actions = (
+    <div className="button-row">
+      <Badge tone={status?.all_present ? "success" : "warning"}>
+        {status?.all_present ? t("ready", "就绪") : t("incomplete", "不完整")}
+      </Badge>
+      <Button
+        disabled={!dirty || disabled}
+        onClick={onReset}
+        size="sm"
+        variant="secondary"
+      >
+        {t("Reset", "重置")}
+      </Button>
+      <Button disabled={busy !== null} onClick={() => void load()} size="sm" variant="secondary">
+        {t("Refresh status", "刷新状态")}
+      </Button>
+    </div>
+  );
+  const content = (
+    <>
       {error && (
         <Banner
           onDismiss={() => setError(null)}
@@ -966,12 +1024,17 @@ export function GeoSettingsCard({
       {status && status.files.length > 0 && (
         <div className="table-wrap">
           <table className="data-table">
+            <caption className="sr-only">
+              {t("Geo data files", "Geo 数据文件")}
+            </caption>
             <thead>
               <tr>
-                <th>{t("File", "文件")}</th>
-                <th>{t("Status", "状态")}</th>
-                <th>{t("Size", "大小")}</th>
-                <th>{t("Backup", "备份")}</th>
+                <th scope="col">{t("File", "文件")}</th>
+                <th scope="col">{t("Status", "状态")}</th>
+                <th className="num" scope="col">
+                  {t("Size", "大小")}
+                </th>
+                <th scope="col">{t("Backup", "备份")}</th>
               </tr>
             </thead>
             <tbody>
@@ -983,7 +1046,7 @@ export function GeoSettingsCard({
                       {file.present ? t("present", "存在") : t("missing", "缺失")}
                     </Badge>
                   </td>
-                  <td className="mono">{formatSize(file.size)}</td>
+                  <td className="mono num">{formatSize(file.size)}</td>
                   <td>{file.backup ? t("yes", "是") : t("no", "否")}</td>
                 </tr>
               ))}
@@ -991,6 +1054,20 @@ export function GeoSettingsCard({
           </table>
         </div>
       )}
+    </>
+  );
+
+  if (embedded) {
+    return (
+      <SettingsSection actions={actions} description={description} title={title}>
+        {content}
+      </SettingsSection>
+    );
+  }
+
+  return (
+    <Card actions={actions} icon="cloud" subtitle={description} title={title}>
+      {content}
     </Card>
   );
 }

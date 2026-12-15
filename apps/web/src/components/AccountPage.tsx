@@ -297,7 +297,9 @@ export function AccountPage({
                     {t("Last active", "最后活跃")} {formatDate(session.last_seen_at)} ·{" "}
                     {t("expires", "到期")} {formatDate(session.expires_at)}
                   </span>
-                  <span className="session-id mono">{session.id}</span>
+                  <span className="session-id mono" title={session.id}>
+                    {session.id}
+                  </span>
                 </div>
                 <Button
                   disabled={busy !== null}

@@ -18,6 +18,8 @@ function cx(...values: Array<string | false | null | undefined>) {
   return values.filter(Boolean).join(" ");
 }
 
+const formControlTags = new Set(["input", "textarea", "select"]);
+
 export function Button({
   variant = "secondary",
   size = "md",
@@ -209,7 +211,10 @@ export function Field({
         }>,
         { ariaDescribedBy: describedBy, ariaInvalid: Boolean(error) },
       );
-    } else if (typeof children.type === "string") {
+    } else if (
+      typeof children.type === "string" &&
+      formControlTags.has(children.type)
+    ) {
       const existing = (children.props as { "aria-describedby"?: string })[
         "aria-describedby"
       ];
@@ -593,6 +598,34 @@ export function SettingsGroup({
         {actions && <div className="settings-group-actions">{actions}</div>}
       </header>
       <div className="settings-group-body">{children}</div>
+    </section>
+  );
+}
+
+export function SettingsSection({
+  title,
+  description,
+  actions,
+  children,
+}: {
+  title: ReactNode;
+  description?: ReactNode;
+  actions?: ReactNode;
+  children: ReactNode;
+}) {
+  const titleId = useId();
+  return (
+    <section aria-labelledby={titleId} className="settings-section">
+      <header className="settings-section-head">
+        <div>
+          <h3 id={titleId}>{title}</h3>
+          {description && (
+            <p className="settings-section-description">{description}</p>
+          )}
+        </div>
+        {actions && <div className="settings-section-actions">{actions}</div>}
+      </header>
+      {children}
     </section>
   );
 }
