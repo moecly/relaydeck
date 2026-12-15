@@ -1,23 +1,142 @@
 import { useEffect, useState } from "react";
 import { api } from "../api/client";
-import type { AppConfig, Rule } from "../api/types";
+import type { AppConfig, Rule, RulesUpdateRequest } from "../api/types";
 import { useDraft } from "../hooks/useDraft";
 import { errorMessage } from "../format";
 import { useI18n } from "../i18n";
 import { ConfirmDialog } from "./Modal";
 import { Icon } from "./icons";
 import {
+  Badge,
   Banner,
   Button,
   Card,
   DirtyBadge,
-  EmptyState,
   PageHeader,
   Toggle,
 } from "./primitives";
 
+type RuleBucket = "rules" | "prepend" | "append";
+type EditableRules = Pick<RulesUpdateRequest, "rules" | "prepend" | "append" | "delete">;
+
 function newRuleId() {
   return globalThis.crypto?.randomUUID?.() ?? `rule-${Date.now()}-${Math.random()}`;
+}
+
+function editableRules(config: AppConfig): EditableRules {
+  return {
+    rules: config.rules.rules ?? [],
+    prepend: config.rules.prepend ?? [],
+    append: config.rules.append ?? [],
+    delete: config.rules.delete ?? [],
+  };
+}
+
+function RuleBucketEditor({
+  bucket,
+  title,
+  description,
+  emptyLabel,
+  addLabel,
+  placeholder,
+  rules,
+  onAdd,
+  onChangeRule,
+  onMoveRule,
+  onRequestDelete,
+}: {
+  bucket: RuleBucket;
+  title: string;
+  description: string;
+  emptyLabel: string;
+  addLabel: string;
+  placeholder?: string;
+  rules: Rule[];
+  onAdd: () => void;
+  onChangeRule: (id: string, patch: Partial<Rule>) => void;
+  onMoveRule: (index: number, offset: number) => void;
+  onRequestDelete: (rule: Rule, index: number) => void;
+}) {
+  const { t } = useI18n();
+  return (
+    <section className="rule-bucket">
+      <div className="rule-bucket-head">
+        <div>
+          <strong>{title}</strong>
+          <p className="section-note">{description}</p>
+        </div>
+        <Button
+          icon={<Icon name="plus" size={14} />}
+          onClick={onAdd}
+          size="sm"
+          variant="secondary"
+        >
+          {addLabel}
+        </Button>
+      </div>
+      {rules.length === 0 ? (
+        <p className="section-note">{emptyLabel}</p>
+      ) : (
+        <div className="rule-list">
+          {rules.map((rule, index) => (
+            <div className="rule-row" key={rule.id}>
+              <span className="rule-index mono">
+                {String(index + 1).padStart(2, "0")}
+              </span>
+              <input
+                aria-label={t(
+                  "{bucket} rule {number}",
+                  "{bucket}第 {number} 条规则",
+                  { bucket: title, number: index + 1 },
+                )}
+                className="input mono rule-input"
+                data-rule-bucket={bucket}
+                onChange={(event) => onChangeRule(rule.id, { value: event.target.value })}
+                placeholder={placeholder}
+                spellCheck={false}
+                value={rule.value}
+              />
+              <div className="rule-toggle">
+                <Toggle
+                  checked={rule.enabled}
+                  compact
+                  label={t("Enabled", "启用")}
+                  onChange={(checked) => onChangeRule(rule.id, { enabled: checked })}
+                />
+              </div>
+              <div className="button-row">
+                <Button
+                  disabled={index === 0}
+                  onClick={() => onMoveRule(index, -1)}
+                  size="sm"
+                  variant="ghost"
+                >
+                  {t("Move up", "上移")}
+                </Button>
+                <Button
+                  disabled={index === rules.length - 1}
+                  onClick={() => onMoveRule(index, 1)}
+                  size="sm"
+                  variant="ghost"
+                >
+                  {t("Move down", "下移")}
+                </Button>
+              </div>
+              <Button
+                className="btn-quiet-danger rule-delete"
+                icon={<Icon name="trash" size={14} />}
+                onClick={() => onRequestDelete(rule, index)}
+                size="sm"
+                variant="ghost"
+              >
+                {t("Delete", "删除")}
+              </Button>
+            </div>
+          ))}
+        </div>
+      )}
+    </section>
+  );
 }
 
 export function RulesPage({
@@ -34,13 +153,15 @@ export function RulesPage({
   onDirtyChange: (dirty: boolean) => void;
 }) {
   const { t } = useI18n();
-  const serverRules = config.rules.rules;
-  const draft = useDraft<Rule[]>(serverRules, JSON.stringify(serverRules));
+  const serverRules = editableRules(config);
+  const draft = useDraft<EditableRules>(serverRules, JSON.stringify(serverRules));
   const [saving, setSaving] = useState(false);
   const [validation, setValidation] = useState<string | null>(null);
-  const [deleteTarget, setDeleteTarget] = useState<{ rule: Rule; index: number } | null>(
-    null,
-  );
+  const [deleteTarget, setDeleteTarget] = useState<{
+    bucket: RuleBucket;
+    rule: Rule;
+    index: number;
+  } | null>(null);
 
   useEffect(() => {
     onDirtyChange(draft.dirty);
@@ -53,48 +174,89 @@ export function RulesPage({
     [onDirtyChange],
   );
 
-  function updateRule(id: string, patch: Partial<Rule>) {
-    draft.update((current) =>
+  function bucketTitle(bucket: RuleBucket) {
+    if (bucket === "prepend") return t("Prepend", "前置");
+    if (bucket === "append") return t("Append", "后置");
+    return t("Override", "整表覆盖");
+  }
+
+  function updateBucket(
+    bucket: RuleBucket,
+    updater: (rules: Rule[]) => Rule[],
+  ) {
+    draft.update((current) => ({
+      ...current,
+      [bucket]: updater(current[bucket]),
+    }));
+    setValidation(null);
+  }
+
+  function updateRule(bucket: RuleBucket, id: string, patch: Partial<Rule>) {
+    updateBucket(bucket, (current) =>
       current.map((rule) => (rule.id === id ? { ...rule, ...patch } : rule)),
     );
-    setValidation(null);
   }
 
-  function addRule() {
-    draft.update((current) => [
+  function addRule(bucket: RuleBucket) {
+    updateBucket(bucket, (current) => [
       ...current,
-      { enabled: true, id: newRuleId(), value: "MATCH,DIRECT" },
+      {
+        enabled: true,
+        id: newRuleId(),
+        value: bucket === "rules" ? "MATCH,DIRECT" : "",
+      },
     ]);
+  }
+
+  function moveRule(bucket: RuleBucket, index: number, offset: number) {
+    draft.update((current) => {
+      const rules = current[bucket];
+      const target = index + offset;
+      if (target < 0 || target >= rules.length) return current;
+      const next = [...rules];
+      [next[index], next[target]] = [next[target], next[index]];
+      return { ...current, [bucket]: next };
+    });
     setValidation(null);
   }
 
-  function moveRule(index: number, offset: number) {
-    const target = index + offset;
-    if (target < 0 || target >= draft.value.length) return;
-    draft.update((current) => {
-      const next = [...current];
-      [next[index], next[target]] = [next[target], next[index]];
-      return next;
-    });
+  function updateDelete(next: string[]) {
+    draft.update((current) => ({ ...current, delete: next }));
     setValidation(null);
   }
 
   function confirmRemove() {
     if (!deleteTarget) return;
-    draft.update((current) => current.filter((rule) => rule.id !== deleteTarget.rule.id));
+    updateBucket(deleteTarget.bucket, (current) =>
+      current.filter((rule) => rule.id !== deleteTarget.rule.id),
+    );
     setDeleteTarget(null);
-    setValidation(null);
   }
 
   async function save() {
-    if (draft.value.some((rule) => !rule.value.trim())) {
+    const invalidRule = (["rules", "prepend", "append"] as const).some((bucket) =>
+      draft.value[bucket].some((rule) => !rule.value.trim()),
+    );
+    if (invalidRule) {
       setValidation(t("Rule values cannot be empty.", "规则值不能为空。"));
+      return;
+    }
+    if (draft.value.delete.some((value) => !value.trim())) {
+      setValidation(
+        t("Deleted rule values cannot be empty.", "删除项不能为空。"),
+      );
       return;
     }
     setSaving(true);
     setValidation(null);
     try {
-      await api.updateRules(draft.value);
+      const request: RulesUpdateRequest = {
+        rules: draft.value.rules,
+        prepend: draft.value.prepend,
+        append: draft.value.append,
+        delete: draft.value.delete.map((value) => value.trim()),
+      };
+      await api.updateRules(request);
       await onRefresh();
       draft.markSaved(draft.value);
       onNotice(t("Rules saved.", "规则已保存。"));
@@ -109,6 +271,11 @@ export function RulesPage({
     draft.reset();
     setValidation(null);
   }
+
+  const ruleCount =
+    draft.value.rules.length +
+    draft.value.prepend.length +
+    draft.value.append.length;
 
   return (
     <div className="page-stack">
@@ -135,16 +302,26 @@ export function RulesPage({
           </div>
         }
         description={t(
-          "Rules match in order. Saving writes the daemon config and reloads the running core.",
-          "规则按顺序匹配；保存后写入 daemon 配置，并在 core running 时由重载流程应用。",
+          "Subscription rules are kept by default. Prepend and append rules extend them, delete entries remove exact matches, and a non-empty override replaces the profile list before extensions.",
+          "默认保留订阅规则；前置与后置规则做增补，删除项按完整规则移除，非空整表覆盖会先替换订阅规则再应用扩展。",
         )}
         eyebrow="RULES"
         meta={
           <>
             <span>mode: {config.rules.mode}</span>
-            <span>
-              {t("{count} rules", "{count} 条", { count: draft.value.length })}
-            </span>
+            <span>{t("{count} rules", "{count} 条", { count: ruleCount })}</span>
+            {draft.value.delete.length > 0 && (
+              <Badge tone="warning">
+                {t("{count} deletions", "{count} 项删除", {
+                  count: draft.value.delete.length,
+                })}
+              </Badge>
+            )}
+            {draft.value.rules.length > 0 && (
+              <Badge tone="warning">
+                {t("override active", "整表覆盖生效")}
+              </Badge>
+            )}
             <DirtyBadge dirty={draft.dirty} />
           </>
         }
@@ -162,83 +339,110 @@ export function RulesPage({
       )}
 
       <Card
+        icon="rules"
+        subtitle={t(
+          "Extensions apply before the profile list is merged into the runtime config. Disabled rules keep their position but are omitted from rendering.",
+          "扩展规则会先于 Merge/Script 写入运行时配置；停用的规则保留位置，但不会进入最终配置。",
+        )}
+        title={t("Rule extensions", "规则扩展")}
+      >
+        <RuleBucketEditor
+          addLabel={t("Add prepend rule", "添加前置规则")}
+          bucket="prepend"
+          description={t(
+            "Inserted before subscription rules.",
+            "插入到订阅规则之前。",
+          )}
+          emptyLabel={t(
+            "No prepend rules. Subscription rules stay first.",
+            "没有前置规则，订阅规则保持原顺序。",
+          )}
+          onChangeRule={(id, patch) => updateRule("prepend", id, patch)}
+          onAdd={() => addRule("prepend")}
+          onMoveRule={(index, offset) => moveRule("prepend", index, offset)}
+          onRequestDelete={(rule, index) =>
+            setDeleteTarget({ bucket: "prepend", index, rule })
+          }
+          placeholder="DOMAIN-SUFFIX,example.com,PROXY"
+          rules={draft.value.prepend}
+          title={t("Prepend", "前置")}
+        />
+        <div className="section-divider" />
+        <RuleBucketEditor
+          addLabel={t("Add append rule", "添加后置规则")}
+          bucket="append"
+          description={t(
+            "Appended after subscription rules.",
+            "追加到订阅规则之后。",
+          )}
+          emptyLabel={t(
+            "No append rules. Subscription rules end as-is.",
+            "没有后置规则，订阅规则顺序保持不变。",
+          )}
+          onChangeRule={(id, patch) => updateRule("append", id, patch)}
+          onAdd={() => addRule("append")}
+          onMoveRule={(index, offset) => moveRule("append", index, offset)}
+          onRequestDelete={(rule, index) =>
+            setDeleteTarget({ bucket: "append", index, rule })
+          }
+          placeholder="MATCH,PROXY"
+          rules={draft.value.append}
+          title={t("Append", "后置")}
+        />
+      </Card>
+
+      <Card
         actions={
           <Button
             icon={<Icon name="plus" size={14} />}
-            onClick={addRule}
+            onClick={() => updateDelete([...draft.value.delete, ""])}
             size="sm"
             variant="secondary"
           >
-            {t("Add rule", "添加规则")}
+            {t("Add deleted rule", "添加删除项")}
           </Button>
         }
         icon="rules"
         subtitle={t(
-          "Keep at least one MATCH fallback rule; disabled rules keep their position.",
-          "至少保留一条 MATCH 兜底规则；停用的规则仍保留顺序。",
+          "Exact rule strings removed from the profile or override list before prepend/append. No mainland whitelist or LAN rules are built in.",
+          "按完整规则字符串从订阅或整表覆盖规则中移除，然后再应用前置/后置；不内置大陆白名单或 LAN 规则。",
         )}
-        title={t("Rule list", "规则列表")}
+        title={t("Delete profile rules", "删除订阅规则")}
       >
-        {draft.value.length === 0 ? (
-          <EmptyState
-            action={
-              <Button onClick={addRule} variant="primary">
-                {t("Add first rule", "添加第一条规则")}
-              </Button>
-            }
-            hint={t(
-              "Use MATCH,DIRECT or MATCH,PROXY as the final fallback rule.",
-              "建议以 MATCH,DIRECT 或 MATCH,PROXY 作为最后一条兜底规则。",
+        {draft.value.delete.length === 0 ? (
+          <p className="section-note">
+            {t(
+              "No rules will be removed from the profile list.",
+              "当前不会从订阅规则中移除任何条目。",
             )}
-            icon="rules"
-            title={t("No rules", "没有规则")}
-          />
+          </p>
         ) : (
-          <div className="rule-list">
-            {draft.value.map((rule, index) => (
-              <div className="rule-row" key={rule.id}>
-                <span className="rule-index mono">
-                  {String(index + 1).padStart(2, "0")}
-                </span>
+          <div className="list-editor">
+            {draft.value.delete.map((value, index) => (
+              <div className="list-editor-row" key={index}>
                 <input
-                  aria-label={t("Rule {number}", "第 {number} 条规则", {
+                  aria-label={t("Deleted rule {number}", "删除项 {number}", {
                     number: index + 1,
                   })}
-                  className="input mono rule-input"
-                  onChange={(event) => updateRule(rule.id, { value: event.target.value })}
+                  className="input mono"
+                  data-rule-delete="true"
+                  onChange={(event) =>
+                    updateDelete(
+                      draft.value.delete.map((item, itemIndex) =>
+                        itemIndex === index ? event.target.value : item,
+                      ),
+                    )
+                  }
+                  placeholder="DOMAIN-SUFFIX,example.com,DIRECT"
                   spellCheck={false}
-                  value={rule.value}
+                  value={value}
                 />
-                <div className="rule-toggle">
-                  <Toggle
-                    checked={rule.enabled}
-                    compact
-                    label={t("Enabled", "启用")}
-                    onChange={(checked) => updateRule(rule.id, { enabled: checked })}
-                  />
-                </div>
-                <div className="button-row">
-                  <Button
-                    disabled={index === 0}
-                    onClick={() => moveRule(index, -1)}
-                    size="sm"
-                    variant="ghost"
-                  >
-                    {t("Move up", "上移")}
-                  </Button>
-                  <Button
-                    disabled={index === draft.value.length - 1}
-                    onClick={() => moveRule(index, 1)}
-                    size="sm"
-                    variant="ghost"
-                  >
-                    {t("Move down", "下移")}
-                  </Button>
-                </div>
                 <Button
-                  className="btn-quiet-danger rule-delete"
-                  icon={<Icon name="trash" size={14} />}
-                  onClick={() => setDeleteTarget({ index, rule })}
+                  onClick={() =>
+                    updateDelete(
+                      draft.value.delete.filter((_, itemIndex) => itemIndex !== index),
+                    )
+                  }
                   size="sm"
                   variant="ghost"
                 >
@@ -250,14 +454,51 @@ export function RulesPage({
         )}
       </Card>
 
+      <Card
+        actions={
+          draft.value.rules.length > 0 ? (
+            <Badge tone="warning">{t("override active", "整表覆盖生效")}</Badge>
+          ) : undefined
+        }
+        icon="rules"
+        subtitle={t(
+          "When non-empty, replaces every subscription/profile rule. Leave empty to preserve profile rules; prepend, append and delete still apply.",
+          "非空时替换全部订阅/profile 规则；留空则保留订阅规则，前置、后置与删除项仍然生效。",
+        )}
+        title={t("Full override", "整表覆盖")}
+      >
+        <RuleBucketEditor
+          addLabel={t("Add override rule", "添加覆盖规则")}
+          bucket="rules"
+          description={t(
+            "Replaces the subscription rule list when at least one rule is present.",
+            "至少存在一条规则时，替换订阅的规则列表。",
+          )}
+          emptyLabel={t(
+            "No override rules; subscription/profile rules are preserved.",
+            "没有覆盖规则，订阅/profile 规则会被保留。",
+          )}
+          onChangeRule={(id, patch) => updateRule("rules", id, patch)}
+          onAdd={() => addRule("rules")}
+          onMoveRule={(index, offset) => moveRule("rules", index, offset)}
+          onRequestDelete={(rule, index) =>
+            setDeleteTarget({ bucket: "rules", index, rule })
+          }
+          placeholder="MATCH,DIRECT"
+          rules={draft.value.rules}
+          title={t("Override rules", "覆盖规则")}
+        />
+      </Card>
+
       <ConfirmDialog
         confirmLabel={t("Delete rule", "删除规则")}
         description={
           deleteTarget
             ? t(
-                "Rule {number}: {value}",
-                "第 {number} 条：{value}",
+                "{bucket} rule {number}: {value}",
+                "{bucket}第 {number} 条：{value}",
                 {
+                  bucket: bucketTitle(deleteTarget.bucket),
                   number: deleteTarget.index + 1,
                   value:
                     deleteTarget.rule.value || t("(empty rule)", "（空规则）"),

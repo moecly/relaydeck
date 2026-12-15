@@ -277,6 +277,8 @@ class FakeController:
         self.secret = "browser-smoke-secret"
         self.mode = "rule"
         self.selection = "node-a"
+        self.delay_requests = []
+        self.group_delay_requests = []
         self.connections = [
             {
                 "id": "conn-1",
@@ -340,7 +342,7 @@ class FakeController:
                                     "name": "Proxy",
                                     "type": "Selector",
                                     "now": controller.selection,
-                                    "all": ["node-a", "node-b"],
+                                    "all": ["node-a", "node-b", "dead"],
                                 },
                                 "node-a": {
                                     "name": "node-a",
@@ -351,6 +353,11 @@ class FakeController:
                                     "name": "node-b",
                                     "type": "Shadowsocks",
                                     "history": [{"time": "", "delay": 88}],
+                                },
+                                "dead": {
+                                    "name": "dead",
+                                    "type": "Shadowsocks",
+                                    "history": [],
                                 },
                                 "GLOBAL": {
                                     "name": "GLOBAL",
@@ -371,6 +378,33 @@ class FakeController:
                             "connections": controller.connections,
                         },
                     )
+                if path.startswith("/group/") and path.endswith("/delay"):
+                    controller.group_delay_requests.append(path)
+                    return self.send_json(
+                        504, {"message": "get delay: all proxies timeout"}
+                    )
+                if path.startswith("/proxies/") and path.endswith("/delay"):
+                    name = urllib.parse.unquote(
+                        path[len("/proxies/") : -len("/delay")]
+                    )
+                    query = urllib.parse.parse_qs(
+                        urllib.parse.urlparse(self.path).query
+                    )
+                    controller.delay_requests.append(
+                        {
+                            "name": name,
+                            "url": (query.get("url") or [None])[0],
+                            "timeout": (query.get("timeout") or [None])[0],
+                        }
+                    )
+                    if name == "dead":
+                        return self.send_json(
+                            504, {"message": "get delay: all proxies timeout"}
+                        )
+                    delay = {"node-a": 111, "node-b": 222}.get(name)
+                    if delay is None:
+                        return self.send_json(404, {"message": "not found"})
+                    return self.send_json(200, {"delay": delay})
                 return self.send_json(404, {"message": "not found"})
 
             def do_PATCH(self):
@@ -587,15 +621,15 @@ def main():
                 "name": "browser-core-smoke",
                 "kind": "local",
                 "content": (
-                    "mixed-port: 7890\\n"
-                    "proxies: []\\n"
-                    "proxy-groups:\\n"
-                    "  - name: PROXY\\n"
-                    "    type: select\\n"
-                    "    proxies:\\n"
-                    "      - DIRECT\\n"
-                    "rules:\\n"
-                    "  - MATCH,DIRECT\\n"
+                    "mixed-port: 7890\n"
+                    "proxies: []\n"
+                    "proxy-groups:\n"
+                    "  - name: PROXY\n"
+                    "    type: select\n"
+                    "    proxies:\n"
+                    "      - DIRECT\n"
+                    "rules:\n"
+                    "  - MATCH,DIRECT\n"
                 ),
             },
         )
@@ -707,6 +741,25 @@ def main():
                 controller.selection == "node-b"
                 and controller.mode == "global"
                 and controller.connections == [],
+            )
+        )
+        marionette.click_text("整组测速", exact=True)
+        marionette.wait_text("111 ms")
+        marionette.wait_text("222 ms")
+        marionette.wait_text("166 ms")
+        marionette.wait_text("超时")
+        checks.append(
+            (
+                "runtime-group-delay",
+                len(controller.delay_requests) == 3
+                and {item["name"] for item in controller.delay_requests}
+                == {"node-a", "node-b", "dead"}
+                and all(
+                    item["url"] == "http://cp.cloudflare.com/generate_204"
+                    and item["timeout"] == "10000"
+                    for item in controller.delay_requests
+                )
+                and controller.group_delay_requests == [],
             )
         )
         marionette.click_text("概览")
@@ -1007,8 +1060,18 @@ def main():
 
         marionette.click_text("规则")
         marionette.wait_text("规则编辑")
+        prepend_value = f"DOMAIN-SUFFIX,prepend-{run_id}.com,PROXY"
+        append_value = f"DOMAIN-SUFFIX,append-{run_id}.com,DIRECT"
+        delete_value = "DOMAIN-SUFFIX,old.example,DIRECT"
         rule_value = f"DOMAIN-SUFFIX,example-{run_id}.com,DIRECT"
-        marionette.set_value(".rule-row input.input", rule_value)
+        marionette.click_text("添加前置规则", exact=True)
+        marionette.set_value('input[data-rule-bucket="prepend"]', prepend_value)
+        marionette.click_text("添加后置规则", exact=True)
+        marionette.set_value('input[data-rule-bucket="append"]', append_value)
+        marionette.click_text("添加删除项", exact=True)
+        marionette.set_value('input[data-rule-delete="true"]', delete_value)
+        marionette.click_text("添加覆盖规则", exact=True)
+        marionette.set_value('input[data-rule-bucket="rules"]', rule_value)
         marionette.wait_button_enabled("保存更改")
         marionette.click_text("保存更改", exact=True)
         marionette.wait_text("规则已保存")
@@ -1016,10 +1079,20 @@ def main():
         if screenshot_dir:
             marionette.screenshot(screenshot_dir / "rules-desktop.png")
         status = json_api(config_url, token)
+        saved_rules = status["rules"]
         checks.append(
             (
                 "rules-save",
-                any(rule["value"] == rule_value for rule in status["rules"]["rules"]),
+                any(rule["value"] == rule_value for rule in saved_rules["rules"])
+                and any(
+                    rule["value"] == prepend_value
+                    for rule in saved_rules["prepend"]
+                )
+                and any(
+                    rule["value"] == append_value
+                    for rule in saved_rules["append"]
+                )
+                and delete_value in saved_rules["delete"],
             )
         )
 

@@ -9,7 +9,7 @@ import type {
   RuntimeProviders,
   RuntimeTraffic,
 } from "../api/types";
-import { errorMessage } from "../format";
+import { errorMessage, type Tone } from "../format";
 import { useI18n } from "../i18n";
 import {
   Badge,
@@ -30,11 +30,17 @@ function formatBytes(bytes: number) {
 
 function delayTone(
   delay: number | undefined,
-): "success" | "warning" | "danger" | "neutral" {
-  if (delay === undefined) return "neutral";
+): Tone {
+  if (delay === undefined || delay <= 0) return "neutral";
   if (delay <= 150) return "success";
   if (delay <= 400) return "warning";
   return "danger";
+}
+
+interface DelayDisplay {
+  label: string;
+  tone: Tone;
+  title?: string;
 }
 
 function lastDelay(history: { delay: number }[]) {
@@ -62,7 +68,7 @@ export function RuntimePage({
   const [level, setLevel] = useState("info");
   const [mode, setMode] = useState(config.network.mode);
   const [providers, setProviders] = useState<RuntimeProviders | null>(null);
-  const [delays, setDelays] = useState<Record<string, string>>({});
+  const [delays, setDelays] = useState<Record<string, DelayDisplay>>({});
   const [connectionQuery, setConnectionQuery] = useState("");
   const [showClosed, setShowClosed] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
@@ -215,12 +221,67 @@ export function RuntimePage({
     setBusy(`delay:${name}`);
     try {
       const result = await api.runtimeDelay({ name, group });
-      setDelays((current) => ({
-        ...current,
-        [name]: result.error
-          ? t("failed: {error}", "失败：{error}", { error: result.error })
-          : `${result.delay} ms`,
-      }));
+      const errorLabel = (error: string) =>
+        /timeout|504/i.test(error)
+          ? t("Timeout", "超时")
+          : t("Error", "失败");
+      if (group) {
+        const failedCount = result.results.filter((item) => item.error).length;
+        setDelays((current) => {
+          const next = { ...current };
+          for (const item of result.results) {
+            next[item.name] = item.error
+              ? {
+                  label: errorLabel(item.error),
+                  tone: "danger",
+                  title: item.error,
+                }
+              : {
+                  label: `${item.delay} ms`,
+                  tone: delayTone(item.delay),
+                };
+          }
+          next[name] = result.error
+            ? {
+                label:
+                  result.results.length > 0
+                    ? t("all failed", "全部失败")
+                    : t("failed", "失败"),
+                tone: "danger",
+                title: result.error,
+              }
+            : {
+                label: `${result.delay} ms`,
+                tone: failedCount > 0 ? "warning" : delayTone(result.delay),
+                title:
+                  failedCount > 0
+                    ? t(
+                        "Average of successful members; {count} failed",
+                        "成功节点平均延迟；{count} 个失败",
+                        { count: failedCount },
+                      )
+                    : t(
+                        "Average of successful members",
+                        "成功节点平均延迟",
+                      ),
+              };
+          return next;
+        });
+      } else {
+        setDelays((current) => ({
+          ...current,
+          [name]: result.error
+            ? {
+                label: errorLabel(result.error),
+                tone: "danger",
+                title: result.error,
+              }
+            : {
+                label: `${result.delay} ms`,
+                tone: delayTone(result.delay),
+              },
+        }));
+      }
       if (result.error) {
         setError(result.error);
       } else {
@@ -409,7 +470,12 @@ export function RuntimePage({
                     </div>
                     <div className="button-row">
                       {delays[group.name] && (
-                        <Badge tone="info">{delays[group.name]}</Badge>
+                        <Badge
+                          title={delays[group.name].title}
+                          tone={delays[group.name].tone}
+                        >
+                          {delays[group.name].label}
+                        </Badge>
                       )}
                       <Badge tone="info">{group.now ?? "—"}</Badge>
                       <Button
@@ -451,7 +517,12 @@ export function RuntimePage({
                                 <Badge tone={delayTone(delay)}>{delay} ms</Badge>
                               )}
                               {delays[member] && (
-                                <Badge tone="info">{delays[member]}</Badge>
+                                <Badge
+                                  title={delays[member].title}
+                                  tone={delays[member].tone}
+                                >
+                                  {delays[member].label}
+                                </Badge>
                               )}
                             </button>
                             <button
@@ -477,7 +548,12 @@ export function RuntimePage({
                           >
                             {member}
                             {delays[member] && (
-                              <Badge tone="info">{delays[member]}</Badge>
+                              <Badge
+                                title={delays[member].title}
+                                tone={delays[member].tone}
+                              >
+                                {delays[member].label}
+                              </Badge>
                             )}
                           </span>
                           <button

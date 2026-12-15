@@ -82,15 +82,17 @@ export function Badge({
   tone = "neutral",
   dot = false,
   className,
+  title,
   children,
 }: {
   tone?: Tone;
   dot?: boolean;
   className?: string;
+  title?: string;
   children: ReactNode;
 }) {
   return (
-    <span className={cx("badge", `badge-${tone}`, className)}>
+    <span className={cx("badge", `badge-${tone}`, className)} title={title}>
       {dot && <span aria-hidden="true" className="badge-dot" />}
       {children}
     </span>

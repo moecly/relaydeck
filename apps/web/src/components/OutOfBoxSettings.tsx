@@ -525,10 +525,47 @@ export function DnsSettingsCard({
               value={value.fake_ip_range}
             />
           </Field>
+          <Field htmlFor="settings-dns-range6" label="Fake-IP range6">
+            <input
+              className="input mono"
+              id="settings-dns-range6"
+              onChange={(event) =>
+                onChange((current) => ({
+                  ...current,
+                  fake_ip_range6: event.target.value,
+                }))
+              }
+              placeholder="fdfe:dcba:9876::1/64"
+              value={value.fake_ip_range6}
+            />
+          </Field>
+          <Field htmlFor="settings-dns-filter-mode" label="Fake-IP filter mode">
+            <SelectField
+              id="settings-dns-filter-mode"
+              onChange={(next) =>
+                onChange((current) => ({
+                  ...current,
+                  fake_ip_filter_mode: next,
+                }))
+              }
+              options={[
+                { value: "blacklist", label: "blacklist" },
+                { value: "whitelist", label: "whitelist" },
+              ]}
+              value={value.fake_ip_filter_mode}
+            />
+          </Field>
           <Toggle
             checked={value.ipv6}
             label="DNS IPv6"
             onChange={(checked) => onChange((current) => ({ ...current, ipv6: checked }))}
+          />
+          <Toggle
+            checked={value.prefer_h3}
+            label={t("Prefer H3", "优先 H3")}
+            onChange={(checked) =>
+              onChange((current) => ({ ...current, prefer_h3: checked }))
+            }
           />
           <Toggle
             checked={value.use_hosts}
@@ -538,10 +575,30 @@ export function DnsSettingsCard({
             }
           />
           <Toggle
+            checked={value.use_system_hosts}
+            label={t("Use system hosts", "使用系统 hosts")}
+            onChange={(checked) =>
+              onChange((current) => ({ ...current, use_system_hosts: checked }))
+            }
+          />
+          <Toggle
             checked={value.respect_rules}
             label={t("Respect rules", "遵循 rules")}
             onChange={(checked) =>
               onChange((current) => ({ ...current, respect_rules: checked }))
+            }
+          />
+          <Toggle
+            checked={value.direct_nameserver_follow_policy}
+            label={t(
+              "Direct nameserver follows policy",
+              "直连 nameserver 遵循策略",
+            )}
+            onChange={(checked) =>
+              onChange((current) => ({
+                ...current,
+                direct_nameserver_follow_policy: checked,
+              }))
             }
           />
         </div>
@@ -605,6 +662,19 @@ export function DnsSettingsCard({
               }
               placeholder="223.5.5.5"
               values={value.proxy_server_nameserver}
+            />
+          </Field>
+          <Field className="span-full" label="Direct nameserver">
+            <StringListEditor
+              addLabel={t("Add direct nameserver", "添加 direct nameserver")}
+              onChange={(values) =>
+                onChange((current) => ({
+                  ...current,
+                  direct_nameserver: values,
+                }))
+              }
+              placeholder="223.5.5.5"
+              values={value.direct_nameserver}
             />
           </Field>
         </div>

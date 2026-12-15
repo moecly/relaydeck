@@ -1497,6 +1497,23 @@ textarea.input {
   flex-direction: column;
 }
 
+.rule-bucket-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+  margin-bottom: var(--space-4);
+}
+
+.rule-bucket-head > div {
+  min-width: 0;
+}
+
+.rule-bucket-head .section-note {
+  margin: var(--space-1) 0 0;
+}
+
 .rule-row {
   display: grid;
   grid-template-columns: 30px minmax(0, 1fr) auto auto;

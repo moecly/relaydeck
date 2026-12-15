@@ -61,6 +61,9 @@ export interface DnsConfig {
   ipv6: boolean;
   enhanced_mode: string;
   fake_ip_range: string;
+  fake_ip_range6: string;
+  fake_ip_filter_mode: string;
+  prefer_h3: boolean;
   fake_ip_filter: string[];
   default_nameserver: string[];
   nameserver: string[];
@@ -68,8 +71,11 @@ export interface DnsConfig {
   fallback_filter: DnsFallbackFilter;
   nameserver_policy: Record<string, string[]>;
   use_hosts: boolean;
+  use_system_hosts: boolean;
   respect_rules: boolean;
   proxy_server_nameserver: string[];
+  direct_nameserver: string[];
+  direct_nameserver_follow_policy: boolean;
 }
 
 export interface GeoConfig {
@@ -205,6 +211,16 @@ export interface Rule {
 export interface RulesConfig {
   mode: string;
   rules: Rule[];
+  prepend: Rule[];
+  append: Rule[];
+  delete: string[];
+}
+
+export interface RulesUpdateRequest {
+  rules: Rule[];
+  prepend: Rule[];
+  append: Rule[];
+  delete: string[];
 }
 
 export interface Profile {
@@ -516,10 +532,17 @@ export interface RuntimeDelayRequest {
   timeout_ms?: number | null;
 }
 
+export interface RuntimeDelayNode {
+  name: string;
+  delay: number;
+  error: string | null;
+}
+
 export interface RuntimeDelayResult {
   name: string;
   delay: number;
   error: string | null;
+  results: RuntimeDelayNode[];
 }
 
 export interface RuntimeProvider {

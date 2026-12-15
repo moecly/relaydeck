@@ -26,6 +26,7 @@ import type {
   ProfileUpdateRequest,
   RenderResult,
   Rule,
+  RulesUpdateRequest,
   RuntimeCloseResult,
   RuntimeConnections,
   RuntimeDelayRequest,
@@ -309,10 +310,10 @@ class ApiClient {
     return this.request<Rule[]>("/api/v1/rules");
   }
 
-  updateRules(rules: Rule[]) {
+  updateRules(request: RulesUpdateRequest) {
     return this.request<Rule[]>("/api/v1/rules", {
       method: "PUT",
-      body: JSON.stringify({ rules }),
+      body: JSON.stringify(request),
     });
   }
 

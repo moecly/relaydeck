@@ -420,8 +420,8 @@ export function ProfilesPage({
           </div>
         }
         description={t(
-          "The base profile provides proxy content. Merge and Script layers apply in order, and the daemon always rewrites control-plane fields.",
-          "基础 profile 决定代理内容；Merge 与 Script 按顺序叠加，控制面字段始终由 daemon 覆盖。",
+          "The base profile provides proxy content. Optional Merge and Script layers apply in order when present, and the daemon always rewrites control-plane fields.",
+          "基础 profile 决定代理内容；可选的 Merge 与 Script 存在时按顺序叠加，控制面字段始终由 daemon 覆盖。",
         )}
         eyebrow="PROFILES"
         meta={
@@ -558,8 +558,8 @@ export function ProfilesPage({
 
       <Modal
         description={t(
-          "Subscriptions are downloaded and validated before being added. Merge/Script profiles are created by the default configuration and cannot be added here.",
-          "订阅会先下载并校验，成功后才添加。Merge/Script 由默认配置创建，不在 UI 中新增。",
+          "Subscriptions are downloaded and validated before being added. Optional legacy Merge/Script profiles are not created automatically and cannot be added here.",
+          "订阅会先下载并校验，成功后才添加。可选的旧版 Merge/Script 不会自动创建，也不在 UI 中新增。",
         )}
         footer={
           <>

@@ -1144,11 +1144,11 @@ export function SettingsPage({
               <Field
                 className="span-full"
                 hint={t(
-                  "Comma-separated hosts/domains; empty entries are ignored.",
-                  "逗号分隔的主机/域名列表；空项会被忽略。",
+                  "Comma-separated custom hosts/domains; empty entries are ignored. Default loopback and LAN bypass is merged when enabled below.",
+                  "逗号分隔的自定义主机/域名；空项会被忽略。启用下方选项时会合并默认回环与内网绕过。",
                 )}
                 htmlFor="settings-proxy-bypass"
-                label="Bypass"
+                label={t("Custom bypass", "自定义绕过")}
               >
                 <input
                   className="input mono"
@@ -1173,8 +1173,8 @@ export function SettingsPage({
               <Toggle
                 checked={proxyDraft.value.use_default_bypass}
                 label={t(
-                  "Append default bypass (localhost / 127.0.0.1 / ::1)",
-                  "追加默认绕过（localhost / 127.0.0.1 / ::1）",
+                  "Append CVR default bypass (localhost, loopback, LAN CIDRs, ::1)",
+                  "追加 CVR 默认绕过（localhost、回环、内网网段、::1）",
                 )}
                 onChange={(checked) =>
                   proxyDraft.update((current) => ({
