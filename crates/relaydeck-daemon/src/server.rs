@@ -17,7 +17,7 @@ use relaydeck_protocol::{
     GeoStatus, GeoUpdateResult, ProfileCreateRequest, ProfileImportRequest, ProfileImportResult,
     ProfileUpdateRequest, RenderRequest, RpcRequest, RpcResponse, RulesUpdateRequest,
     RuntimeCloseResult, RuntimeConnections, RuntimeDelayRequest, RuntimeDelayResult, RuntimeHealth,
-    RuntimeMode, RuntimeProviderRefreshRequest, RuntimeProviders, RuntimeProxies,
+    RuntimeMode, RuntimeProviderRefreshRequest, RuntimeProviders, RuntimeProxies, RuntimeRules,
     RuntimeSelectRequest, RuntimeSelectionResult, RuntimeVersion, SystemProxyUpdateRequest,
     TunConfig, TunPermissionStatus, TunUpdateRequest, WebDavConfig, method,
 };
@@ -291,6 +291,7 @@ fn api_router() -> Router<Arc<Daemon>> {
         .route("/runtime/version", get(http_runtime_version))
         .route("/runtime/health", get(http_runtime_health))
         .route("/runtime/proxies", get(http_runtime_proxies))
+        .route("/runtime/rules", get(http_runtime_rules))
         .route("/runtime/proxies/select", post(http_runtime_select_proxy))
         .route("/runtime/delay", post(http_runtime_delay))
         .route("/runtime/providers", get(http_runtime_providers))
@@ -477,6 +478,7 @@ async fn dispatch_rpc(daemon: &Arc<Daemon>, request: RpcRequest) -> ApiResult<se
         method::RUNTIME_VERSION => to_value(daemon.runtime_version().await?),
         method::RUNTIME_HEALTH => to_value(daemon.runtime_health().await?),
         method::RUNTIME_PROXIES => to_value(daemon.runtime_proxies().await?),
+        method::RUNTIME_RULES => to_value(daemon.runtime_rules().await?),
         method::RUNTIME_PROXY_SELECT => {
             let select = request.decode_params::<RuntimeSelectRequest>()?;
             to_value(daemon.select_runtime_proxy(select).await?)
@@ -1056,6 +1058,16 @@ async fn http_runtime_proxies(
     Ok(Json(
         daemon.runtime_proxies().await.map_err(error_response)?,
     ))
+}
+
+async fn http_runtime_rules(
+    State(daemon): State<Arc<Daemon>>,
+    headers: HeaderMap,
+) -> Result<Json<RuntimeRules>, (StatusCode, Json<ApiError>)> {
+    require_auth(&daemon, &headers)
+        .await
+        .map_err(error_response)?;
+    Ok(Json(daemon.runtime_rules().await.map_err(error_response)?))
 }
 
 async fn http_runtime_select_proxy(

@@ -494,6 +494,16 @@ export interface RuntimeProxies {
   global: RuntimeProxyGroup | null;
 }
 
+export interface RuntimeRule {
+  type: string;
+  payload: string;
+  proxy: string;
+}
+
+export interface RuntimeRules {
+  rules: RuntimeRule[];
+}
+
 export interface RuntimeConnectionMetadata {
   network: string;
   type: string;

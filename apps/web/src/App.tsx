@@ -678,6 +678,7 @@ export default function App() {
                 (config ? (
                   <RulesPage
                     config={config}
+                    coreState={status.core.state}
                     onDirtyChange={dirtyHandlers.rules}
                     onError={showError}
                     onNotice={showNotice}

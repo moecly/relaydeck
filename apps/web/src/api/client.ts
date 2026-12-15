@@ -37,6 +37,7 @@ import type {
   RuntimeProxies,
   RuntimeProviderRefreshRequest,
   RuntimeProviders,
+  RuntimeRules,
   RuntimeSelectionResult,
   RuntimeTraffic,
   RuntimeVersion,
@@ -377,6 +378,10 @@ class ApiClient {
 
   runtimeProxies() {
     return this.request<RuntimeProxies>("/api/v1/runtime/proxies");
+  }
+
+  runtimeRules() {
+    return this.request<RuntimeRules>("/api/v1/runtime/rules");
   }
 
   selectRuntimeProxy(group: string, name: string) {

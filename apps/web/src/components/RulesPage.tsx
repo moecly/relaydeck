@@ -1,6 +1,12 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "../api/client";
-import type { AppConfig, Rule, RulesUpdateRequest } from "../api/types";
+import type {
+  AppConfig,
+  CoreState,
+  Rule,
+  RulesUpdateRequest,
+  RuntimeRule,
+} from "../api/types";
 import { useDraft } from "../hooks/useDraft";
 import { errorMessage } from "../format";
 import { useI18n } from "../i18n";
@@ -12,7 +18,9 @@ import {
   Button,
   Card,
   DirtyBadge,
+  EmptyState,
   PageHeader,
+  Spinner,
   Toggle,
 } from "./primitives";
 
@@ -30,6 +38,23 @@ function editableRules(config: AppConfig): EditableRules {
     append: config.rules.append ?? [],
     delete: config.rules.delete ?? [],
   };
+}
+
+function matchesRuntimeRule(rule: RuntimeRule, query: string) {
+  const needle = query.trim().toLowerCase();
+  if (!needle) return true;
+  return (
+    rule.payload.toLowerCase().includes(needle) ||
+    rule.type.toLowerCase().includes(needle) ||
+    rule.proxy.toLowerCase().includes(needle)
+  );
+}
+
+function runtimeRuleTone(proxy: string) {
+  const normalized = proxy.trim().toUpperCase();
+  if (normalized === "REJECT" || normalized === "REJECT-DROP") return "danger";
+  if (normalized === "DIRECT") return "neutral";
+  return "info";
 }
 
 function RuleBucketEditor({
@@ -141,12 +166,14 @@ function RuleBucketEditor({
 
 export function RulesPage({
   config,
+  coreState,
   onRefresh,
   onError,
   onNotice,
   onDirtyChange,
 }: {
   config: AppConfig;
+  coreState: CoreState;
   onRefresh: () => Promise<void>;
   onError: (message: string) => void;
   onNotice: (message: string) => void;
@@ -155,6 +182,10 @@ export function RulesPage({
   const { t } = useI18n();
   const serverRules = editableRules(config);
   const draft = useDraft<EditableRules>(serverRules, JSON.stringify(serverRules));
+  const [runtimeRules, setRuntimeRules] = useState<RuntimeRule[] | null>(null);
+  const [runtimeLoading, setRuntimeLoading] = useState(false);
+  const [runtimeError, setRuntimeError] = useState<string | null>(null);
+  const [runtimeQuery, setRuntimeQuery] = useState("");
   const [saving, setSaving] = useState(false);
   const [validation, setValidation] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<{
@@ -162,6 +193,37 @@ export function RulesPage({
     rule: Rule;
     index: number;
   } | null>(null);
+
+  const loadRuntimeRules = useCallback(async () => {
+    if (config.core.kind !== "mihomo") {
+      setRuntimeRules(null);
+      setRuntimeError(null);
+      return;
+    }
+    setRuntimeLoading(true);
+    setRuntimeError(null);
+    try {
+      const result = await api.runtimeRules();
+      setRuntimeRules(result.rules);
+    } catch (error) {
+      setRuntimeRules(null);
+      setRuntimeError(errorMessage(error));
+    } finally {
+      setRuntimeLoading(false);
+    }
+  }, [config.core.kind]);
+
+  useEffect(() => {
+    void loadRuntimeRules();
+  }, [loadRuntimeRules, coreState, config.active_profile]);
+
+  const filteredRuntimeRules = useMemo(
+    () =>
+      (runtimeRules ?? [])
+        .map((rule, index) => ({ rule, index }))
+        .filter(({ rule }) => matchesRuntimeRule(rule, runtimeQuery)),
+    [runtimeRules, runtimeQuery],
+  );
 
   useEffect(() => {
     onDirtyChange(draft.dirty);
@@ -258,6 +320,7 @@ export function RulesPage({
       };
       await api.updateRules(request);
       await onRefresh();
+      await loadRuntimeRules();
       draft.markSaved(draft.value);
       onNotice(t("Rules saved.", "规则已保存。"));
     } catch (error) {
@@ -337,6 +400,139 @@ export function RulesPage({
           {validation}
         </Banner>
       )}
+
+      <Card
+        actions={
+          <div className="button-row">
+            {runtimeRules && (
+              <Badge tone="neutral">
+                {t("{count} rules", "{count} 条", {
+                  count: runtimeRules.length,
+                })}
+              </Badge>
+            )}
+            <Button
+              icon={<Icon name="refresh" size={14} />}
+              loading={runtimeLoading}
+              onClick={() => void loadRuntimeRules()}
+              size="sm"
+              variant="secondary"
+            >
+              {t("Refresh", "刷新")}
+            </Button>
+          </div>
+        }
+        icon="rules"
+        subtitle={t(
+          "Effective rules reported by mihomo after profile rules, extensions, Merge and Script are applied. Read-only.",
+          "mihomo 实际生效的规则列表，包含订阅规则、规则扩展、Merge 与 Script 的结果；只读。",
+        )}
+        title={t("Runtime rules", "运行时规则")}
+      >
+        {config.core.kind !== "mihomo" ? (
+          <EmptyState
+            hint={t(
+              "Switch core.kind to mihomo to load runtime rules.",
+              "将 core.kind 设为 mihomo 后即可读取运行时规则。",
+            )}
+            icon="rules"
+            title={t("Runtime rules unavailable", "运行时规则不可用")}
+          />
+        ) : runtimeError ? (
+          <Banner
+            title={
+              coreState === "running"
+                ? t("Cannot load runtime rules", "无法读取运行时规则")
+                : t(
+                    "Start the mihomo core to load runtime rules",
+                    "启动 mihomo 内核后读取运行时规则",
+                  )
+            }
+            tone="warning"
+          >
+            {coreState === "running" ? (
+              runtimeError
+            ) : (
+              <>
+                {t(
+                  "Runtime rules come from the running mihomo controller. Start the core in Settings, then refresh.",
+                  "运行时规则来自正在运行的 mihomo 控制器；请在设置页启动内核后刷新。",
+                )}
+                <span className="runtime-rule-error-detail">{runtimeError}</span>
+              </>
+            )}
+          </Banner>
+        ) : runtimeLoading && runtimeRules === null ? (
+          <Spinner label={t("Loading runtime rules", "正在读取运行时规则")} />
+        ) : runtimeRules === null || runtimeRules.length === 0 ? (
+          <EmptyState
+            hint={t(
+              "Select a profile and start the mihomo core to load effective rules.",
+              "选择 profile 并启动 mihomo 内核后，这里会显示实际生效的规则。",
+            )}
+            icon="rules"
+            title={t("No runtime rules", "暂无运行时规则")}
+          />
+        ) : (
+          <>
+            <div className="runtime-rules-toolbar">
+              <input
+                aria-label={t("Search runtime rules", "搜索运行时规则")}
+                className="input"
+                onChange={(event) => setRuntimeQuery(event.target.value)}
+                placeholder={t(
+                  "Search payload, type or proxy",
+                  "搜索 payload、类型或代理",
+                )}
+                spellCheck={false}
+                value={runtimeQuery}
+              />
+              <span className="section-note">
+                {t(
+                  "{shown} of {total}",
+                  "显示 {shown} / {total}",
+                  {
+                    shown: filteredRuntimeRules.length,
+                    total: runtimeRules.length,
+                  },
+                )}
+              </span>
+            </div>
+            {filteredRuntimeRules.length === 0 ? (
+              <p className="section-note">
+                {t(
+                  "No runtime rules match the search.",
+                  "没有匹配的运行时规则。",
+                )}
+              </p>
+            ) : (
+              <div className="runtime-rules-list" data-runtime-rules="true">
+                {filteredRuntimeRules.map(({ rule, index }) => (
+                  <div
+                    className="runtime-rule-row"
+                    key={`${index}-${rule.type}-${rule.payload}-${rule.proxy}`}
+                  >
+                    <span className="rule-index mono">
+                      {String(index + 1).padStart(2, "0")}
+                    </span>
+                    <div className="runtime-rule-body">
+                      <span className="runtime-rule-payload mono">
+                        {rule.payload || "-"}
+                      </span>
+                      <span className="runtime-rule-meta">
+                        <Badge tone="neutral">{rule.type || "Unknown"}</Badge>
+                        <Badge tone={runtimeRuleTone(rule.proxy)}>
+                          {rule.proxy || "-"}
+                        </Badge>
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </>
+        )}
+      </Card>
 
       <Card
         icon="rules"

@@ -4,8 +4,8 @@ use relaydeck_protocol::{
     ApiError, ApiResult, AppConfig, CoreKind, CoreState, CoreStatus, ErrorCode, RenderRequest,
     RuntimeCloseResult, RuntimeConnections, RuntimeDelayNode, RuntimeDelayRequest,
     RuntimeDelayResult, RuntimeHealth, RuntimeMode, RuntimeProviderRefreshRequest,
-    RuntimeProviders, RuntimeProxies, RuntimeProxyNode, RuntimeRule, RuntimeSelectRequest,
-    RuntimeSelectionResult, RuntimeVersion,
+    RuntimeProviders, RuntimeProxies, RuntimeProxyNode, RuntimeRule, RuntimeRules,
+    RuntimeSelectRequest, RuntimeSelectionResult, RuntimeVersion,
 };
 use relaydeck_runtime::{DEFAULT_DELAY_TIMEOUT_MS, RuntimeClient, RuntimeError, build_proxy_view};
 
@@ -30,6 +30,16 @@ impl Daemon {
                 }
             }
         }
+    }
+
+    pub async fn runtime_rules(&self) -> ApiResult<RuntimeRules> {
+        let config = self.raw_config().await;
+        let rules = self
+            .runtime_client(&config)?
+            .rules()
+            .await
+            .map_err(runtime_error)?;
+        Ok(RuntimeRules { rules })
     }
 
     async fn live_runtime_proxies(&self, config: &AppConfig) -> ApiResult<RuntimeProxies> {
@@ -1049,6 +1059,76 @@ proxy-groups:
             ..AppConfig::default()
         })
         .expect("runtime client")
+    }
+
+    async fn rules_fixture() -> Json<serde_json::Value> {
+        Json(serde_json::json!({
+            "rules": [
+                {"type": "DomainSuffix", "payload": "example.org", "proxy": "Proxy"},
+                {"type": "Match", "payload": "", "proxy": "DIRECT"}
+            ]
+        }))
+    }
+
+    #[tokio::test]
+    async fn runtime_rules_reads_effective_mihomo_rules() {
+        let Some(listener) = delay_fixture_listener().await else {
+            return;
+        };
+        let port = listener.local_addr().expect("addr").port();
+        let app = Router::new().route("/rules", get(rules_fixture));
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.expect("serve");
+        });
+
+        let root = tempfile::tempdir().expect("temp");
+        let paths = Paths::from_dirs(
+            root.path().join("config"),
+            root.path().join("data"),
+            root.path().join("state"),
+            root.path().join("run"),
+        );
+        let daemon = crate::Daemon::load(paths, None).await.expect("load daemon");
+        let mut config = daemon.raw_config().await;
+        config.core.kind = CoreKind::Mihomo;
+        config.core.auto_start = false;
+        config.core.api_host = "127.0.0.1".into();
+        config.core.api_port = port;
+        config.core.api_secret = String::new();
+        daemon.update_config(config).await.expect("update config");
+
+        let result = daemon.runtime_rules().await.expect("runtime rules");
+        assert_eq!(result.rules.len(), 2);
+        assert_eq!(result.rules[0].kind, "DomainSuffix");
+        assert_eq!(result.rules[0].payload, "example.org");
+        assert_eq!(result.rules[0].proxy, "Proxy");
+        assert_eq!(result.rules[1].kind, "Match");
+        assert_eq!(result.rules[1].payload, "");
+        assert_eq!(result.rules[1].proxy, "DIRECT");
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn runtime_rules_rejects_fake_core_without_fabricating_rules() {
+        let root = tempfile::tempdir().expect("temp");
+        let paths = Paths::from_dirs(
+            root.path().join("config"),
+            root.path().join("data"),
+            root.path().join("state"),
+            root.path().join("run"),
+        );
+        let daemon = crate::Daemon::load(paths, None).await.expect("load daemon");
+        let mut config = daemon.raw_config().await;
+        config.core.kind = CoreKind::Fake;
+        daemon.update_config(config).await.expect("update config");
+
+        let error = daemon
+            .runtime_rules()
+            .await
+            .expect_err("fake core has no runtime rules");
+        assert_eq!(error.code, ErrorCode::Unavailable);
+        assert!(error.message.contains("core.kind=mihomo"));
     }
 
     #[tokio::test]

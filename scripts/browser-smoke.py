@@ -378,6 +378,24 @@ class FakeController:
                             "connections": controller.connections,
                         },
                     )
+                if path == "/rules":
+                    return self.send_json(
+                        200,
+                        {
+                            "rules": [
+                                {
+                                    "type": "DomainSuffix",
+                                    "payload": "example.org",
+                                    "proxy": "Proxy",
+                                },
+                                {
+                                    "type": "Match",
+                                    "payload": "",
+                                    "proxy": "DIRECT",
+                                },
+                            ]
+                        },
+                    )
                 if path.startswith("/group/") and path.endswith("/delay"):
                     controller.group_delay_requests.append(path)
                     return self.send_json(
@@ -1060,6 +1078,24 @@ def main():
 
         marionette.click_text("规则")
         marionette.wait_text("规则编辑")
+        marionette.wait_text("运行时规则")
+        marionette.wait_text("example.org")
+        runtime_rules_ok = (
+            marionette.script(
+                """
+                const rows = Array.from(document.querySelectorAll(".runtime-rule-row"));
+                const text = document.body.innerText;
+                return rows.length === 2 &&
+                  text.includes("DomainSuffix") &&
+                  text.includes("example.org") &&
+                  text.includes("Proxy") &&
+                  text.includes("Match") &&
+                  text.includes("DIRECT");
+                """
+            )
+            is True
+        )
+        checks.append(("rules-runtime", runtime_rules_ok))
         prepend_value = f"DOMAIN-SUFFIX,prepend-{run_id}.com,PROXY"
         append_value = f"DOMAIN-SUFFIX,append-{run_id}.com,DIRECT"
         delete_value = "DOMAIN-SUFFIX,old.example,DIRECT"
