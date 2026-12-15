@@ -149,8 +149,9 @@ impl CoreEngine for MihomoCore {
 fn core_home(config_path: &Path) -> PathBuf {
     config_path
         .parent()
-        .map(|parent| parent.join("core-home"))
-        .unwrap_or_else(|| PathBuf::from("core-home"))
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."))
 }
 
 pub(crate) fn prepare_core_home(config_path: &Path) -> CoreResult<PathBuf> {
@@ -200,5 +201,19 @@ impl Drop for MihomoCore {
         if let Some(child) = &mut self.child {
             let _ = child.start_kill();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn core_home_is_the_runtime_config_parent() {
+        let config = Path::new("/tmp/relaydeck/runtime/core-home/config.yaml");
+        assert_eq!(
+            core_home(config),
+            PathBuf::from("/tmp/relaydeck/runtime/core-home")
+        );
     }
 }

@@ -102,6 +102,8 @@ def main():
         checks.append(("core-start", core_start["state"] == "running"))
         core_home = home / ".local/share/relaydeck/runtime/core-home"
         checks.append(("core-home", core_home.is_dir()))
+        core_runtime = core_home / "config.yaml"
+        checks.append(("runtime-config-in-core-home", core_runtime.is_file()))
         time.sleep(1)
         core_status = api(
             f"http://127.0.0.1:{args.port}/api/v1/core/status",
@@ -120,7 +122,8 @@ def main():
         checks.append(
             (
                 "dns-rendered",
-                "dns:" in rendered["yaml"] and "listen: 127.0.0.1:11053" in rendered["yaml"],
+                "dns:" in rendered["yaml"]
+                and "listen: 127.0.0.1:11053" in rendered["yaml"],
             )
         )
         mihomo = find_mihomo(args.mihomo)
@@ -134,6 +137,22 @@ def main():
         if test.returncode != 0:
             print(test.stdout)
             print(test.stderr, file=sys.stderr)
+
+        config["dns"]["listen"] = "127.0.0.1:11054"
+        reload_result = api(config_url, token, "PUT", config)
+        checks.append(
+            (
+                "config-hot-reload",
+                "core.reload" in reload_result.get("applied", []),
+            )
+        )
+        checks.append(
+            (
+                "runtime-config-updated",
+                core_runtime.is_file()
+                and "127.0.0.1:11054" in core_runtime.read_text(),
+            )
+        )
 
         tun = api(
             f"http://127.0.0.1:{args.port}/api/v1/core/tun-permission",

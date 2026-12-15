@@ -88,11 +88,7 @@ pub(crate) fn current_link(paths: &Paths) -> PathBuf {
 }
 
 pub(crate) fn core_home(paths: &Paths) -> PathBuf {
-    paths
-        .runtime_config
-        .parent()
-        .map(|parent| parent.join("core-home"))
-        .unwrap_or_else(|| paths.data_dir.join("core-home"))
+    paths.core_home()
 }
 
 pub(crate) fn resolve_core(paths: &Paths, config: &CoreConfig) -> Option<ResolvedCore> {

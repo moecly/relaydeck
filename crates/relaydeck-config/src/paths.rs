@@ -65,7 +65,10 @@ impl Paths {
         let config_file = config_dir.join("config.yaml");
         let auth_file = config_dir.join("auth.json");
         let profiles_dir = data_dir.join("profiles");
-        let runtime_config = data_dir.join("runtime").join("config.yaml");
+        let runtime_config = data_dir
+            .join("runtime")
+            .join("core-home")
+            .join("config.yaml");
         let socket_path = runtime_dir.join("daemon.sock");
         let helper_socket = runtime_dir.join("helper.sock");
         Self {
@@ -102,7 +105,7 @@ impl Paths {
     pub fn core_home(&self) -> PathBuf {
         self.runtime_config
             .parent()
-            .map(|parent| parent.join("core-home"))
+            .map(Path::to_path_buf)
             .unwrap_or_else(|| self.data_dir.join("core-home"))
     }
 
@@ -148,5 +151,17 @@ mod tests {
             .profile_path("nested/profile.yaml")
             .expect("relative path");
         assert!(path.starts_with(&paths.profiles_dir));
+    }
+
+    #[test]
+    fn runtime_config_lives_inside_core_home() {
+        let (_root, paths) = test_paths();
+        let core_home = paths.core_home();
+        assert_eq!(core_home, paths.data_dir.join("runtime").join("core-home"));
+        assert_eq!(
+            paths.runtime_config.parent(),
+            Some(core_home.as_path()),
+            "mihomo rejects PUT /configs paths outside its -d home"
+        );
     }
 }
