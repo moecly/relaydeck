@@ -299,6 +299,7 @@ mod tests {
     use flate2::Compression;
     use flate2::write::GzEncoder;
     use relaydeck_config::Paths;
+    use relaydeck_protocol::{ProfileCreateRequest, ProfileKind};
     use sha2::{Digest, Sha256};
     use std::io::Write;
     use std::os::unix::fs::PermissionsExt;
@@ -387,6 +388,20 @@ mod tests {
         config.core.binary = "mihomo".into();
         config.core.validate_config = true;
         daemon.update_config(config).await.expect("update config");
+        let profile = daemon
+            .create_profile(ProfileCreateRequest {
+                name: "core-update".into(),
+                kind: ProfileKind::Local,
+                url: None,
+                content: Some("proxies: []\nrules:\n  - MATCH,DIRECT\n".into()),
+                interval_minutes: None,
+            })
+            .await
+            .expect("create profile");
+        daemon
+            .select_profile(&profile.id)
+            .await
+            .expect("select profile");
 
         let old_dir = core_manager::managed_root(&daemon.paths).join("1.0.0");
         std::fs::create_dir_all(&old_dir).expect("old version dir");

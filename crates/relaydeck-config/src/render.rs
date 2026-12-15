@@ -156,7 +156,7 @@ fn apply_rules(config: &mut Mapping, app: &AppConfig) {
     let mut rules = if !override_rules.is_empty() {
         override_rules
     } else {
-        match config.remove(&Value::String("rules".into())) {
+        match config.remove(Value::String("rules".into())) {
             Some(Value::Sequence(items)) => items,
             _ => Vec::new(),
         }
@@ -379,12 +379,12 @@ fn apply_dns(config: &mut Mapping, app: &AppConfig) -> Result<()> {
 }
 
 fn apply_tun_dns_fallback(config: &mut Mapping, app: &AppConfig) {
-    let mut dns = match config.remove(&Value::String("dns".into())) {
+    let mut dns = match config.remove(Value::String("dns".into())) {
         Some(Value::Mapping(existing)) => existing,
         _ => Mapping::new(),
     };
     let current_mode = dns
-        .get(&Value::String("enhanced-mode".into()))
+        .get(Value::String("enhanced-mode".into()))
         .and_then(Value::as_str)
         .unwrap_or("fake-ip");
     if current_mode != "fake-ip" {
@@ -394,10 +394,10 @@ fn apply_tun_dns_fallback(config: &mut Mapping, app: &AppConfig) {
 
     insert(&mut dns, "enable", Value::Bool(true));
     insert(&mut dns, "ipv6", Value::Bool(app.network.ipv6));
-    if !dns.contains_key(&Value::String("enhanced-mode".into())) {
+    if !dns.contains_key(Value::String("enhanced-mode".into())) {
         insert(&mut dns, "enhanced-mode", Value::String("fake-ip".into()));
     }
-    if !dns.contains_key(&Value::String("fake-ip-range".into())) {
+    if !dns.contains_key(Value::String("fake-ip-range".into())) {
         insert(
             &mut dns,
             "fake-ip-range",
@@ -410,11 +410,11 @@ fn apply_tun_dns_fallback(config: &mut Mapping, app: &AppConfig) {
 
 fn ensure_fake_ip_range6(dns: &mut Mapping, ipv6: bool) {
     let is_fake_ip = dns
-        .get(&Value::String("enhanced-mode".into()))
+        .get(Value::String("enhanced-mode".into()))
         .and_then(Value::as_str)
         .is_none_or(|mode| mode == "fake-ip");
     let range6_missing = dns
-        .get(&Value::String("fake-ip-range6".into()))
+        .get(Value::String("fake-ip-range6".into()))
         .and_then(Value::as_str)
         .is_none_or(|value| value.trim().is_empty());
     if ipv6 && is_fake_ip && range6_missing {

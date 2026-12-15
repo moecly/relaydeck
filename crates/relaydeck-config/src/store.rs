@@ -237,11 +237,11 @@ impl ConfigStore {
 
         let mut retained = Vec::with_capacity(config.profiles.len());
         for profile in config.profiles.drain(..) {
-            if let Some(file) = legacy_generated_profile_file(&profile) {
-                if self.profile_matches_legacy(file, legacy_template(file)) {
-                    cleanup.push(file.to_string());
-                    continue;
-                }
+            if let Some(file) = legacy_generated_profile_file(&profile)
+                && self.profile_matches_legacy(file, legacy_template(file))
+            {
+                cleanup.push(file.to_string());
+                continue;
             }
             retained.push(profile);
         }
@@ -402,8 +402,10 @@ mod tests {
         store
             .write_profile(LEGACY_SCRIPT_FILE, LEGACY_SCRIPT_CONTENT)
             .expect("write script");
-        let mut legacy = AppConfig::default();
-        legacy.version = 1;
+        let mut legacy = AppConfig {
+            version: 1,
+            ..AppConfig::default()
+        };
         legacy.rules.rules = vec![relaydeck_protocol::Rule::new("MATCH,DIRECT")];
         let default = Profile::local("Default", LEGACY_DEFAULT_FILE);
         let mut merge = Profile::local("Merge", LEGACY_MERGE_FILE);
@@ -430,8 +432,10 @@ mod tests {
         store
             .write_profile(LEGACY_DEFAULT_FILE, custom)
             .expect("write custom default");
-        let mut legacy = AppConfig::default();
-        legacy.version = 1;
+        let mut legacy = AppConfig {
+            version: 1,
+            ..AppConfig::default()
+        };
         let default = Profile::local("Default", LEGACY_DEFAULT_FILE);
         legacy.select_profile(&default.id);
         legacy.profiles = vec![default];
