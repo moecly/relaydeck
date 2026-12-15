@@ -1,4 +1,5 @@
 use chrono::Utc;
+use relaydeck_config::normalize_subscription_url;
 use relaydeck_protocol::{
     ApiError, ApiResult, ErrorCode, ProfileCreateRequest, ProfileImportRequest,
     ProfileImportResult, ProfileKind, SubscriptionUpdateResult,
@@ -12,15 +13,16 @@ impl Daemon {
         &self,
         request: ProfileImportRequest,
     ) -> ApiResult<ProfileImportResult> {
-        let url = request.url.trim();
-        if url.is_empty() {
+        let raw_url = request.url.trim();
+        if raw_url.is_empty() {
             return Err(ApiError::bad_request("subscription URL must not be empty"));
         }
-        if !(url.starts_with("http://") || url.starts_with("https://")) {
+        if !(raw_url.starts_with("http://") || raw_url.starts_with("https://")) {
             return Err(ApiError::bad_request(
                 "subscription URL must use http or https",
             ));
         }
+        let url = normalize_subscription_url(raw_url);
         if request.interval_minutes == Some(0) {
             return Err(ApiError::bad_request(
                 "profile interval must be greater than zero",
@@ -30,7 +32,7 @@ impl Daemon {
             .name
             .map(|name| name.trim().to_string())
             .filter(|name| !name.is_empty());
-        let fetched = match fetch_subscription(url, None, None).await? {
+        let fetched = match fetch_subscription(&url, None, None).await? {
             SubscriptionFetch::NotModified => {
                 return Err(ApiError::new(
                     ErrorCode::Unavailable,
@@ -48,13 +50,13 @@ impl Daemon {
         } = fetched;
         let name = explicit_name
             .or(suggested_name)
-            .unwrap_or_else(|| subscription_name(url));
+            .unwrap_or_else(|| subscription_name(&url));
         let previous_active = self.config.read().await.active_profile.clone();
         let profile = self
             .create_profile(ProfileCreateRequest {
                 name,
                 kind: ProfileKind::Subscription,
-                url: Some(url.to_string()),
+                url: Some(url),
                 content: Some(content.clone()),
                 interval_minutes: request.interval_minutes,
             })
@@ -227,6 +229,21 @@ mod tests {
         (axum::http::StatusCode::INTERNAL_SERVER_ERROR, "boom")
     }
 
+    async fn flag_free_subscription(
+        axum::extract::RawQuery(query): axum::extract::RawQuery,
+    ) -> Result<&'static str, (axum::http::StatusCode, &'static str)> {
+        if query
+            .as_deref()
+            .is_some_and(|query| query.to_ascii_lowercase().contains("flag=clash"))
+        {
+            return Err((
+                axum::http::StatusCode::BAD_REQUEST,
+                "flag=clash must be removed",
+            ));
+        }
+        Ok("proxies: []\n")
+    }
+
     #[tokio::test]
     async fn imports_selects_and_persists_subscription_userinfo() {
         let (_root, daemon) = test_daemon().await;
@@ -340,5 +357,42 @@ mod tests {
             .expect("import with explicit name");
         assert_eq!(explicit.profile.name, "Custom Name");
         assert!(!explicit.selected);
+    }
+
+    #[tokio::test]
+    async fn import_normalizes_flag_clash_and_persists_clean_url() {
+        let (_root, daemon) = test_daemon().await;
+        let listener = match TcpListener::bind("127.0.0.1:0").await {
+            Ok(listener) => listener,
+            Err(error) => {
+                eprintln!("skipping profile import normalization fixture: {error}");
+                return;
+            }
+        };
+        let address = listener.local_addr().expect("addr");
+        let app = Router::new().route("/sub", get(flag_free_subscription));
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.expect("serve");
+        });
+
+        let expected = format!("http://{address}/sub?token={{SECRET_dnqxwvss}}#frag");
+        let result = daemon
+            .import_profile(ProfileImportRequest {
+                name: Some("normalized".into()),
+                url: format!("http://{address}/sub?token={{SECRET_dnqxwvss}}&flag=clash#frag"),
+                interval_minutes: None,
+                select: false,
+                start_core: false,
+            })
+            .await
+            .expect("import with flag=clash");
+        assert_eq!(result.profile.url.as_deref(), Some(expected.as_str()));
+        let config = daemon.raw_config().await;
+        let stored = config
+            .profiles
+            .iter()
+            .find(|profile| profile.id == result.profile.id)
+            .expect("imported profile");
+        assert_eq!(stored.url.as_deref(), Some(expected.as_str()));
     }
 }

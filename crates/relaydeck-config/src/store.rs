@@ -7,6 +7,7 @@ use relaydeck_protocol::{AppConfig, CURRENT_CONFIG_VERSION, Profile, ProfileKind
 use tempfile::NamedTempFile;
 
 use crate::paths::Paths;
+use crate::subscription::normalize_subscription_url;
 use crate::{ConfigError, Result};
 
 const LOCK_FILE: &str = ".relaydeck.lock";
@@ -55,7 +56,9 @@ impl ConfigStore {
         if self.paths.config_file.exists() {
             let mut config = self.load()?;
             let mut cleanup = Vec::new();
-            if self.migrate(&mut config, &mut cleanup)? {
+            let mut changed = self.migrate(&mut config, &mut cleanup)?;
+            changed |= normalize_profile_urls(&mut config);
+            if changed {
                 self.save(&config)?;
             }
             for file in cleanup {
@@ -288,6 +291,24 @@ impl ConfigStore {
     }
 }
 
+fn normalize_profile_urls(config: &mut AppConfig) -> bool {
+    let mut changed = false;
+    for profile in &mut config.profiles {
+        if profile.kind != ProfileKind::Subscription {
+            continue;
+        }
+        let Some(url) = profile.url.as_mut() else {
+            continue;
+        };
+        let normalized = normalize_subscription_url(url);
+        if normalized != *url {
+            *url = normalized;
+            changed = true;
+        }
+    }
+    changed
+}
+
 fn legacy_generated_profile_file(profile: &Profile) -> Option<&'static str> {
     match (
         profile.kind,
@@ -452,6 +473,32 @@ mod tests {
                 .read_profile(LEGACY_DEFAULT_FILE)
                 .expect("read custom default"),
             custom
+        );
+    }
+
+    #[test]
+    fn load_or_create_normalizes_subscription_flag_clash_urls() {
+        let (_root, store) = test_store();
+        let mut config = AppConfig::default();
+        let profile = Profile::subscription(
+            "Airport",
+            "https://pay.example.com/link/token?token=abc&flag=clash#frag",
+            "airport.yaml",
+        );
+        let id = profile.id.clone();
+        config.profiles.push(profile);
+        config.select_profile(&id);
+        store.save(&config).expect("save config");
+
+        let loaded = store.load_or_create().expect("load and normalize");
+        assert_eq!(
+            loaded.profiles[0].url.as_deref(),
+            Some("https://pay.example.com/link/token?token=abc#frag")
+        );
+        let persisted = store.load().expect("reload persisted config");
+        assert_eq!(
+            persisted.profiles[0].url.as_deref(),
+            Some("https://pay.example.com/link/token?token=abc#frag")
         );
     }
 

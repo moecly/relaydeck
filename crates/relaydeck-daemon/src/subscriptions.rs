@@ -3,6 +3,7 @@ use std::time::Duration;
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE_NO_PAD};
 use chrono::Utc;
+use relaydeck_config::normalize_subscription_url;
 use relaydeck_protocol::{ApiError, ApiResult, ProfileKind, SubscriptionUpdateResult};
 use reqwest::header::{
     CONTENT_DISPOSITION, ETAG, HeaderMap, IF_MODIFIED_SINCE, IF_NONE_MATCH, LAST_MODIFIED,
@@ -31,6 +32,7 @@ pub(crate) async fn fetch_subscription(
     etag: Option<&str>,
     last_modified: Option<&str>,
 ) -> ApiResult<SubscriptionFetch> {
+    let url = normalize_subscription_url(url);
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(30))
         .user_agent(format!(
@@ -39,7 +41,7 @@ pub(crate) async fn fetch_subscription(
         ))
         .build()
         .map_err(|error| ApiError::internal(error.to_string()))?;
-    let mut request = client.get(url);
+    let mut request = client.get(&url);
     if let Some(etag) = etag {
         request = request.header(IF_NONE_MATCH, etag);
     }
@@ -76,7 +78,7 @@ pub(crate) async fn fetch_subscription(
         .get("subscription-userinfo")
         .and_then(|value| value.to_str().ok())
         .map(ToString::to_string);
-    let suggested_name = suggested_subscription_name(response.headers(), url);
+    let suggested_name = suggested_subscription_name(response.headers(), &url);
     let content_length = response.content_length().unwrap_or(0) as usize;
     if content_length > MAX_SUBSCRIPTION_BYTES {
         return Err(ApiError::bad_request("subscription exceeds 10 MiB"));
@@ -122,13 +124,14 @@ impl Daemon {
             .url
             .as_deref()
             .ok_or_else(|| ApiError::bad_request("subscription has no URL"))?;
+        let normalized_url = normalize_subscription_url(url);
         let file = profile
             .file
             .as_deref()
             .ok_or_else(|| ApiError::bad_request("subscription has no file"))?;
 
         let fetched = match fetch_subscription(
-            url,
+            &normalized_url,
             profile.etag.as_deref(),
             profile.last_modified.as_deref(),
         )
@@ -139,6 +142,7 @@ impl Daemon {
                 let mut config = self.config.write().await;
                 if let Some(profile) = config.profiles.iter_mut().find(|profile| profile.id == id) {
                     profile.updated_at = Some(now);
+                    profile.url = Some(normalized_url.clone());
                 }
                 config.last_subscription_update = Some(now);
                 self.store
@@ -173,6 +177,7 @@ impl Daemon {
                 profile.updated_at = Some(now);
                 profile.etag = etag;
                 profile.last_modified = last_modified;
+                profile.url = Some(normalized_url);
                 if subscription_userinfo.is_some() {
                     profile.subscription_userinfo = subscription_userinfo.clone();
                 }
@@ -458,6 +463,36 @@ mod tests {
         "proxies: []\n"
     }
 
+    async fn flag_free_not_modified(
+        axum::extract::RawQuery(query): axum::extract::RawQuery,
+    ) -> impl IntoResponse {
+        if query
+            .as_deref()
+            .is_some_and(|query| query.to_ascii_lowercase().contains("flag=clash"))
+        {
+            return (
+                axum::http::StatusCode::BAD_REQUEST,
+                "flag=clash must be removed",
+            );
+        }
+        (axum::http::StatusCode::NOT_MODIFIED, "")
+    }
+
+    async fn flag_free_subscription(
+        axum::extract::RawQuery(query): axum::extract::RawQuery,
+    ) -> impl IntoResponse {
+        if query
+            .as_deref()
+            .is_some_and(|query| query.to_ascii_lowercase().contains("flag=clash"))
+        {
+            return (
+                axum::http::StatusCode::BAD_REQUEST,
+                "flag=clash must be removed",
+            );
+        }
+        (axum::http::StatusCode::OK, "proxies: []\n")
+    }
+
     async fn base64_subscription() -> &'static str {
         "dmxlc3M6Ly9leGFtcGxlLmNvbTo0NDM="
     }
@@ -540,6 +575,89 @@ mod tests {
             stored.subscription_userinfo.as_deref(),
             Some("upload=1; download=2; total=3; expire=1700000000")
         );
+    }
+
+    #[tokio::test]
+    async fn subscription_update_removes_flag_clash_for_304_and_2xx() {
+        let (_root, daemon) = test_daemon().await;
+        let listener = match TcpListener::bind("127.0.0.1:0").await {
+            Ok(listener) => listener,
+            Err(error) => {
+                eprintln!("skipping subscription normalization fixture: {error}");
+                return;
+            }
+        };
+        let address = listener.local_addr().expect("addr");
+        let app = Router::new()
+            .route("/not-modified", get(flag_free_not_modified))
+            .route("/content", get(flag_free_subscription));
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.expect("serve");
+        });
+
+        let profile = daemon
+            .create_profile(ProfileCreateRequest {
+                name: "normalized".into(),
+                kind: ProfileKind::Subscription,
+                url: Some(format!("http://{address}/not-modified")),
+                content: None,
+                interval_minutes: Some(60),
+            })
+            .await
+            .expect("create profile");
+
+        let not_modified_expected =
+            format!("http://{address}/not-modified?token={{SECRET_qnbcnf8a}}");
+        {
+            let mut config = daemon.config.write().await;
+            let stored = config
+                .profiles
+                .iter_mut()
+                .find(|candidate| candidate.id == profile.id)
+                .expect("profile");
+            stored.url = Some(format!(
+                "http://{address}/not-modified?token={{SECRET_qnbcnf8a}}&flag=clash"
+            ));
+            daemon.store.save(&config).expect("save legacy URL");
+        }
+        let unchanged = daemon
+            .update_subscription(&profile.id)
+            .await
+            .expect("304 update");
+        assert_eq!(unchanged.bytes, 0);
+        let config = daemon.raw_config().await;
+        let stored = config
+            .profiles
+            .iter()
+            .find(|candidate| candidate.id == profile.id)
+            .expect("profile");
+        assert_eq!(stored.url.as_deref(), Some(not_modified_expected.as_str()));
+
+        let content_expected = format!("http://{address}/content?token={{SECRET_cqgbcibx}}");
+        {
+            let mut config = daemon.config.write().await;
+            let stored = config
+                .profiles
+                .iter_mut()
+                .find(|candidate| candidate.id == profile.id)
+                .expect("profile");
+            stored.url = Some(format!(
+                "http://{address}/content?token={{SECRET_cqgbcibx}}&flag=clash"
+            ));
+            daemon.store.save(&config).expect("save legacy URL");
+        }
+        let updated = daemon
+            .update_subscription(&profile.id)
+            .await
+            .expect("2xx update");
+        assert!(updated.bytes > 0);
+        let config = daemon.raw_config().await;
+        let stored = config
+            .profiles
+            .iter()
+            .find(|candidate| candidate.id == profile.id)
+            .expect("profile");
+        assert_eq!(stored.url.as_deref(), Some(content_expected.as_str()));
     }
 
     #[tokio::test]

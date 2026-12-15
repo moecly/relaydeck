@@ -6,6 +6,7 @@
 pub mod paths;
 pub mod render;
 pub mod store;
+pub mod subscription;
 
 pub use paths::Paths;
 pub use render::{
@@ -13,6 +14,7 @@ pub use render::{
     validate_geo,
 };
 pub use store::ConfigStore;
+pub use subscription::normalize_subscription_url;
 
 use thiserror::Error;
 

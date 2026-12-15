@@ -5,7 +5,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
-use relaydeck_config::{ConfigStore, Paths, RenderInputs, render_mihomo_config};
+use relaydeck_config::{
+    ConfigStore, Paths, RenderInputs, normalize_subscription_url, render_mihomo_config,
+};
 use relaydeck_core::{CoreEngine, MihomoServiceOptions, create_engine_with_service};
 use relaydeck_helper::{HelperClient, HelperRequest};
 use relaydeck_protocol::{
@@ -831,6 +833,7 @@ impl Daemon {
                 "profile interval must be greater than zero",
             ));
         }
+        let subscription_url = request.url.as_deref().map(normalize_subscription_url);
         let extension = match request.kind {
             ProfileKind::Subscription => "yaml",
             _ => "yaml",
@@ -840,7 +843,7 @@ impl Daemon {
         let mut profile = match request.kind {
             ProfileKind::Subscription => relaydeck_protocol::Profile::subscription(
                 request.name,
-                request.url.clone().unwrap_or_default(),
+                subscription_url.unwrap_or_default(),
                 file.clone(),
             ),
             _ => relaydeck_protocol::Profile::local(request.name, file.clone()),
@@ -883,7 +886,11 @@ impl Daemon {
             if matches!(profile.kind, ProfileKind::Subscription) && url.trim().is_empty() {
                 return Err(ApiError::bad_request("subscription profile requires a URL"));
             }
-            profile.url = Some(url);
+            profile.url = Some(if profile.kind == ProfileKind::Subscription {
+                normalize_subscription_url(&url)
+            } else {
+                url
+            });
         }
         if let Some(interval) = request.interval_minutes {
             if interval == 0 {
@@ -1846,6 +1853,62 @@ mod tests {
             .expect("update subscription metadata");
         assert_eq!(updated.interval_minutes, 120);
         assert!(!updated.auto_update);
+    }
+
+    #[tokio::test]
+    async fn profile_create_and_update_normalize_flag_clash_urls() {
+        let (_root, daemon) = test_daemon().await;
+        let created = daemon
+            .create_profile(ProfileCreateRequest {
+                name: "Subscription".to_string(),
+                kind: ProfileKind::Subscription,
+                url: Some(
+                    "https://example.com/sub?token={{SECRET_mgtjrzbe}}&flag=clash".to_string(),
+                ),
+                content: None,
+                interval_minutes: Some(60),
+            })
+            .await
+            .expect("create subscription");
+        assert_eq!(
+            created.url.as_deref(),
+            Some("https://example.com/sub?token={{SECRET_mgtjrzbe}}")
+        );
+        let persisted = daemon
+            .list_profiles()
+            .await
+            .into_iter()
+            .find(|profile| profile.id == created.id)
+            .expect("persisted profile");
+        assert_eq!(
+            persisted.url.as_deref(),
+            Some("https://example.com/sub?token={{SECRET_mgtjrzbe}}")
+        );
+
+        let updated = daemon
+            .update_profile(ProfileUpdateRequest {
+                id: created.id.clone(),
+                name: None,
+                url: Some("https://example.com/sub2?flag=CLASH&x=1#frag".to_string()),
+                interval_minutes: None,
+                auto_update: None,
+            })
+            .await
+            .expect("update subscription URL");
+        assert_eq!(
+            updated.url.as_deref(),
+            Some("https://example.com/sub2?x=1#frag")
+        );
+        let persisted = daemon
+            .list_profiles()
+            .await
+            .into_iter()
+            .find(|profile| profile.id == created.id)
+            .expect("persisted profile");
+        assert_eq!(
+            persisted.url.as_deref(),
+            Some("https://example.com/sub2?x=1#frag")
+        );
     }
 
     #[tokio::test]
