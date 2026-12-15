@@ -6,12 +6,25 @@ import { useI18n } from "../i18n";
 
 function useDialogOpen(open: boolean) {
   const ref = useRef<HTMLDialogElement>(null);
+  const returnFocusRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     const dialog = ref.current;
     if (!dialog) return;
-    if (open && !dialog.open) dialog.showModal();
-    if (!open && dialog.open) dialog.close();
+    if (!open) return;
+    if (!dialog.open) {
+      returnFocusRef.current =
+        document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      dialog.showModal();
+    }
+    return () => {
+      if (dialog.open) dialog.close();
+      const target = returnFocusRef.current;
+      returnFocusRef.current = null;
+      if (target && target.isConnected) {
+        window.requestAnimationFrame(() => target.focus());
+      }
+    };
   }, [open]);
 
   return ref;
@@ -64,7 +77,7 @@ export function Modal({
     <dialog
       aria-describedby={description ? descriptionId : undefined}
       aria-labelledby={titleId}
-      className={`dialog dialog-${size}`}
+      className={`dialog dialog-${size} motion-dialog`}
       onCancel={(event) => {
         event.preventDefault();
         onClose();
@@ -126,13 +139,10 @@ export function ConfirmDialog({
     <dialog
       aria-describedby={description ? descriptionId : undefined}
       aria-labelledby={titleId}
-      className="dialog dialog-confirm"
+      className="dialog dialog-confirm motion-dialog"
       onCancel={(event) => {
         event.preventDefault();
         if (!busy) onCancel();
-      }}
-      onClick={(event) => {
-        if (event.target === event.currentTarget && !busy) onCancel();
       }}
       ref={ref}
       role="alertdialog"

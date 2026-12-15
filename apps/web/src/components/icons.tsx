@@ -6,6 +6,7 @@ export type IconName =
   | "check"
   | "chevron-down"
   | "cloud"
+  | "contrast"
   | "download"
   | "edit"
   | "eye"
@@ -16,6 +17,7 @@ export type IconName =
   | "moon"
   | "monitor"
   | "overview"
+  | "palette"
   | "plus"
   | "profiles"
   | "refresh"
@@ -28,7 +30,8 @@ export type IconName =
   | "trash"
   | "upload"
   | "wifi"
-  | "x";
+  | "x"
+  | "zap";
 
 const paths: Record<IconName, ReactNode> = {
   activity: <path d="M3 12h4l2.5-7 5 14 2.5-7h4" />,
@@ -41,6 +44,12 @@ const paths: Record<IconName, ReactNode> = {
   check: <path d="m4.5 12.5 5 5 10-11" />,
   "chevron-down": <path d="m6 9 6 6 6-6" />,
   cloud: <path d="M7 18h10a4 4 0 0 0 .6-8A6 6 0 0 0 6.2 9.1 4.5 4.5 0 0 0 7 18Z" />,
+  contrast: (
+    <>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 3v18a9 9 0 0 0 0-18Z" fill="currentColor" stroke="none" />
+    </>
+  ),
   download: <path d="M12 3v12m0 0 4.5-4.5M12 15l-4.5-4.5M4 20h16" />,
   edit: <path d="M4 20h4l10.5-10.5a2.1 2.1 0 0 0-3-3L5 17v3ZM13.5 7.5l3 3" />,
   eye: (
@@ -87,6 +96,14 @@ const paths: Record<IconName, ReactNode> = {
       <rect x="14" y="3" width="7" height="7" rx="1.5" />
       <rect x="3" y="14" width="7" height="7" rx="1.5" />
       <rect x="14" y="14" width="7" height="7" rx="1.5" />
+    </>
+  ),
+  palette: (
+    <>
+      <path d="M12 3a9 9 0 1 0 0 18h1.4a2.1 2.1 0 0 0 1.5-3.6 2.1 2.1 0 0 1 1.5-3.6H18a3 3 0 0 0 3-3A8.1 8.1 0 0 0 12 3Z" />
+      <circle cx="7.8" cy="11.2" r="1" fill="currentColor" stroke="none" />
+      <circle cx="10.2" cy="7.6" r="1" fill="currentColor" stroke="none" />
+      <circle cx="14.4" cy="7.8" r="1" fill="currentColor" stroke="none" />
     </>
   ),
   plus: <path d="M12 5v14M5 12h14" />,
@@ -158,6 +175,7 @@ const paths: Record<IconName, ReactNode> = {
     </>
   ),
   x: <path d="m6 6 12 12M18 6 6 18" />,
+  zap: <path d="M13 2 4.5 13.5H11L10 22l8.5-11.5H12L13 2Z" />,
 };
 
 export function Icon({

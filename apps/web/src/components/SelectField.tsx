@@ -17,6 +17,8 @@ export function SelectField<T extends string>({
   disabled = false,
   placeholder,
   ariaLabel,
+  ariaDescribedBy,
+  ariaInvalid = false,
 }: {
   id?: string;
   value: T;
@@ -25,6 +27,8 @@ export function SelectField<T extends string>({
   disabled?: boolean;
   placeholder?: string;
   ariaLabel?: string;
+  ariaDescribedBy?: string;
+  ariaInvalid?: boolean;
 }) {
   const { t } = useI18n();
   const generatedId = useId();
@@ -120,8 +124,10 @@ export function SelectField<T extends string>({
       <button
         aria-activedescendant={open ? optionId(activeIndex) : undefined}
         aria-controls={listId}
+        aria-describedby={ariaDescribedBy}
         aria-expanded={open}
         aria-haspopup="listbox"
+        aria-invalid={ariaInvalid || undefined}
         aria-label={ariaLabel}
         className="select-trigger"
         disabled={disabled}
