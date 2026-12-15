@@ -1149,14 +1149,27 @@ async fn handle_runtime(
                 .await?;
             if json {
                 print_json(true, &result)?;
-            } else if let Some(error) = &result.error {
-                println!(
-                    "{}: {} {error}",
-                    result.name,
-                    i18n.text("failed:", "失败：")
-                );
             } else {
-                println!("{}: {} ms", result.name, result.delay);
+                if let Some(error) = &result.error {
+                    println!(
+                        "{}: {} {error}",
+                        result.name,
+                        i18n.text("failed:", "失败：")
+                    );
+                } else {
+                    println!("{}: {} ms", result.name, result.delay);
+                }
+                for item in &result.results {
+                    if let Some(error) = &item.error {
+                        println!(
+                            "  {}: {} {error}",
+                            item.name,
+                            i18n.text("failed:", "失败：")
+                        );
+                    } else {
+                        println!("  {}: {} ms", item.name, item.delay);
+                    }
+                }
             }
             if let Some(error) = result.error {
                 anyhow::bail!(

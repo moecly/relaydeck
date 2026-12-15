@@ -1511,12 +1511,23 @@ pub struct RuntimeDelayRequest {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RuntimeDelayNode {
+    pub name: String,
+    #[serde(default)]
+    pub delay: u64,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RuntimeDelayResult {
     pub name: String,
     #[serde(default)]
     pub delay: u64,
     #[serde(default)]
     pub error: Option<String>,
+    #[serde(default)]
+    pub results: Vec<RuntimeDelayNode>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]

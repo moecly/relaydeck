@@ -1,14 +1,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use relaydeck_protocol::{
-    ApiError, ApiResult, AppConfig, CoreState, CoreStatus, ErrorCode, RuntimeCloseResult,
-    RuntimeConnections, RuntimeDelayRequest, RuntimeDelayResult, RuntimeHealth, RuntimeMode,
-    RuntimeProviderRefreshRequest, RuntimeProviders, RuntimeProxies, RuntimeProxyNode, RuntimeRule,
-    RuntimeSelectRequest, RuntimeSelectionResult, RuntimeVersion,
+    ApiError, ApiResult, AppConfig, CoreKind, CoreState, CoreStatus, ErrorCode, RuntimeCloseResult,
+    RuntimeConnections, RuntimeDelayNode, RuntimeDelayRequest, RuntimeDelayResult, RuntimeHealth,
+    RuntimeMode, RuntimeProviderRefreshRequest, RuntimeProviders, RuntimeProxies, RuntimeProxyNode,
+    RuntimeRule, RuntimeSelectRequest, RuntimeSelectionResult, RuntimeVersion,
 };
-use relaydeck_runtime::{RuntimeClient, RuntimeError, build_proxy_view};
+use relaydeck_runtime::{DEFAULT_DELAY_TIMEOUT_MS, RuntimeClient, RuntimeError, build_proxy_view};
 
 use crate::Daemon;
+
+const MAX_GROUP_DELAY_CONCURRENCY: usize = 10;
 
 impl Daemon {
     pub(crate) fn runtime_client(&self, config: &AppConfig) -> ApiResult<RuntimeClient> {
@@ -115,27 +117,76 @@ impl Daemon {
         if request.name.trim().is_empty() {
             return Err(ApiError::bad_request("proxy name must not be empty"));
         }
+        self.ensure_core_for_delay().await?;
         let config = self.raw_config().await;
         let client = self.runtime_client(&config)?;
         let url = request.url.as_deref().unwrap_or_default();
-        let timeout = request.timeout_ms.unwrap_or(5_000);
-        let result = if request.group {
-            client.group_delay(&request.name, url, timeout).await
-        } else {
-            client.proxy_delay(&request.name, url, timeout).await
-        };
+        let timeout = request.timeout_ms.unwrap_or(DEFAULT_DELAY_TIMEOUT_MS);
+        if request.group {
+            return Ok(measure_group_delay(&client, &request.name, url, timeout).await);
+        }
+        let result = client.proxy_delay(&request.name, url, timeout).await;
         Ok(match result {
             Ok(delay) => RuntimeDelayResult {
                 name: request.name,
                 delay,
                 error: None,
+                results: Vec::new(),
             },
             Err(error) => RuntimeDelayResult {
                 name: request.name,
                 delay: 0,
                 error: Some(error.to_string()),
+                results: Vec::new(),
             },
         })
+    }
+
+    async fn ensure_core_for_delay(&self) -> ApiResult<()> {
+        let config = self.raw_config().await;
+        if config.core.kind != CoreKind::Mihomo || !config.core.auto_start {
+            return Ok(());
+        }
+        let client = self.runtime_client(&config)?;
+        if matches!(
+            client.version().await,
+            Ok(_) | Err(RuntimeError::Http { .. })
+        ) {
+            return Ok(());
+        }
+        let status = self.core_status().await;
+        match status.state {
+            CoreState::Running => return Ok(()),
+            CoreState::Stopping => {
+                return Err(ApiError::new(
+                    ErrorCode::Core,
+                    "mihomo core is stopping; retry the delay test",
+                ));
+            }
+            CoreState::Starting => {
+                for _ in 0..100 {
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                    match self.core_status().await.state {
+                        CoreState::Running => return Ok(()),
+                        CoreState::Starting => continue,
+                        CoreState::Stopped | CoreState::Failed => break,
+                        CoreState::Stopping => {
+                            return Err(ApiError::new(
+                                ErrorCode::Core,
+                                "mihomo core is stopping; retry the delay test",
+                            ));
+                        }
+                    }
+                }
+            }
+            CoreState::Stopped | CoreState::Failed => {}
+        }
+        if config.selected_profile().is_none() {
+            return Err(ApiError::bad_request(
+                "select a profile before testing delay",
+            ));
+        }
+        self.start_core().await.map(|_| ())
     }
 
     pub async fn runtime_providers(&self) -> ApiResult<RuntimeProviders> {
@@ -383,6 +434,124 @@ impl Daemon {
     }
 }
 
+async fn measure_group_delay(
+    client: &RuntimeClient,
+    name: &str,
+    url: &str,
+    timeout_ms: u64,
+) -> RuntimeDelayResult {
+    let proxies = match client.proxies().await {
+        Ok(proxies) => proxies,
+        Err(error) => return group_delay_error(name, error.to_string()),
+    };
+    let Some(group) = proxies.get(name) else {
+        return group_delay_error(name, format!("proxy group {name} not found"));
+    };
+    if !group.is_group() {
+        return group_delay_error(name, format!("{name} is not a proxy group"));
+    }
+    let mut seen = BTreeSet::new();
+    let members = group
+        .all
+        .iter()
+        .filter(|member| !member.trim().is_empty())
+        .filter(|member| seen.insert((*member).clone()))
+        .cloned()
+        .collect::<Vec<_>>();
+    if members.is_empty() {
+        return group_delay_error(name, format!("proxy group {name} has no members"));
+    }
+    let results = match measure_group_members(client, &members, url, timeout_ms).await {
+        Ok(results) => results,
+        Err(error) => return group_delay_error(name, error),
+    };
+    let mut total = 0u64;
+    let mut succeeded = 0u64;
+    for item in &results {
+        if item.error.is_none() && item.delay > 0 {
+            total = total.saturating_add(item.delay);
+            succeeded += 1;
+        }
+    }
+    if succeeded == 0 {
+        return RuntimeDelayResult {
+            name: name.to_string(),
+            delay: 0,
+            error: Some(format!("all {} proxies failed", results.len())),
+            results,
+        };
+    }
+    RuntimeDelayResult {
+        name: name.to_string(),
+        delay: total / succeeded,
+        error: None,
+        results,
+    }
+}
+
+fn group_delay_error(name: &str, error: impl Into<String>) -> RuntimeDelayResult {
+    RuntimeDelayResult {
+        name: name.to_string(),
+        delay: 0,
+        error: Some(error.into()),
+        results: Vec::new(),
+    }
+}
+
+async fn measure_group_members(
+    client: &RuntimeClient,
+    members: &[String],
+    url: &str,
+    timeout_ms: u64,
+) -> std::result::Result<Vec<RuntimeDelayNode>, String> {
+    let mut results = vec![RuntimeDelayNode::default(); members.len()];
+    let mut tasks = tokio::task::JoinSet::new();
+    let mut next = 0usize;
+    let mut completed = 0usize;
+    while completed < members.len() {
+        while next < members.len() && tasks.len() < MAX_GROUP_DELAY_CONCURRENCY {
+            let index = next;
+            let member = members[index].clone();
+            let client = client.clone();
+            let url = url.to_string();
+            next += 1;
+            tasks.spawn(async move {
+                let outcome = client.proxy_delay(&member, &url, timeout_ms).await;
+                (index, member, outcome)
+            });
+        }
+        let Some(joined) = tasks.join_next().await else {
+            break;
+        };
+        match joined {
+            Ok((index, member, Ok(delay))) => {
+                results[index] = RuntimeDelayNode {
+                    name: member,
+                    delay,
+                    error: None,
+                };
+                completed += 1;
+            }
+            Ok((index, member, Err(error))) => {
+                results[index] = RuntimeDelayNode {
+                    name: member,
+                    delay: 0,
+                    error: Some(error.to_string()),
+                };
+                completed += 1;
+            }
+            Err(error) => {
+                tasks.abort_all();
+                return Err(format!("delay task failed: {error}"));
+            }
+        }
+    }
+    if completed != members.len() {
+        return Err("group delay did not complete all members".into());
+    }
+    Ok(results)
+}
+
 fn parent_selector(
     proxies: &BTreeMap<String, RuntimeProxyNode>,
     order: &[String],
@@ -496,7 +665,17 @@ fn runtime_error(error: RuntimeError) -> ApiError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::extract::{Path, Query, State};
+    use axum::http::StatusCode;
+    use axum::routing::get;
+    use axum::{Json, Router};
     use relaydeck_config::Paths;
+    use relaydeck_protocol::CoreConfig;
+    use relaydeck_runtime::DEFAULT_DELAY_URL;
+    use std::collections::HashMap;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::net::TcpListener;
 
     fn node(name: &str, kind: &str, now: Option<&str>, all: &[&str]) -> RuntimeProxyNode {
         RuntimeProxyNode {
@@ -596,5 +775,266 @@ mod tests {
                 .as_deref()
                 .is_some_and(|error| error.contains("core is stopped"))
         );
+    }
+
+    #[derive(Default)]
+    struct DelayFixture {
+        in_flight: AtomicUsize,
+        max_in_flight: AtomicUsize,
+    }
+
+    async fn delay_fixture_proxies(
+        State(_state): State<Arc<DelayFixture>>,
+    ) -> Json<serde_json::Value> {
+        let live = (0..10)
+            .map(|index| format!("node-{index}"))
+            .collect::<Vec<_>>();
+        let mut all = live.clone();
+        all.extend(["dead-0".to_string(), "dead-1".to_string()]);
+        all.push("node-0".to_string());
+        let mut proxies = serde_json::Map::new();
+        proxies.insert(
+            "Auto".into(),
+            serde_json::json!({"type": "Selector", "all": all, "now": "node-0"}),
+        );
+        proxies.insert(
+            "DeadGroup".into(),
+            serde_json::json!({
+                "type": "Selector",
+                "all": ["dead-0", "dead-1"],
+                "now": "dead-0"
+            }),
+        );
+        for name in live
+            .into_iter()
+            .chain(["dead-0".to_string(), "dead-1".to_string()])
+        {
+            proxies.insert(
+                name.clone(),
+                serde_json::json!({"type": "Shadowsocks", "name": name, "history": []}),
+            );
+        }
+        Json(serde_json::json!({"proxies": proxies}))
+    }
+
+    async fn delay_fixture_proxy_delay(
+        State(state): State<Arc<DelayFixture>>,
+        Path(name): Path<String>,
+        Query(params): Query<HashMap<String, String>>,
+    ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+        if params.get("url").map(String::as_str) != Some(DEFAULT_DELAY_URL) {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({"message": "unexpected url"})),
+            ));
+        }
+        if params.get("timeout").map(String::as_str) != Some("10000") {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({"message": "unexpected timeout"})),
+            ));
+        }
+        let in_flight = state.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+        state.max_in_flight.fetch_max(in_flight, Ordering::SeqCst);
+        tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+        state.in_flight.fetch_sub(1, Ordering::SeqCst);
+        if name.starts_with("dead-") {
+            return Err((
+                StatusCode::GATEWAY_TIMEOUT,
+                Json(serde_json::json!({"message": "get delay: all proxies timeout"})),
+            ));
+        }
+        Ok(Json(serde_json::json!({"delay": 100})))
+    }
+
+    async fn delay_fixture_listener() -> Option<TcpListener> {
+        match TcpListener::bind("127.0.0.1:0").await {
+            Ok(listener) => Some(listener),
+            Err(error) => {
+                eprintln!("skipping loopback fixture: {error}");
+                None
+            }
+        }
+    }
+
+    fn delay_client(port: u16) -> RuntimeClient {
+        RuntimeClient::new(&AppConfig {
+            core: CoreConfig {
+                api_host: "127.0.0.1".into(),
+                api_port: port,
+                api_secret: String::new(),
+                ..CoreConfig::default()
+            },
+            ..AppConfig::default()
+        })
+        .expect("runtime client")
+    }
+
+    #[tokio::test]
+    async fn group_delay_tests_members_individually_with_bounded_concurrency() {
+        let Some(listener) = delay_fixture_listener().await else {
+            return;
+        };
+        let port = listener.local_addr().expect("addr").port();
+        let state = Arc::new(DelayFixture::default());
+        let app = Router::new()
+            .route("/proxies", get(delay_fixture_proxies))
+            .route("/proxies/{name}/delay", get(delay_fixture_proxy_delay))
+            .with_state(state.clone());
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.expect("serve");
+        });
+        let client = delay_client(port);
+
+        let result = measure_group_delay(&client, "Auto", "", DEFAULT_DELAY_TIMEOUT_MS).await;
+        assert_eq!(result.name, "Auto");
+        assert_eq!(result.delay, 100);
+        assert_eq!(result.error, None);
+        assert_eq!(result.results.len(), 12);
+        assert_eq!(
+            result
+                .results
+                .iter()
+                .filter(|item| item.error.is_none() && item.delay == 100)
+                .count(),
+            10
+        );
+        let failed = result
+            .results
+            .iter()
+            .filter(|item| item.error.is_some())
+            .collect::<Vec<_>>();
+        assert_eq!(failed.len(), 2);
+        assert!(failed.iter().all(|item| {
+            item.name.starts_with("dead-")
+                && item
+                    .error
+                    .as_deref()
+                    .is_some_and(|error| error.contains("HTTP 504"))
+        }));
+        assert_eq!(result.results[0].name, "node-0");
+        assert_eq!(result.results[10].name, "dead-0");
+        let max = state.max_in_flight.load(Ordering::SeqCst);
+        assert!(max <= MAX_GROUP_DELAY_CONCURRENCY, "max concurrency {max}");
+        assert!(max >= 2, "requests were not concurrent: {max}");
+
+        let all_failed =
+            measure_group_delay(&client, "DeadGroup", "", DEFAULT_DELAY_TIMEOUT_MS).await;
+        assert_eq!(all_failed.delay, 0);
+        assert_eq!(all_failed.error.as_deref(), Some("all 2 proxies failed"));
+        assert_eq!(all_failed.results.len(), 2);
+        assert!(all_failed.results.iter().all(|item| item.error.is_some()));
+
+        let missing = measure_group_delay(&client, "Missing", "", DEFAULT_DELAY_TIMEOUT_MS).await;
+        assert!(
+            missing
+                .error
+                .as_deref()
+                .is_some_and(|error| error.contains("not found"))
+        );
+        let not_group = measure_group_delay(&client, "node-0", "", DEFAULT_DELAY_TIMEOUT_MS).await;
+        assert!(
+            not_group
+                .error
+                .as_deref()
+                .is_some_and(|error| error.contains("not a proxy group"))
+        );
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn runtime_delay_uses_reachable_controller_before_spawning_core() {
+        let Some(listener) = delay_fixture_listener().await else {
+            return;
+        };
+        let port = listener.local_addr().expect("addr").port();
+        let state = Arc::new(DelayFixture::default());
+        let app = Router::new()
+            .route("/proxies", get(delay_fixture_proxies))
+            .route("/proxies/{name}/delay", get(delay_fixture_proxy_delay))
+            .with_state(state);
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.expect("serve");
+        });
+
+        let root = tempfile::tempdir().expect("temp");
+        let paths = Paths::from_dirs(
+            root.path().join("config"),
+            root.path().join("data"),
+            root.path().join("state"),
+            root.path().join("run"),
+        );
+        let daemon = crate::Daemon::load(paths, None).await.expect("load daemon");
+        let mut config = daemon.raw_config().await;
+        config.core.kind = CoreKind::Mihomo;
+        config.core.auto_start = true;
+        config.core.api_host = "127.0.0.1".into();
+        config.core.api_port = port;
+        config.core.api_secret = String::new();
+        daemon.update_config(config).await.expect("update config");
+
+        let result = daemon
+            .runtime_delay(RuntimeDelayRequest {
+                name: "node-0".into(),
+                group: false,
+                url: None,
+                timeout_ms: None,
+            })
+            .await
+            .expect("runtime delay");
+        assert_eq!(result.delay, 100);
+        assert_eq!(result.error, None);
+        assert_ne!(daemon.core_status().await.state, CoreState::Running);
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn runtime_delay_wires_defaults_without_starting_core_when_disabled() {
+        let Some(listener) = delay_fixture_listener().await else {
+            return;
+        };
+        let port = listener.local_addr().expect("addr").port();
+        let state = Arc::new(DelayFixture::default());
+        let app = Router::new()
+            .route("/proxies", get(delay_fixture_proxies))
+            .route("/proxies/{name}/delay", get(delay_fixture_proxy_delay))
+            .with_state(state);
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.expect("serve");
+        });
+
+        let root = tempfile::tempdir().expect("temp");
+        let paths = Paths::from_dirs(
+            root.path().join("config"),
+            root.path().join("data"),
+            root.path().join("state"),
+            root.path().join("run"),
+        );
+        let daemon = crate::Daemon::load(paths, None).await.expect("load daemon");
+        let mut config = daemon.raw_config().await;
+        config.core.kind = CoreKind::Mihomo;
+        config.core.auto_start = false;
+        config.core.api_host = "127.0.0.1".into();
+        config.core.api_port = port;
+        config.core.api_secret = String::new();
+        daemon.update_config(config).await.expect("update config");
+
+        let result = daemon
+            .runtime_delay(RuntimeDelayRequest {
+                name: "node-0".into(),
+                group: false,
+                url: None,
+                timeout_ms: None,
+            })
+            .await
+            .expect("runtime delay");
+        assert_eq!(result.delay, 100);
+        assert_eq!(result.error, None);
+        assert!(result.results.is_empty());
+        assert_ne!(daemon.core_status().await.state, CoreState::Running);
+
+        server.abort();
     }
 }

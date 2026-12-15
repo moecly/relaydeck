@@ -24,6 +24,8 @@ use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_RUNTIME_MESSAGE: usize = 8 * 1024 * 1024;
+pub const DEFAULT_DELAY_URL: &str = "http://cp.cloudflare.com/generate_204";
+pub const DEFAULT_DELAY_TIMEOUT_MS: u64 = 10_000;
 
 #[derive(Debug, Error)]
 pub enum RuntimeError {
@@ -174,35 +176,6 @@ impl RuntimeClient {
             .ok_or_else(|| RuntimeError::Protocol("delay response has no delay".into()))
     }
 
-    pub async fn group_delay(&self, name: &str, url: &str, timeout_ms: u64) -> RuntimeResult<u64> {
-        let value = self
-            .delay_value(
-                &format!("/group/{}/delay", encode_segment(name)),
-                url,
-                timeout_ms,
-            )
-            .await?;
-        if let Some(delay) = value.get("delay").and_then(serde_json::Value::as_u64) {
-            return Ok(delay);
-        }
-        let delays = value
-            .as_object()
-            .map(|object| {
-                object
-                    .values()
-                    .filter_map(serde_json::Value::as_u64)
-                    .filter(|delay| *delay > 0)
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        if delays.is_empty() {
-            return Err(RuntimeError::Protocol(
-                "group delay response has no delays".into(),
-            ));
-        }
-        Ok(delays.iter().sum::<u64>() / delays.len() as u64)
-    }
-
     pub async fn providers(&self) -> RuntimeResult<RuntimeProviders> {
         #[derive(serde::Deserialize)]
         struct Response {
@@ -308,14 +281,15 @@ impl RuntimeClient {
     ) -> RuntimeResult<serde_json::Value> {
         let timeout = timeout_ms.clamp(1_000, 30_000);
         let url = if url.trim().is_empty() {
-            "https://www.gstatic.com/generate_204"
+            DEFAULT_DELAY_URL
         } else {
             url.trim()
         };
         let mut request = self
             .http
             .get(self.url(path))
-            .query(&[("timeout", timeout.to_string()), ("url", url.to_string())]);
+            .query(&[("timeout", timeout.to_string()), ("url", url.to_string())])
+            .timeout(Duration::from_millis(timeout.saturating_add(5_000)));
         if !self.secret.is_empty() {
             request = request.header(AUTHORIZATION, format!("Bearer {}", self.secret));
         }
@@ -602,6 +576,12 @@ mod tests {
         assert_eq!(view.nodes["Node"].last_delay(), Some(42));
     }
 
+    #[test]
+    fn delay_defaults_match_cvr() {
+        assert_eq!(DEFAULT_DELAY_URL, "http://cp.cloudflare.com/generate_204");
+        assert_eq!(DEFAULT_DELAY_TIMEOUT_MS, 10_000);
+    }
+
     #[derive(Clone)]
     struct Fixture;
 
@@ -673,20 +653,25 @@ mod tests {
         Query(params): Query<std::collections::HashMap<String, String>>,
     ) -> Result<Json<serde_json::Value>, StatusCode> {
         auth(&headers)?;
-        assert_eq!(params.get("timeout").map(String::as_str), Some("5000"));
-        assert!(params.contains_key("url"));
+        match name.as_str() {
+            "Node" => {
+                assert_eq!(params.get("timeout").map(String::as_str), Some("5000"));
+                assert_eq!(
+                    params.get("url").map(String::as_str),
+                    Some(DEFAULT_DELAY_URL)
+                );
+            }
+            "Explicit" => {
+                assert_eq!(params.get("timeout").map(String::as_str), Some("10000"));
+                assert_eq!(
+                    params.get("url").map(String::as_str),
+                    Some("https://example.test")
+                );
+            }
+            _ => return Err(StatusCode::NOT_FOUND),
+        }
         Ok(Json(
             serde_json::json!({"delay": if name == "Node" { 42 } else { 7 }}),
-        ))
-    }
-
-    async fn fixture_group_delay(
-        headers: HeaderMap,
-        Path(_name): Path<String>,
-    ) -> Result<Json<serde_json::Value>, StatusCode> {
-        auth(&headers)?;
-        Ok(Json(
-            serde_json::json!({"Node": 40, "Other": 60, "Dead": 0}),
         ))
     }
 
@@ -745,7 +730,6 @@ mod tests {
             .route("/proxies", get(fixture_proxies))
             .route("/proxies/{name}", put(fixture_ok))
             .route("/proxies/{name}/delay", get(fixture_proxy_delay))
-            .route("/group/{name}/delay", get(fixture_group_delay))
             .route("/providers/proxies", get(fixture_proxy_providers))
             .route("/providers/rules", get(fixture_rule_providers))
             .route("/providers/proxies/{name}", put(fixture_ok))
@@ -781,10 +765,10 @@ mod tests {
         );
         assert_eq!(
             client
-                .group_delay("Auto", "https://example.test", 5_000)
+                .proxy_delay("Explicit", "https://example.test", 10_000)
                 .await
-                .expect("group delay"),
-            50
+                .expect("explicit delay"),
+            7
         );
         let providers = client.providers().await.expect("providers");
         assert_eq!(providers.proxies[0].name, "remote");
