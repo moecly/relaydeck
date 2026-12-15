@@ -169,7 +169,7 @@ impl Daemon {
         if request.group {
             return Ok(measure_group_delay(&client, &request.name, url, timeout).await);
         }
-        let result = client.proxy_delay(&request.name, url, timeout).await;
+        let result = proxy_delay_with_retry(&client, &request.name, url, timeout).await;
         Ok(match result {
             Ok(delay) => RuntimeDelayResult {
                 name: request.name,
@@ -180,7 +180,7 @@ impl Daemon {
             Err(error) => RuntimeDelayResult {
                 name: request.name,
                 delay: 0,
-                error: Some(error.to_string()),
+                error: Some(delay_error_message(&error)),
                 results: Vec::new(),
             },
         })
@@ -486,7 +486,7 @@ async fn measure_group_delay(
 ) -> RuntimeDelayResult {
     let proxies = match client.proxies().await {
         Ok(proxies) => proxies,
-        Err(error) => return group_delay_error(name, error.to_string()),
+        Err(error) => return group_delay_error(name, delay_error_message(&error)),
     };
     let Some(group) = proxies.get(name) else {
         return group_delay_error(name, format!("proxy group {name} not found"));
@@ -560,7 +560,7 @@ async fn measure_group_members(
             let url = url.to_string();
             next += 1;
             tasks.spawn(async move {
-                let outcome = client.proxy_delay(&member, &url, timeout_ms).await;
+                let outcome = proxy_delay_with_retry(&client, &member, &url, timeout_ms).await;
                 (index, member, outcome)
             });
         }
@@ -580,7 +580,7 @@ async fn measure_group_members(
                 results[index] = RuntimeDelayNode {
                     name: member,
                     delay: 0,
-                    error: Some(error.to_string()),
+                    error: Some(delay_error_message(&error)),
                 };
                 completed += 1;
             }
@@ -594,6 +594,41 @@ async fn measure_group_members(
         return Err("group delay did not complete all members".into());
     }
     Ok(results)
+}
+
+async fn proxy_delay_with_retry(
+    client: &RuntimeClient,
+    name: &str,
+    url: &str,
+    timeout_ms: u64,
+) -> std::result::Result<u64, RuntimeError> {
+    match client.proxy_delay(name, url, timeout_ms).await {
+        Err(error) if is_delay_timeout(&error) => client.proxy_delay(name, url, timeout_ms).await,
+        result => result,
+    }
+}
+
+fn is_delay_timeout(error: &RuntimeError) -> bool {
+    match error {
+        RuntimeError::Request(error) => {
+            error.is_timeout() || is_timeout_message(&error.to_string())
+        }
+        RuntimeError::Http { status, body } => *status == 504 || is_timeout_message(body),
+        other => is_timeout_message(&other.to_string()),
+    }
+}
+
+fn is_timeout_message(message: &str) -> bool {
+    let message = message.to_ascii_lowercase();
+    message.contains("timeout") || message.contains("timed out")
+}
+
+fn delay_error_message(error: &RuntimeError) -> String {
+    if is_delay_timeout(error) {
+        "delay test timed out".to_string()
+    } else {
+        error.to_string()
+    }
 }
 
 fn parent_selector(
@@ -972,6 +1007,7 @@ proxy-groups:
     struct DelayFixture {
         in_flight: AtomicUsize,
         max_in_flight: AtomicUsize,
+        attempts: std::sync::Mutex<HashMap<String, usize>>,
     }
 
     async fn delay_fixture_proxies(
@@ -981,7 +1017,11 @@ proxy-groups:
             .map(|index| format!("node-{index}"))
             .collect::<Vec<_>>();
         let mut all = live.clone();
-        all.extend(["dead-0".to_string(), "dead-1".to_string()]);
+        all.extend([
+            "dead-0".to_string(),
+            "dead-1".to_string(),
+            "Nested".to_string(),
+        ]);
         all.push("node-0".to_string());
         let mut proxies = serde_json::Map::new();
         proxies.insert(
@@ -994,6 +1034,14 @@ proxy-groups:
                 "type": "Selector",
                 "all": ["dead-0", "dead-1"],
                 "now": "dead-0"
+            }),
+        );
+        proxies.insert(
+            "Nested".into(),
+            serde_json::json!({
+                "type": "Selector",
+                "all": ["node-0", "node-1"],
+                "now": "node-0"
             }),
         );
         for name in live
@@ -1025,6 +1073,10 @@ proxy-groups:
                 Json(serde_json::json!({"message": "unexpected timeout"})),
             ));
         }
+        {
+            let mut attempts = state.attempts.lock().expect("attempts lock");
+            *attempts.entry(name.clone()).or_default() += 1;
+        }
         let in_flight = state.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
         state.max_in_flight.fetch_max(in_flight, Ordering::SeqCst);
         tokio::time::sleep(std::time::Duration::from_millis(40)).await;
@@ -1036,6 +1088,16 @@ proxy-groups:
             ));
         }
         Ok(Json(serde_json::json!({"delay": 100})))
+    }
+
+    fn attempts_for(state: &DelayFixture, name: &str) -> usize {
+        state
+            .attempts
+            .lock()
+            .expect("attempts lock")
+            .get(name)
+            .copied()
+            .unwrap_or(0)
     }
 
     async fn delay_fixture_listener() -> Option<TcpListener> {
@@ -1131,6 +1193,40 @@ proxy-groups:
         assert!(error.message.contains("core.kind=mihomo"));
     }
 
+    #[test]
+    fn delay_timeout_classification_only_retries_timeouts() {
+        assert!(is_delay_timeout(&RuntimeError::Http {
+            status: 504,
+            body: String::new()
+        }));
+        assert!(is_delay_timeout(&RuntimeError::Http {
+            status: 500,
+            body: "request timeout".into()
+        }));
+        assert!(is_delay_timeout(&RuntimeError::Http {
+            status: 500,
+            body: "request timed out".into()
+        }));
+        assert!(!is_delay_timeout(&RuntimeError::Http {
+            status: 404,
+            body: "not found".into()
+        }));
+        assert_eq!(
+            delay_error_message(&RuntimeError::Http {
+                status: 504,
+                body: "get delay: all proxies timeout".into()
+            }),
+            "delay test timed out"
+        );
+        assert_eq!(
+            delay_error_message(&RuntimeError::Http {
+                status: 404,
+                body: "not found".into()
+            }),
+            "mihomo returned HTTP 404: not found"
+        );
+    }
+
     #[tokio::test]
     async fn group_delay_tests_members_individually_with_bounded_concurrency() {
         let Some(listener) = delay_fixture_listener().await else {
@@ -1151,14 +1247,14 @@ proxy-groups:
         assert_eq!(result.name, "Auto");
         assert_eq!(result.delay, 100);
         assert_eq!(result.error, None);
-        assert_eq!(result.results.len(), 12);
+        assert_eq!(result.results.len(), 13);
         assert_eq!(
             result
                 .results
                 .iter()
                 .filter(|item| item.error.is_none() && item.delay == 100)
                 .count(),
-            10
+            11
         );
         let failed = result
             .results
@@ -1167,14 +1263,19 @@ proxy-groups:
             .collect::<Vec<_>>();
         assert_eq!(failed.len(), 2);
         assert!(failed.iter().all(|item| {
-            item.name.starts_with("dead-")
-                && item
-                    .error
-                    .as_deref()
-                    .is_some_and(|error| error.contains("HTTP 504"))
+            item.name.starts_with("dead-") && item.error.as_deref() == Some("delay test timed out")
         }));
         assert_eq!(result.results[0].name, "node-0");
         assert_eq!(result.results[10].name, "dead-0");
+        assert_eq!(result.results[11].name, "dead-1");
+        assert_eq!(result.results[12].name, "Nested");
+        assert_eq!(result.results[12].delay, 100);
+        assert_eq!(result.results[12].error, None);
+        assert_eq!(attempts_for(&state, "node-0"), 1);
+        assert_eq!(attempts_for(&state, "node-1"), 1);
+        assert_eq!(attempts_for(&state, "Nested"), 1);
+        assert_eq!(attempts_for(&state, "dead-0"), 2);
+        assert_eq!(attempts_for(&state, "dead-1"), 2);
         let max = state.max_in_flight.load(Ordering::SeqCst);
         assert!(max <= MAX_GROUP_DELAY_CONCURRENCY, "max concurrency {max}");
         assert!(max >= 2, "requests were not concurrent: {max}");
@@ -1184,7 +1285,14 @@ proxy-groups:
         assert_eq!(all_failed.delay, 0);
         assert_eq!(all_failed.error.as_deref(), Some("all 2 proxies failed"));
         assert_eq!(all_failed.results.len(), 2);
-        assert!(all_failed.results.iter().all(|item| item.error.is_some()));
+        assert!(
+            all_failed
+                .results
+                .iter()
+                .all(|item| item.error.as_deref() == Some("delay test timed out"))
+        );
+        assert_eq!(attempts_for(&state, "dead-0"), 4);
+        assert_eq!(attempts_for(&state, "dead-1"), 4);
 
         let missing = measure_group_delay(&client, "Missing", "", DEFAULT_DELAY_TIMEOUT_MS).await;
         assert!(
@@ -1200,6 +1308,84 @@ proxy-groups:
                 .as_deref()
                 .is_some_and(|error| error.contains("not a proxy group"))
         );
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn runtime_delay_retries_timeouts_but_not_missing_proxies() {
+        let Some(listener) = delay_fixture_listener().await else {
+            return;
+        };
+        let port = listener.local_addr().expect("addr").port();
+        let state = Arc::new(DelayFixture::default());
+        let app = Router::new()
+            .route("/proxies", get(delay_fixture_proxies))
+            .route("/proxies/{name}/delay", get(delay_fixture_proxy_delay))
+            .with_state(state.clone());
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.expect("serve");
+        });
+
+        let root = tempfile::tempdir().expect("temp");
+        let paths = Paths::from_dirs(
+            root.path().join("config"),
+            root.path().join("data"),
+            root.path().join("state"),
+            root.path().join("run"),
+        );
+        let daemon = crate::Daemon::load(paths, None).await.expect("load daemon");
+        let mut config = daemon.raw_config().await;
+        config.core.kind = CoreKind::Mihomo;
+        config.core.auto_start = false;
+        config.core.api_host = "127.0.0.1".into();
+        config.core.api_port = port;
+        config.core.api_secret = String::new();
+        daemon.update_config(config).await.expect("update config");
+
+        let timeout = daemon
+            .runtime_delay(RuntimeDelayRequest {
+                name: "dead-0".into(),
+                group: false,
+                url: None,
+                timeout_ms: None,
+            })
+            .await
+            .expect("timeout delay");
+        assert_eq!(timeout.delay, 0);
+        assert_eq!(timeout.error.as_deref(), Some("delay test timed out"));
+        assert_eq!(attempts_for(&state, "dead-0"), 2);
+
+        let ok = daemon
+            .runtime_delay(RuntimeDelayRequest {
+                name: "node-0".into(),
+                group: false,
+                url: None,
+                timeout_ms: None,
+            })
+            .await
+            .expect("successful delay");
+        assert_eq!(ok.delay, 100);
+        assert_eq!(ok.error, None);
+        assert_eq!(attempts_for(&state, "node-0"), 1);
+
+        let missing = daemon
+            .runtime_delay(RuntimeDelayRequest {
+                name: "missing".into(),
+                group: false,
+                url: None,
+                timeout_ms: None,
+            })
+            .await
+            .expect("missing proxy delay");
+        assert_eq!(missing.delay, 0);
+        assert!(
+            missing
+                .error
+                .as_deref()
+                .is_some_and(|error| error.contains("HTTP 404"))
+        );
+        assert_eq!(attempts_for(&state, "missing"), 1);
 
         server.abort();
     }

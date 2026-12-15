@@ -231,7 +231,7 @@ export function RuntimePage({
     try {
       const result = await api.runtimeDelay({ name, group });
       const errorLabel = (error: string) =>
-        /timeout|504/i.test(error)
+        /timeout|timed out|504/i.test(error)
           ? t("Timeout", "超时")
           : t("Error", "失败");
       if (group) {

@@ -766,12 +766,13 @@ def main():
         marionette.wait_text("222 ms")
         marionette.wait_text("166 ms")
         marionette.wait_text("超时")
+        delay_counts = {}
+        for item in controller.delay_requests:
+            delay_counts[item["name"]] = delay_counts.get(item["name"], 0) + 1
         checks.append(
             (
                 "runtime-group-delay",
-                len(controller.delay_requests) == 3
-                and {item["name"] for item in controller.delay_requests}
-                == {"node-a", "node-b", "dead"}
+                delay_counts == {"node-a": 1, "node-b": 1, "dead": 2}
                 and all(
                     item["url"] == "http://cp.cloudflare.com/generate_204"
                     and item["timeout"] == "10000"
