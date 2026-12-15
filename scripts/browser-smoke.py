@@ -300,23 +300,43 @@ def check_reduced_motion_css(web_dist: str) -> bool:
         return False
     css = "\n".join(path.read_text(encoding="utf-8") for path in assets)
     css = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
-    normalized = re.sub(r"\s+", "", css)
-    match = re.search(r"@media\(prefers-reduced-motion:reduce\)", normalized)
+    compact = re.sub(r"\s+", "", css)
+    match = re.search(r"@media\(prefers-reduced-motion:reduce\)\{", compact)
     if not match:
         return False
-    section = normalized[match.start() : match.start() + 2400]
+    depth = 1
+    index = match.end()
+    while index < len(compact) and depth > 0:
+        if compact[index] == "{":
+            depth += 1
+        elif compact[index] == "}":
+            depth -= 1
+        index += 1
+    if depth != 0:
+        return False
+    section = compact[match.end() : index - 1]
     return (
-        "0.01ms" not in normalized
-        and re.search(r"transition:all\b", normalized) is None
+        "0.01ms" not in compact
+        and re.search(r"transition:all\b", compact) is None
         and ".motion-view-in" in section
         and ".motion-dialog" in section
+        and ".motion-pop-in" in section
+        and ".theme-toggle" in section
+        and ".appearance-toggle" in section
+        and ".switch-thumb" in section
+        and ".select-chevron" in section
         and (".live-dot:after" in section or ".live-dot::after" in section)
-        and ("[data-motion=pulse]" in section or '[data-motion="pulse"]' in section)
+        and (
+            ".dialog[open]:backdrop" in section
+            or ".dialog[open]::backdrop" in section
+        )
+        and ("[data-motion=value-flash]" in section or '[data-motion="value-flash"]' in section)
         and "animation:none!important" in section
         and "transform:none!important" in section
         and "transition:none!important" in section
         and "transition-property:background-color,border-color,color,opacity!important"
         in section
+        and (".12s" in section or "120ms" in section)
     )
 
 
@@ -778,6 +798,79 @@ def main():
                 is True,
             )
         )
+        login_appearance = marionette.script(
+            """
+            const palette = document.querySelector(".palette-toggle");
+            const contrast = document.querySelector(".contrast-toggle");
+            const visible = (element) => {
+              if (!element) return false;
+              const rect = element.getBoundingClientRect();
+              return rect.width > 0 && rect.height > 0;
+            };
+            return Boolean(palette && contrast) &&
+              visible(palette) && visible(contrast) &&
+              palette.getAttribute("aria-pressed") === "false" &&
+              contrast.getAttribute("aria-pressed") === "false" &&
+              (palette.getAttribute("aria-label") || "").trim().length > 0 &&
+              (contrast.getAttribute("aria-label") || "").trim().length > 0;
+            """
+        )
+        marionette.script(
+            """
+            document.querySelector(".palette-toggle").click();
+            document.querySelector(".contrast-toggle").click();
+            """
+        )
+        time.sleep(0.15)
+        login_appearance_on = marionette.script(
+            """
+            return {
+              paletteAttr: document.documentElement.getAttribute("data-palette"),
+              contrastAttr: document.documentElement.getAttribute("data-contrast"),
+              paletteStored: localStorage.getItem("relaydeck.palette"),
+              contrastStored: localStorage.getItem("relaydeck.contrast"),
+              palettePressed: document.querySelector(".palette-toggle")?.getAttribute("aria-pressed"),
+              contrastPressed: document.querySelector(".contrast-toggle")?.getAttribute("aria-pressed"),
+            };
+            """
+        )
+        marionette.script(
+            """
+            document.querySelector(".palette-toggle").click();
+            document.querySelector(".contrast-toggle").click();
+            """
+        )
+        time.sleep(0.15)
+        login_appearance_off = marionette.script(
+            """
+            return {
+              paletteAttr: document.documentElement.getAttribute("data-palette"),
+              contrastAttr: document.documentElement.getAttribute("data-contrast"),
+              paletteStored: localStorage.getItem("relaydeck.palette"),
+              contrastStored: localStorage.getItem("relaydeck.contrast"),
+              palettePressed: document.querySelector(".palette-toggle")?.getAttribute("aria-pressed"),
+              contrastPressed: document.querySelector(".contrast-toggle")?.getAttribute("aria-pressed"),
+            };
+            """
+        )
+        checks.append(
+            (
+                "login-appearance-controls",
+                login_appearance is True
+                and login_appearance_on["paletteAttr"] == "colorblind"
+                and login_appearance_on["contrastAttr"] == "more"
+                and login_appearance_on["paletteStored"] == "colorblind"
+                and login_appearance_on["contrastStored"] == "more"
+                and login_appearance_on["palettePressed"] == "true"
+                and login_appearance_on["contrastPressed"] == "true"
+                and login_appearance_off["paletteAttr"] is None
+                and login_appearance_off["contrastAttr"] is None
+                and login_appearance_off["paletteStored"] == "default"
+                and login_appearance_off["contrastStored"] == "default"
+                and login_appearance_off["palettePressed"] == "false"
+                and login_appearance_off["contrastPressed"] == "false",
+            )
+        )
         marionette.set_value("#login-password", "short")
         marionette.click_text("登录", exact=True)
         checks.append(
@@ -809,6 +902,22 @@ def main():
         marionette.wait_text("运行概览")
         marionette.wait_text("SSE 已连接", timeout=30)
         time.sleep(0.2)
+        checks.append(
+            (
+                "login-focus-heading",
+                marionette.wait_script(
+                    """
+                    const main = document.getElementById("main-content");
+                    const active = document.activeElement;
+                    return Boolean(main) &&
+                      active?.tagName === "H1" &&
+                      main.contains(active);
+                    """,
+                    timeout=5,
+                )
+                is True,
+            )
+        )
         if screenshot_dir:
             marionette.screenshot(screenshot_dir / "overview-desktop.png")
         checks.append(("password-login", True))
@@ -840,12 +949,50 @@ def main():
         marionette.wait_text("运行时工作台")
         marionette.wait_text("控制器 就绪")
         marionette.wait_text("example.org")
+        marionette.set_value('input[aria-label="搜索连接"]', "no-such-host-smoke")
+        marionette.wait_text("没有匹配的连接")
+        runtime_search_cleared = marionette.script(
+            """
+            const input = document.querySelector('input[aria-label="搜索连接"]');
+            const button = Array.from(document.querySelectorAll("button"))
+              .find((candidate) => candidate.textContent.trim() === "清除搜索");
+            if (!input || !button || input.value !== "no-such-host-smoke") return false;
+            button.click();
+            return true;
+            """
+        )
+        runtime_search_restored = marionette.wait_script(
+            """
+            const input = document.querySelector('input[aria-label="搜索连接"]');
+            return Boolean(input) &&
+              input.value === "" &&
+              document.body.innerText.includes("example.org") &&
+              !document.body.innerText.includes("没有匹配的连接");
+            """,
+            timeout=5,
+        )
+        checks.append(
+            (
+                "runtime-connection-search-empty",
+                runtime_search_cleared is True and runtime_search_restored is True,
+            )
+        )
         marionette.click_text("node-b")
         marionette.wait_text("Proxy → node-b")
         marionette.click_text("global", exact=True)
         marionette.wait_text("运行模式：global")
         marionette.click_text("关闭", exact=True)
+        runtime_value_flash = marionette.wait_script(
+            """
+            const kpi = Array.from(document.querySelectorAll(".kpi"))
+              .find((item) => item.querySelector(".kpi-label")?.textContent.trim() === "连接");
+            return document.body.innerText.includes("没有活动连接") &&
+              Boolean(kpi?.querySelector('.kpi-value[data-motion="value-flash"]'));
+            """,
+            timeout=10,
+        )
         marionette.wait_text("没有活动连接")
+        checks.append(("runtime-kpi-value-flash", runtime_value_flash is True))
         checks.append(
             (
                 "runtime-page",
@@ -897,9 +1044,16 @@ def main():
             time.sleep(0.15)
             state = marionette.script(
                 """
+                const meta = document.querySelector('meta[name="theme-color"]');
+                const surface = getComputedStyle(document.documentElement)
+                  .getPropertyValue("--surface-page")
+                  .trim();
                 return {
                   attr: document.documentElement.getAttribute("data-theme"),
                   stored: localStorage.getItem("relaydeck.theme"),
+                  metaCount: document.querySelectorAll('meta[name="theme-color"]').length,
+                  themeColor: meta?.getAttribute("content") ?? null,
+                  surfacePage: surface,
                 };
                 """
             )
@@ -909,6 +1063,18 @@ def main():
                 "theme-cycle",
                 [state["stored"] for state in theme_states] == ["light", "dark", "system"]
                 and [state["attr"] for state in theme_states] == ["light", "dark", None],
+            )
+        )
+        checks.append(
+            (
+                "theme-color-follows-surface",
+                all(
+                    state["metaCount"] == 1
+                    and state["themeColor"] is not None
+                    and state["themeColor"] == state["surfacePage"]
+                    for state in theme_states
+                )
+                and theme_states[0]["themeColor"] != theme_states[1]["themeColor"],
             )
         )
         for _ in range(2):
@@ -965,8 +1131,14 @@ def main():
                 "theme-persistence",
                 marionette.script(
                     """
+                    const meta = document.querySelector('meta[name="theme-color"]');
+                    const surface = getComputedStyle(document.documentElement)
+                      .getPropertyValue("--surface-page")
+                      .trim();
                     return document.documentElement.getAttribute("data-theme") === "dark" &&
-                      localStorage.getItem("relaydeck.theme") === "dark";
+                      localStorage.getItem("relaydeck.theme") === "dark" &&
+                      document.querySelectorAll('meta[name="theme-color"]').length === 1 &&
+                      meta?.content === surface;
                     """
                 )
                 is True,
@@ -1027,6 +1199,22 @@ def main():
 
         marionette.click_text("Profiles")
         marionette.wait_text("Profile 与订阅")
+        checks.append(
+            (
+                "page-focus-heading",
+                marionette.wait_script(
+                    """
+                    const main = document.getElementById("main-content");
+                    const active = document.activeElement;
+                    return Boolean(main) &&
+                      active?.tagName === "H1" &&
+                      main.contains(active);
+                    """,
+                    timeout=5,
+                )
+                is True,
+            )
+        )
         checks.append(
             (
                 "profiles-semantics",
@@ -1312,6 +1500,34 @@ def main():
             is True
         )
         checks.append(("rules-runtime", runtime_rules_ok))
+        marionette.set_value(
+            'input[aria-label="搜索运行时规则"]', "no-such-rule-smoke"
+        )
+        marionette.wait_text("没有匹配的运行时规则")
+        rules_search_cleared = marionette.script(
+            """
+            const button = Array.from(document.querySelectorAll("button"))
+              .find((candidate) => candidate.textContent.trim() === "清除搜索");
+            if (!button) return false;
+            button.click();
+            return true;
+            """
+        )
+        rules_search_restored = marionette.wait_script(
+            """
+            const input = document.querySelector('input[aria-label="搜索运行时规则"]');
+            return Boolean(input) &&
+              input.value === "" &&
+              document.querySelectorAll(".runtime-rule-row").length === 2;
+            """,
+            timeout=5,
+        )
+        checks.append(
+            (
+                "rules-runtime-search-empty",
+                rules_search_cleared is True and rules_search_restored is True,
+            )
+        )
         prepend_value = f"DOMAIN-SUFFIX,prepend-{run_id}.com,PROXY"
         append_value = f"DOMAIN-SUFFIX,append-{run_id}.com,DIRECT"
         delete_value = "DOMAIN-SUFFIX,old.example,DIRECT"
@@ -1439,6 +1655,22 @@ def main():
         marionette.wait_text("离开当前页面？")
         marionette.click_dialog_button("放弃并离开")
         marionette.wait_text("运行概览")
+        checks.append(
+            (
+                "dirty-navigation-focus-heading",
+                marionette.wait_script(
+                    """
+                    const main = document.getElementById("main-content");
+                    const active = document.activeElement;
+                    return Boolean(main) &&
+                      active?.tagName === "H1" &&
+                      main.contains(active);
+                    """,
+                    timeout=5,
+                )
+                is True,
+            )
+        )
         marionette.click_text("设置")
         marionette.wait_text("运行设置")
         marionette.set_value("#settings-mixed-port", str(mixed_port))
@@ -1676,27 +1908,38 @@ def main():
         marionette.wait_script(
             """
             const frame = document.getElementById("responsive-preview");
-            return Boolean(
-              frame?.contentDocument?.body?.innerText.includes("登录")
-            );
-            """
+            const doc = frame?.contentDocument;
+            return Boolean(doc) &&
+              !doc.querySelector(".app-shell") &&
+              doc.querySelector("h1")?.textContent.trim() === "登录" &&
+              Boolean(doc.querySelector("#login-password"));
+            """,
+            timeout=10,
         )
         narrow_login_state = marionette.script(
             """
             const frame = document.getElementById("responsive-preview");
             const doc = frame.contentDocument;
             const win = frame.contentWindow;
-            const input = doc.querySelector("input[type=password]");
-            const theme = doc.querySelector(".theme-toggle");
+            const input = doc.querySelector("#login-password");
+            const language = doc.querySelector(".language-toggle");
+            const theme = doc.querySelector(".theme-toggle:not(.language-toggle)");
+            const palette = doc.querySelector(".palette-toggle");
+            const contrast = doc.querySelector(".contrast-toggle");
             return {
               requested: 320,
               actual: win.innerWidth,
+              loginScreen: !doc.querySelector(".app-shell") &&
+                doc.querySelector("h1")?.textContent.trim() === "登录",
               overflow: Math.max(
                 doc.documentElement.scrollWidth,
                 doc.body.scrollWidth
               ) > win.innerWidth + 1,
               inputVisible: Boolean(input) && input.getClientRects().length > 0,
+              languageVisible: Boolean(language) && language.getClientRects().length > 0,
               themeVisible: Boolean(theme) && theme.getClientRects().length > 0,
+              paletteVisible: Boolean(palette) && palette.getClientRects().length > 0,
+              contrastVisible: Boolean(contrast) && contrast.getClientRects().length > 0,
               headings: doc.querySelectorAll("h1").length,
               nativeSelects: doc.querySelectorAll("select").length,
               touchOffenders: Array.from(
@@ -1732,9 +1975,13 @@ def main():
         )
         narrow_login_ok = (
             abs(narrow_login_state["actual"] - 320) <= 1
+            and narrow_login_state["loginScreen"]
             and not narrow_login_state["overflow"]
             and narrow_login_state["inputVisible"]
+            and narrow_login_state["languageVisible"]
             and narrow_login_state["themeVisible"]
+            and narrow_login_state["paletteVisible"]
+            and narrow_login_state["contrastVisible"]
             and narrow_login_state["headings"] == 1
             and narrow_login_state["nativeSelects"] == 0
             and not narrow_login_state["touchOffenders"]
@@ -1773,6 +2020,57 @@ def main():
                     """
                 )
                 is True,
+            )
+        )
+        marionette.set_value("#account-current-password", DEFAULT_PASSWORD)
+        marionette.set_value("#account-new-password", "short")
+        marionette.wait_button_enabled("修改密码")
+        marionette.click_text("修改密码", exact=True)
+        short_password_error = marionette.wait_script(
+            """
+            const input = document.getElementById("account-new-password");
+            const describedBy = (input?.getAttribute("aria-describedby") || "")
+              .split(" ")
+              .filter(Boolean);
+            const error = document.getElementById("account-new-password-error");
+            return Boolean(input) &&
+              input.getAttribute("aria-invalid") === "true" &&
+              describedBy.includes("account-new-password-hint") &&
+              describedBy.includes("account-new-password-error") &&
+              Boolean(error) &&
+              error.getAttribute("role") === "alert" &&
+              error.textContent.includes("8");
+            """,
+            timeout=5,
+        )
+        marionette.set_value("#account-new-password", "valid-pass-123")
+        marionette.set_value("#account-confirm-password", "different-pass-123")
+        marionette.wait_button_enabled("修改密码")
+        marionette.click_text("修改密码", exact=True)
+        confirm_password_error = marionette.wait_script(
+            """
+            const input = document.getElementById("account-confirm-password");
+            const describedBy = (input?.getAttribute("aria-describedby") || "")
+              .split(" ")
+              .filter(Boolean);
+            const error = document.getElementById("account-confirm-password-error");
+            const newInput = document.getElementById("account-new-password");
+            return Boolean(input) &&
+              input.getAttribute("aria-invalid") === "true" &&
+              describedBy.includes("account-confirm-password-error") &&
+              Boolean(error) &&
+              error.getAttribute("role") === "alert" &&
+              newInput?.getAttribute("aria-invalid") !== "true";
+            """,
+            timeout=5,
+        )
+        marionette.set_value("#account-current-password", "")
+        marionette.set_value("#account-new-password", "")
+        marionette.set_value("#account-confirm-password", "")
+        checks.append(
+            (
+                "account-password-field-errors",
+                short_password_error is True and confirm_password_error is True,
             )
         )
         marionette.click_text("登出其他设备", exact=True)
