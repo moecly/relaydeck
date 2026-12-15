@@ -344,6 +344,238 @@ def zero_letter_spacing(value) -> bool:
     return value in ("0", "0px", "normal")
 
 
+def px_value(value) -> float | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    if text.endswith("px"):
+        text = text[:-2]
+    try:
+        return float(text)
+    except ValueError:
+        return None
+
+
+def close_px(value, expected: float, tolerance: float = 0.05) -> bool:
+    parsed = px_value(value)
+    return parsed is not None and abs(parsed - expected) <= tolerance
+
+
+def check_scale_static(web_dist: str) -> bool:
+    dist = Path(web_dist)
+    index_path = dist / "index.html"
+    css_assets = sorted((dist / "assets").glob("*.css"))
+    if not index_path.exists() or not css_assets:
+        return False
+    html = index_path.read_text(encoding="utf-8")
+    html_compact = re.sub(r"\s+", "", html)
+    css = "\n".join(path.read_text(encoding="utf-8") for path in css_assets)
+    css = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
+    compact = re.sub(r"\s+", "", css)
+    source_texts = []
+    source_index = dist.parent / "index.html"
+    if source_index.exists():
+        source_texts.append(source_index.read_text(encoding="utf-8"))
+    source_dir = dist.parent / "src"
+    if source_dir.exists():
+        for path in sorted(source_dir.rglob("*")):
+            if path.is_file() and path.suffix in {".ts", ".tsx", ".css", ".html"}:
+                source_texts.append(path.read_text(encoding="utf-8"))
+    source_text = "\n".join(source_texts).lower()
+    return (
+        "--ui-scale" in html_compact
+        and "Math.max(0.9" in html_compact
+        and "Math.min(6" in html_compact
+        and "window.innerWidth/1920" in html_compact
+        and "window.innerHeight/1080" in html_compact
+        and "scale.toFixed(3)" in html_compact
+        and 'addEventListener("resize",applyUiScale' in html_compact
+        and re.search(r"--ui-scale:(?:0)?\.9(?=[;}])", compact) is not None
+        and re.search(r"(?:max-width:1728px|width<=1728px)", compact) is not None
+        and re.search(r"(?:min-width:2560px|width>=2560px)", compact) is not None
+        and re.search(r"(?:min-height:1440px|height>=1440px)", compact) is not None
+        and "--ui-scale:1.333" in compact
+        and re.search(r"(?:min-width:3840px|width>=3840px)", compact) is not None
+        and re.search(r"(?:min-height:2160px|height>=2160px)", compact) is not None
+        and "--ui-scale:2" in compact
+        and re.search(r"(?:min-width:10240px|width>=10240px)", compact) is not None
+        and re.search(r"(?:min-height:5760px|height>=5760px)", compact) is not None
+        and "--ui-scale:5.333" in compact
+        and "zoom:" not in compact
+        and "devicepixelratio" not in html.lower()
+        and "devicepixelratio" not in source_text
+        and re.search(r"\bzoom\s*:", source_text) is None
+    )
+
+
+def exercise_copy_action(
+    marionette: Marionette,
+    selector: str,
+    label_fragment: str,
+    expected_state: str,
+) -> dict:
+    action = marionette.script(
+        """
+        const selector = arguments[0];
+        const fragment = arguments[1];
+        const buttons = Array.from(document.querySelectorAll(selector))
+          .filter((button) => button.getClientRects().length > 0);
+        const button = buttons.find((candidate) =>
+          (candidate.getAttribute("aria-label") || "").includes(fragment)
+        );
+        if (!button) {
+          return {
+            found: false,
+            available: buttons.map((candidate) => ({
+              label: candidate.getAttribute("aria-label") || "",
+              value: candidate.dataset.copyValue || "",
+            })),
+          };
+        }
+        const beforeLabel = button.getAttribute("aria-label") || "";
+        const value = button.dataset.copyValue || "";
+        button.dataset.smokeCopyTarget = "true";
+        button.click();
+        return { found: true, beforeLabel, value };
+        """,
+        [selector, label_fragment],
+    )
+    if not action or not action.get("found"):
+        return {"ok": False, "reason": "button not found", "action": action}
+    matched = marionette.wait_script(
+        """
+        const button = document.querySelector('[data-smoke-copy-target="true"]');
+        return Boolean(button) && button.dataset.copyState === arguments[0];
+        """,
+        [expected_state],
+        timeout=5,
+    )
+    detail = marionette.script(
+        """
+        const button = document.querySelector('[data-smoke-copy-target="true"]');
+        if (!button) return null;
+        const result = {
+          state: button.dataset.copyState || "",
+          afterLabel: button.getAttribute("aria-label") || "",
+          value: button.dataset.copyValue || "",
+          copied: (window.__smokeCopied || []).slice(),
+          unhandled: (window.__smokeUnhandled || []).slice(),
+        };
+        delete button.dataset.smokeCopyTarget;
+        return result;
+        """
+    )
+    if not matched or not detail:
+        return {
+            "ok": False,
+            "reason": "copy state not reached",
+            "action": action,
+            "detail": detail,
+        }
+    base_ok = (
+        detail["state"] == expected_state
+        and bool(detail["value"])
+        and detail["value"] == action["value"]
+        and "复制" in action["beforeLabel"]
+        and label_fragment in action["beforeLabel"]
+        and label_fragment in detail["afterLabel"]
+        and not detail["unhandled"]
+    )
+    if expected_state == "copied":
+        ok = (
+            base_ok
+            and detail["afterLabel"] != action["beforeLabel"]
+            and bool(detail["copied"])
+            and detail["copied"][-1] == action["value"]
+        )
+    else:
+        ok = (
+            base_ok
+            and "失败" in detail["afterLabel"]
+            and detail["value"] not in detail["copied"]
+        )
+    return {"ok": ok, "action": action, "detail": detail}
+
+
+def card_icons_neutral(state: dict, expect_danger: bool) -> bool:
+    if not state or not state.get("icons"):
+        return False
+    expected = state["expected"]
+    icons = state["icons"]
+    if expect_danger != any(icon["danger"] for icon in icons):
+        return False
+    for icon in icons:
+        neutral = expected["neutral"]
+        danger = expected["danger"]
+        accent = expected["accent"]
+        if icon["danger"]:
+            if (
+                icon["background"] != danger["background"]
+                or icon["color"] != danger["color"]
+            ):
+                return False
+        elif (
+            icon["background"] != neutral["background"]
+            or icon["color"] != neutral["color"]
+            or icon["background"] == accent["background"]
+            or icon["color"] == accent["color"]
+        ):
+            return False
+    return True
+
+
+def primary_action_count(marionette: Marionette) -> int:
+    return marionette.script(
+        """
+        return Array.from(document.querySelectorAll(".btn-primary"))
+          .filter((button) => button.getClientRects().length > 0)
+          .filter((button) => !button.closest("dialog"))
+          .length;
+        """
+    )
+
+
+def measure_card_icons(marionette: Marionette) -> dict:
+    return marionette.script(
+        """
+        const probe = (cssText) => {
+          const element = document.createElement("span");
+          element.style.cssText = cssText;
+          document.body.appendChild(element);
+          const style = getComputedStyle(element);
+          const result = {
+            background: style.backgroundColor,
+            color: style.color,
+          };
+          element.remove();
+          return result;
+        };
+        const expected = {
+          neutral: probe(
+            "background: var(--surface-control); color: var(--text-muted);"
+          ),
+          accent: probe(
+            "background: var(--accent-soft); color: var(--accent-ink);"
+          ),
+          danger: probe(
+            "background: var(--danger-soft); color: var(--danger-ink);"
+          ),
+        };
+        const icons = Array.from(document.querySelectorAll(".card-icon"))
+          .filter((element) => element.getClientRects().length > 0)
+          .map((element) => {
+            const style = getComputedStyle(element);
+            return {
+              danger: Boolean(element.closest(".settings-group-danger")),
+              background: style.backgroundColor,
+              color: style.color,
+            };
+          });
+        return { expected, icons };
+        """
+    )
+
+
 class FakeController:
     """Small mihomo external-controller fixture for runtime WebUI checks."""
 
@@ -671,6 +903,7 @@ def main():
     subscription_fixture = FakeSubscription()
     checks = []
     checks.append(("reduced-motion-css", check_reduced_motion_css(args.web_dist)))
+    checks.append(("resolution-scale-static", check_scale_static(args.web_dist)))
     run_id = os.getpid()
     try:
         controller.start()
@@ -934,7 +1167,13 @@ def main():
             const rect = (element) => {
               if (!element) return null;
               const box = element.getBoundingClientRect();
-              return { width: box.width, height: box.height };
+              return {
+                left: box.left,
+                right: box.right,
+                top: box.top,
+                width: box.width,
+                height: box.height,
+              };
             };
             const style = (selector) => {
               const element = pick(selector);
@@ -949,16 +1188,18 @@ def main():
             const eyebrow = style(".eyebrow");
             const kpiLabel = style(".kpi-label");
             const pageDescription = style(".page-description");
+            const kpiValue = style(".kpi-value");
+            const main = pick(".main");
+            const mainStyle = main ? getComputedStyle(main) : null;
+            const topbarInner = pick(".topbar-inner");
+            const topbarInnerStyle = topbarInner
+              ? getComputedStyle(topbarInner)
+              : null;
             return {
               lang: root.lang,
-              tokens: {
-                textMd: rootStyle.getPropertyValue("--text-md").trim(),
-                contentMax: rootStyle.getPropertyValue("--content-max").trim(),
-                panelPad: rootStyle.getPropertyValue("--panel-pad").trim(),
-                pagePadBlock: rootStyle.getPropertyValue("--page-pad-block").trim(),
-                rowDefault: rootStyle.getPropertyValue("--row-default").trim(),
-                kpiMinHeight: rootStyle.getPropertyValue("--kpi-min-height").trim(),
-              },
+              scale: parseFloat(
+                rootStyle.getPropertyValue("--ui-scale").trim()
+              ),
               bodyFontSize: getComputedStyle(document.body).fontSize,
               btn: defaultBtn ? {
                 fontSize: getComputedStyle(defaultBtn).fontSize,
@@ -988,11 +1229,22 @@ def main():
                 textTransform: kpiLabel.textTransform,
                 letterSpacing: kpiLabel.letterSpacing,
               } : null,
-              kpiValue: style(".kpi-value")?.fontSize ?? null,
+              kpiValue: kpiValue ? {
+                fontSize: kpiValue.fontSize,
+                minHeight: kpiValue.minHeight,
+                lineHeight: kpiValue.lineHeight,
+              } : null,
               kpiNote: style(".kpi-note")?.fontSize ?? null,
               topbar: rect(pick(".topbar")),
+              topbarInner: rect(topbarInner),
+              topbarPaddingLeft: topbarInnerStyle?.paddingLeft ?? null,
+              main: rect(main),
+              mainMaxWidth: mainStyle?.maxWidth ?? null,
+              mainPaddingLeft: mainStyle?.paddingLeft ?? null,
+              mainPaddingTop: mainStyle?.paddingTop ?? null,
               sidebar: rect(pick(".sidebar")),
               stripDataCount: strip?.dataset.count ?? null,
+              kpiMinHeight: style(".kpi")?.minHeight ?? null,
               kpiBoxes: kpis.map((element) => ({
                 top: element.offsetTop,
                 left: element.offsetLeft,
@@ -1002,44 +1254,45 @@ def main():
             };
             """
         )
+        scale = density.get("scale") or 0.0
         kpi_boxes = density["kpiBoxes"]
         density_ok = (
             density["lang"].startswith("zh")
-            and density["tokens"]
-            == {
-                "textMd": "15px",
-                "contentMax": "1440px",
-                "panelPad": "14px",
-                "pagePadBlock": "16px",
-                "rowDefault": "42px",
-                "kpiMinHeight": "80px",
-            }
-            and density["bodyFontSize"] == "15px"
+            and abs(scale - 0.9) <= 0.002
+            and close_px(density["bodyFontSize"], 16 * scale, 0.05)
             and density["btn"] is not None
-            and density["btn"]["fontSize"] == "14px"
-            and abs(density["btn"]["height"] - 30) <= 0.5
+            and close_px(density["btn"]["fontSize"], 15 * scale, 0.05)
+            and abs(density["btn"]["height"] - 38 * scale) <= 0.5
             and density["btnSmall"] is not None
-            and density["btnSmall"]["fontSize"] == "12px"
-            and abs(density["btnSmall"]["height"] - 27) <= 0.5
+            and close_px(density["btnSmall"]["fontSize"], 13 * scale, 0.05)
+            and abs(density["btnSmall"]["height"] - 32 * scale) <= 0.5
             and density["nav"] is not None
-            and density["nav"]["fontSize"] == "14px"
-            and abs(density["nav"]["height"] - 30) <= 0.5
-            and density["cardTitle"] == "16px"
-            and density["pageTitle"] == "22px"
+            and close_px(density["nav"]["fontSize"], 15 * scale, 0.05)
+            and abs(density["nav"]["height"] - 36 * scale) <= 0.5
+            and close_px(density["cardTitle"], 17 * scale, 0.05)
+            and close_px(density["pageTitle"], 24 * scale, 0.05)
             and density["eyebrow"] is not None
-            and density["eyebrow"]["fontSize"] == "12px"
+            and close_px(density["eyebrow"]["fontSize"], 13 * scale, 0.05)
             and density["kpiLabel"] is not None
-            and density["kpiLabel"]["fontSize"] == "12px"
-            and density["kpiValue"] == "22px"
-            and density["kpiNote"] == "12px"
+            and close_px(density["kpiLabel"]["fontSize"], 13 * scale, 0.05)
+            and density["kpiValue"] is not None
+            and close_px(density["kpiValue"]["fontSize"], 24 * scale, 0.05)
+            and density["kpiNote"] is not None
+            and close_px(density["kpiNote"], 13 * scale, 0.05)
             and density["topbar"] is not None
-            and abs(density["topbar"]["height"] - 46) <= 0.5
+            and abs(density["topbar"]["height"] - 54 * scale) <= 0.5
             and density["sidebar"] is not None
-            and abs(density["sidebar"]["width"] - 216) <= 0.5
+            and abs(density["sidebar"]["width"] - 240 * scale) <= 0.5
+            and close_px(density["mainMaxWidth"], 1440 * scale, 0.5)
+            and close_px(density["mainPaddingLeft"], 24 * scale, 0.1)
+            and close_px(density["mainPaddingTop"], 24 * scale, 0.1)
+            and close_px(density["kpiMinHeight"], 96 * scale, 0.1)
             and density["stripDataCount"] == "5"
             and len(kpi_boxes) == 5
             and all(
-                box["width"] >= 200 and box["height"] >= 80 for box in kpi_boxes
+                box["width"] >= 200 * scale - 1
+                and box["height"] >= 96 * scale - 0.5
+                for box in kpi_boxes
             )
             and max(box["top"] for box in kpi_boxes)
             - min(box["top"] for box in kpi_boxes)
@@ -1103,8 +1356,27 @@ def main():
             const frame = document.getElementById("wide-preview");
             const doc = frame.contentDocument;
             const win = frame.contentWindow;
+            const styleOf = (selector) => {
+              const element = doc.querySelector(selector);
+              return element ? win.getComputedStyle(element) : null;
+            };
+            const rectOf = (element) => {
+              if (!element) return null;
+              const box = element.getBoundingClientRect();
+              return {
+                left: box.left,
+                right: box.right,
+                top: box.top,
+                width: box.width,
+                height: box.height,
+              };
+            };
             const workspace = doc.querySelector(".workspace");
             const main = doc.querySelector(".main");
+            const topbar = doc.querySelector(".topbar");
+            const topbarInner = doc.querySelector(".topbar-inner");
+            const sidebar = doc.querySelector(".sidebar");
+            const button = doc.querySelector(".btn:not(.btn-sm)");
             const cells = Array.from(
               doc.querySelectorAll('.kpi-strip[data-count="5"] > .kpi')
             );
@@ -1113,6 +1385,28 @@ def main():
             return {
               innerWidth: win.innerWidth,
               innerHeight: win.innerHeight,
+              scale: parseFloat(
+                win.getComputedStyle(doc.documentElement)
+                  .getPropertyValue("--ui-scale")
+                  .trim()
+              ),
+              bodyFontSize: win.getComputedStyle(doc.body).fontSize,
+              btn: button ? {
+                fontSize: win.getComputedStyle(button).fontSize,
+                height: button.getBoundingClientRect().height,
+              } : null,
+              cardTitle: styleOf(".card h2")?.fontSize ?? null,
+              pageTitle: styleOf(".page-header h1")?.fontSize ?? null,
+              kpiLabel: styleOf(".kpi-label")?.fontSize ?? null,
+              kpiValue: styleOf(".kpi-value")?.fontSize ?? null,
+              kpiNote: styleOf(".kpi-note")?.fontSize ?? null,
+              kpiMinHeight: styleOf(".kpi")?.minHeight ?? null,
+              topbar: rectOf(topbar),
+              topbarInner: rectOf(topbarInner),
+              topbarPaddingLeft: styleOf(".topbar-inner")?.paddingLeft ?? null,
+              sidebar: rectOf(sidebar),
+              mainRect: rectOf(main),
+              mainPaddingLeft: styleOf(".main")?.paddingLeft ?? null,
               ratio: workspaceRect.width > 0
                 ? mainRect.width / workspaceRect.width
                 : 0,
@@ -1123,20 +1417,41 @@ def main():
               maxWidth: win.getComputedStyle(main).maxWidth,
               kpiBoxes: cells.map((cell) => ({
                 top: cell.offsetTop,
+                left: cell.offsetLeft,
                 width: cell.offsetWidth,
+                height: cell.offsetHeight,
               })),
             };
             """
         )
         wide_boxes = wide_state["kpiBoxes"]
+        wide_scale = wide_state.get("scale") or 0.0
         wide_ok = (
             abs(wide_state["innerWidth"] - 1920) <= 1
             and abs(wide_state["innerHeight"] - 1080) <= 1
+            and abs(wide_scale - 1) <= 0.002
+            and close_px(wide_state["bodyFontSize"], 16, 0.05)
+            and wide_state["btn"] is not None
+            and close_px(wide_state["btn"]["fontSize"], 15, 0.05)
+            and abs(wide_state["btn"]["height"] - 38) <= 0.5
+            and close_px(wide_state["cardTitle"], 17, 0.05)
+            and close_px(wide_state["pageTitle"], 24, 0.05)
+            and close_px(wide_state["kpiLabel"], 13, 0.05)
+            and close_px(wide_state["kpiValue"], 24, 0.05)
+            and close_px(wide_state["kpiNote"], 13, 0.05)
+            and close_px(wide_state["kpiMinHeight"], 96, 0.1)
+            and wide_state["topbar"] is not None
+            and abs(wide_state["topbar"]["height"] - 54) <= 0.5
+            and wide_state["sidebar"] is not None
+            and abs(wide_state["sidebar"]["width"] - 240) <= 0.5
             and wide_state["ratio"] >= 0.80
             and not wide_state["overflow"]
             and wide_state["maxWidth"] == "1440px"
             and len(wide_boxes) == 5
-            and all(box["width"] >= 200 for box in wide_boxes)
+            and all(
+                box["width"] >= 200 and box["height"] >= 96
+                for box in wide_boxes
+            )
             and max(box["top"] for box in wide_boxes)
             - min(box["top"] for box in wide_boxes)
             <= 1
@@ -1147,6 +1462,51 @@ def main():
                 file=sys.stderr,
             )
         checks.append(("wide-1920-layout", wide_ok))
+
+        def topbar_aligned(layout):
+            topbar_inner = layout.get("topbarInner")
+            main_rect = layout.get("mainRect") or layout.get("main")
+            if not topbar_inner or not main_rect:
+                return False
+            return (
+                abs(topbar_inner["left"] - main_rect["left"]) <= 1
+                and abs(topbar_inner["right"] - main_rect["right"]) <= 1
+                and abs(topbar_inner["width"] - main_rect["width"]) <= 1
+            )
+
+        topbar_alignment_ok = (
+            topbar_aligned(density)
+            and close_px(density["topbarPaddingLeft"], 24 * scale, 0.1)
+            and close_px(density["mainPaddingLeft"], 24 * scale, 0.1)
+            and topbar_aligned(wide_state)
+            and close_px(wide_state["topbarPaddingLeft"], 24 * wide_scale, 0.1)
+            and close_px(wide_state["mainPaddingLeft"], 24 * wide_scale, 0.1)
+        )
+        if not topbar_alignment_ok:
+            print(
+                "topbar alignment debug: "
+                + json.dumps(
+                    {
+                        "density1440": {
+                            "topbarInner": density["topbarInner"],
+                            "main": density["main"],
+                            "topbarPaddingLeft": density["topbarPaddingLeft"],
+                            "mainPaddingLeft": density["mainPaddingLeft"],
+                        },
+                        "wide1920": {
+                            "topbarInner": wide_state["topbarInner"],
+                            "mainRect": wide_state["mainRect"],
+                            "topbarPaddingLeft": wide_state[
+                                "topbarPaddingLeft"
+                            ],
+                            "mainPaddingLeft": wide_state["mainPaddingLeft"],
+                        },
+                    },
+                    ensure_ascii=False,
+                ),
+                file=sys.stderr,
+            )
+        checks.append(("topbar-alignment", topbar_alignment_ok))
         marionette.script(
             'document.getElementById("wide-preview")?.remove();'
         )
@@ -1180,24 +1540,49 @@ def main():
         contrast_disabled = marionette.script(
             """
             const root = document.documentElement;
+            const readTokens = () => {
+              const style = getComputedStyle(root);
+              return {
+                textMuted: style.getPropertyValue("--text-muted").trim(),
+                textFaint: style.getPropertyValue("--text-faint").trim(),
+                textDisabled: style.getPropertyValue("--text-disabled").trim(),
+                focusOutline: style
+                  .getPropertyValue("--focus-outline")
+                  .trim(),
+                focusRing: style.getPropertyValue("--focus-ring").trim(),
+              };
+            };
+            const originalTheme = root.getAttribute("data-theme");
+            root.setAttribute("data-theme", "light");
+            const lightTokens = readTokens();
+            root.setAttribute("data-theme", "dark");
+            const darkTokens = readTokens();
+            if (originalTheme === null) root.removeAttribute("data-theme");
+            else root.setAttribute("data-theme", originalTheme);
             const disabled = Array.from(
               document.querySelectorAll(
-                ".btn:disabled, .icon-btn:disabled, .chip:disabled, .chip-delay:disabled"
+                ".btn:disabled, .btn[aria-disabled='true'], .icon-btn:disabled, " +
+                ".chip:disabled, .chip-delay:disabled, .segmented-item:disabled, " +
+                ".input:disabled, .select-trigger:disabled"
               )
             ).filter((element) => element.getClientRects().length > 0);
             return {
               contrast: root.getAttribute("data-contrast"),
-              textDisabled: getComputedStyle(root)
-                .getPropertyValue("--text-disabled")
-                .trim(),
+              lightTokens,
+              darkTokens,
               count: disabled.length,
               details: disabled.map((element) => {
                 const style = getComputedStyle(element);
+                const parent = element.parentElement;
                 return {
                   className: String(element.className),
+                  segmented: element.classList.contains("segmented-item"),
                   opacity: style.opacity,
                   color: style.color,
                   background: style.backgroundColor,
+                  parentBackground: parent
+                    ? getComputedStyle(parent).backgroundColor
+                    : "",
                 };
               }),
             };
@@ -1210,14 +1595,31 @@ def main():
         contrast_off = marionette.script(
             'return document.documentElement.getAttribute("data-contrast");'
         )
+        light_tokens = contrast_disabled["lightTokens"]
+        dark_tokens = contrast_disabled["darkTokens"]
         high_contrast_ok = (
             contrast_disabled["contrast"] == "more"
             and contrast_disabled["count"] > 0
-            and contrast_disabled["textDisabled"] in ("#5c5c66", "#a8a8b2")
+            and any(item["segmented"] for item in contrast_disabled["details"])
+            and light_tokens["textMuted"] == "#44444c"
+            and light_tokens["textFaint"] == "#4f4f58"
+            and light_tokens["textDisabled"] == "#44444c"
+            and "3px" in light_tokens["focusOutline"]
+            and "3px" in light_tokens["focusRing"]
+            and "6px" in light_tokens["focusRing"]
+            and dark_tokens["textMuted"] == "#c2c2ca"
+            and dark_tokens["textFaint"] == "#b4b4bd"
+            and dark_tokens["textDisabled"] == "#c2c2ca"
             and all(
                 item["opacity"] == "1"
                 and item["color"] != "rgba(0, 0, 0, 0)"
-                and item["background"] != "rgba(0, 0, 0, 0)"
+                and (
+                    item["background"] != "rgba(0, 0, 0, 0)"
+                    or (
+                        item["segmented"]
+                        and item["parentBackground"] != "rgba(0, 0, 0, 0)"
+                    )
+                )
                 for item in contrast_disabled["details"]
             )
             and contrast_off is None
@@ -1256,15 +1658,22 @@ def main():
             const select = style(".select-trigger");
             const table = style(".data-table");
             const header = style(".data-table th");
+            const row = pick(".data-table tbody tr");
             const chineseKpi = Array.from(document.querySelectorAll(".kpi-label"))
               .find((element) => element.textContent.trim() === "连接");
             const chineseKpiStyle = chineseKpi
               ? getComputedStyle(chineseKpi)
               : null;
             return {
+              scale: parseFloat(
+                getComputedStyle(document.documentElement)
+                  .getPropertyValue("--ui-scale")
+                  .trim()
+              ),
               input: input?.fontSize ?? null,
               select: select?.fontSize ?? null,
               table: table?.fontSize ?? null,
+              rowHeight: row ? row.getBoundingClientRect().height : null,
               header: header ? {
                 fontSize: header.fontSize,
                 textTransform: header.textTransform,
@@ -1277,12 +1686,20 @@ def main():
             };
             """
         )
+        runtime_scale = runtime_density.get("scale") or 0.0
         runtime_density_ok = (
-            runtime_density["input"] == "14px"
-            and runtime_density["select"] == "14px"
-            and runtime_density["table"] == "14px"
+            abs(runtime_scale - 0.9) <= 0.002
+            and close_px(runtime_density["input"], 15 * runtime_scale, 0.05)
+            and close_px(runtime_density["select"], 15 * runtime_scale, 0.05)
+            and close_px(runtime_density["table"], 15 * runtime_scale, 0.05)
+            and runtime_density["rowHeight"] is not None
+            and abs(runtime_density["rowHeight"] - 46 * runtime_scale) <= 1.5
             and runtime_density["header"] is not None
-            and runtime_density["header"]["fontSize"] == "12px"
+            and close_px(
+                runtime_density["header"]["fontSize"],
+                13 * runtime_scale,
+                0.05,
+            )
             and runtime_density["header"]["textTransform"] == "none"
             and zero_letter_spacing(runtime_density["header"]["letterSpacing"])
             and runtime_density["chineseKpi"] is not None
@@ -1351,6 +1768,11 @@ def main():
             const paragraph = empty.querySelector("p");
             const paragraphStyle = paragraph ? getComputedStyle(paragraph) : null;
             return {
+              scale: parseFloat(
+                getComputedStyle(document.documentElement)
+                  .getPropertyValue("--ui-scale")
+                  .trim()
+              ),
               height: rect.height,
               paragraphFontSize: paragraphStyle?.fontSize ?? null,
               paragraphLineHeight: paragraphStyle?.lineHeight ?? null,
@@ -1359,7 +1781,8 @@ def main():
         )
         empty_compact_ok = (
             runtime_empty_state is not None
-            and runtime_empty_state["height"] <= 160
+            and runtime_empty_state["scale"] is not None
+            and runtime_empty_state["height"] <= 160 * runtime_empty_state["scale"] + 1
         )
         if not empty_compact_ok:
             print(
@@ -1847,6 +2270,65 @@ def main():
             )
         )
 
+        marionette.wait_script(
+            """
+            const row = Array.from(document.querySelectorAll(".profile-row"))
+              .find((candidate) => candidate.textContent.includes("browser-sub"));
+            if (!row) return false;
+            const button = Array.from(row.querySelectorAll("button"))
+              .find((candidate) => candidate.textContent.trim() === "选择");
+            if (!button || button.disabled) return false;
+            button.click();
+            return true;
+            """,
+            timeout=10,
+        )
+        marionette.wait_text("已选择 browser-sub")
+        marionette.click_text("概览")
+        marionette.wait_text("运行概览")
+        onboarding_summary = marionette.wait_script(
+            """
+            const summary = document.querySelector(".onboarding-summary");
+            if (!summary) return null;
+            const rect = summary.getBoundingClientRect();
+            const scale = parseFloat(
+              getComputedStyle(document.documentElement)
+                .getPropertyValue("--ui-scale")
+                .trim()
+            );
+            return {
+              text: summary.innerText,
+              height: rect.height,
+              scale,
+              listCount: document.querySelectorAll(".onboarding-list").length,
+              cardCount: Array.from(document.querySelectorAll(".card"))
+                .filter((card) => card.textContent.includes("首次启动")).length,
+            };
+            """,
+            timeout=10,
+        )
+        onboarding_collapsed_ok = (
+            onboarding_summary is not None
+            and "首次启动已完成" in onboarding_summary["text"]
+            and "首次启动" in onboarding_summary["text"]
+            and "内核已可用" in onboarding_summary["text"]
+            and "订阅已就绪" in onboarding_summary["text"]
+            and onboarding_summary["listCount"] == 0
+            and onboarding_summary["cardCount"] == 0
+            and onboarding_summary["scale"] is not None
+            and onboarding_summary["height"]
+            <= 80 * onboarding_summary["scale"] + 1
+        )
+        if not onboarding_collapsed_ok:
+            print(
+                "completed onboarding debug: "
+                + json.dumps(onboarding_summary, ensure_ascii=False),
+                file=sys.stderr,
+            )
+        checks.append(("completed-onboarding-collapsed", onboarding_collapsed_ok))
+        marionette.click_text("Profiles")
+        marionette.wait_text("Profile 与订阅")
+
         before_failure = len(json_api(config_url, token)["profiles"])
         marionette.click_text("新建 profile", exact=True)
         marionette.wait_text("订阅 URL")
@@ -2001,10 +2483,20 @@ def main():
         time.sleep(0.2)
         if screenshot_dir:
             marionette.screenshot(screenshot_dir / "settings-desktop.png")
-            marionette.script("window.scrollTo(0, document.body.scrollHeight);")
+            marionette.script(
+                """
+                const main = document.getElementById("main-content");
+                if (main) main.scrollTo(0, main.scrollHeight);
+                """
+            )
             time.sleep(0.2)
             marionette.screenshot(screenshot_dir / "settings-desktop-bottom.png")
-            marionette.script("window.scrollTo(0, 0);")
+            marionette.script(
+                """
+                const main = document.getElementById("main-content");
+                if (main) main.scrollTo(0, 0);
+                """
+            )
         marionette.click_text("概览")
         marionette.wait_text("离开当前页面？")
         if screenshot_dir:
@@ -2081,6 +2573,535 @@ def main():
             )
         )
 
+        clipboard_ready = marionette.script(
+            """
+            window.__smokeClipboardMode = "success";
+            window.__smokeExecCommandResult = false;
+            window.__smokeCopied = [];
+            window.__smokeUnhandled = [];
+            const writeText = (text) => {
+              if (window.__smokeClipboardMode === "reject") {
+                return Promise.reject(new Error("clipboard unavailable"));
+              }
+              window.__smokeCopied.push(text);
+              return Promise.resolve();
+            };
+            let installed = false;
+            try {
+              Object.defineProperty(navigator, "clipboard", {
+                configurable: true,
+                value: { writeText },
+              });
+              installed = true;
+            } catch {
+              if (navigator.clipboard) {
+                try {
+                  Object.defineProperty(navigator.clipboard, "writeText", {
+                    configurable: true,
+                    value: writeText,
+                  });
+                  installed = true;
+                } catch {
+                  installed = false;
+                }
+              }
+            }
+            const execCommand = () => {
+              if (window.__smokeExecCommandResult !== true) return false;
+              const textarea = document.querySelector("textarea[readonly]");
+              if (textarea) window.__smokeCopied.push(textarea.value);
+              return true;
+            };
+            try {
+              Object.defineProperty(document, "execCommand", {
+                configurable: true,
+                value: execCommand,
+              });
+            } catch {
+              document.execCommand = execCommand;
+            }
+            window.addEventListener("unhandledrejection", (event) => {
+              window.__smokeUnhandled.push(String(event.reason));
+            });
+            return installed;
+            """
+        )
+
+        primary_counts = {"settings": primary_action_count(marionette)}
+        settings_shell_scroll = marionette.script(
+            """
+            const shell = document.querySelector(".app-shell");
+            const workspace = document.querySelector(".workspace");
+            const main = document.querySelector(".main");
+            const topbar = document.querySelector(".topbar");
+            const sidebar = document.querySelector(".sidebar");
+            if (!shell || !workspace || !main || !topbar || !sidebar) return null;
+            const shellStyle = getComputedStyle(shell);
+            const workspaceStyle = getComputedStyle(workspace);
+            const mainStyle = getComputedStyle(main);
+            main.scrollTop = 0;
+            const before = {
+              topbarTop: topbar.getBoundingClientRect().top,
+              sidebarTop: sidebar.getBoundingClientRect().top,
+              mainTop: main.getBoundingClientRect().top,
+            };
+            main.scrollTop = 240;
+            const after = {
+              scrollTop: main.scrollTop,
+              windowScrollY: window.scrollY,
+              topbarTop: topbar.getBoundingClientRect().top,
+              sidebarTop: sidebar.getBoundingClientRect().top,
+              mainTop: main.getBoundingClientRect().top,
+            };
+            const result = {
+              shellOverflowX: shellStyle.overflowX,
+              shellOverflowY: shellStyle.overflowY,
+              workspaceOverflowX: workspaceStyle.overflowX,
+              workspaceOverflowY: workspaceStyle.overflowY,
+              mainOverflowY: mainStyle.overflowY,
+              scrollable: main.scrollHeight > main.clientHeight,
+              before,
+              after,
+            };
+            main.scrollTop = 0;
+            return result;
+            """
+        )
+        settings_icons = measure_card_icons(marionette)
+        settings_copy_surface = marionette.script(
+            """
+            const buttons = Array.from(document.querySelectorAll(".copy-button"))
+              .filter((button) => button.getClientRects().length > 0);
+            return {
+              count: buttons.length,
+              labelsOk: buttons.every((button) =>
+                (button.getAttribute("aria-label") || "").startsWith("复制")
+              ),
+              valuesOk: buttons.every((button) =>
+                Boolean(button.dataset.copyValue)
+              ),
+            };
+            """
+        )
+        settings_copy = exercise_copy_action(
+            marionette, ".copy-button", "Helper socket 路径", "copied"
+        )
+
+        marionette.click_text("概览")
+        marionette.wait_text("运行概览")
+        overview_copy_surface = marionette.script(
+            """
+            const buttons = Array.from(
+              document.querySelectorAll(".main .copy-button")
+            ).filter((button) => button.getClientRects().length > 0);
+            return {
+              count: buttons.length,
+              labelsOk: buttons.every((button) =>
+                (button.getAttribute("aria-label") || "").startsWith("复制")
+              ),
+              valuesOk: buttons.every((button) =>
+                Boolean(button.dataset.copyValue)
+              ),
+            };
+            """
+        )
+        copy_config = exercise_copy_action(
+            marionette, ".main .copy-button", "配置路径", "copied"
+        )
+        marionette.script(
+            """
+            window.__smokeClipboardMode = "reject";
+            window.__smokeExecCommandResult = true;
+            """
+        )
+        copy_fallback = exercise_copy_action(
+            marionette, ".main .copy-button", "数据目录", "copied"
+        )
+        marionette.script(
+            """
+            window.__smokeClipboardMode = "reject";
+            window.__smokeExecCommandResult = false;
+            """
+        )
+        copy_failure = exercise_copy_action(
+            marionette, ".main .copy-button", "daemon socket", "failed"
+        )
+        marionette.script(
+            """
+            window.__smokeClipboardMode = "success";
+            window.__smokeExecCommandResult = false;
+            """
+        )
+        overview_icons = measure_card_icons(marionette)
+        kpi_typography = marionette.script(
+            """
+            const root = document.documentElement;
+            const scale = parseFloat(
+              getComputedStyle(root).getPropertyValue("--ui-scale").trim()
+            );
+            const kpis = Array.from(
+              document.querySelectorAll('.kpi-strip[data-count="5"] > .kpi')
+            );
+            const values = Array.from(
+              document.querySelectorAll(
+                '.kpi-strip[data-count="5"] .kpi-value'
+              )
+            );
+            const notes = Array.from(
+              document.querySelectorAll(
+                '.kpi-strip[data-count="5"] .kpi-note'
+              )
+            );
+            const signatures = values.map((element) => {
+              const style = getComputedStyle(element);
+              return {
+                fontSize: parseFloat(style.fontSize),
+                minHeight: parseFloat(style.minHeight),
+                lineHeight: parseFloat(style.lineHeight),
+                fontWeight: parseFloat(style.fontWeight),
+                hasBadge: Boolean(element.querySelector(".badge")),
+                hasSpinner: Boolean(element.querySelector(".spinner")),
+                hasSegmented: Boolean(element.querySelector(".segmented")),
+              };
+            });
+            const first = signatures[0] || null;
+            const consistent = Boolean(first) && signatures.every((item) =>
+              Math.abs(item.fontSize - first.fontSize) <= 0.05 &&
+              Math.abs(item.minHeight - first.minHeight) <= 0.05 &&
+              Math.abs(item.lineHeight - first.lineHeight) <= 0.05 &&
+              Math.abs(item.fontWeight - first.fontWeight) <= 0.5
+            );
+            const forbidden = signatures.some(
+              (item) => item.hasBadge || item.hasSpinner || item.hasSegmented
+            );
+            const noteDetails = notes.map((note) => {
+              const style = getComputedStyle(note);
+              const lineHeight = parseFloat(style.lineHeight) || 0;
+              return {
+                title: note.getAttribute("title") || "",
+                lineClamp: String(
+                  style.webkitLineClamp || style.lineClamp || ""
+                ),
+                height: note.getBoundingClientRect().height,
+                lineHeight,
+              };
+            });
+            const notesOk = noteDetails.length > 0 && noteDetails.every((note) =>
+              Boolean(note.title) &&
+              note.lineClamp === "2" &&
+              note.lineHeight > 0 &&
+              note.height <= note.lineHeight * 2.3
+            );
+            return {
+              scale,
+              cellCount: kpis.length,
+              valueCount: values.length,
+              cellsWithValue: kpis.filter(
+                (kpi) => kpi.querySelectorAll(".kpi-value").length === 1
+              ).length,
+              signatures,
+              consistent,
+              forbidden,
+              notesOk,
+              noteDetails,
+            };
+            """
+        )
+        kpi_typography_ok = (
+            kpi_typography["cellCount"] == 5
+            and kpi_typography["valueCount"] == 5
+            and kpi_typography["cellsWithValue"] == 5
+            and kpi_typography["consistent"]
+            and not kpi_typography["forbidden"]
+            and kpi_typography["notesOk"]
+            and kpi_typography["signatures"]
+            and close_px(
+                kpi_typography["signatures"][0]["fontSize"],
+                24 * (kpi_typography["scale"] or 0),
+                0.05,
+            )
+            and abs(kpi_typography["signatures"][0]["fontWeight"] - 600) <= 0.5
+        )
+        if not kpi_typography_ok:
+            print(
+                "kpi typography debug: "
+                + json.dumps(kpi_typography, ensure_ascii=False),
+                file=sys.stderr,
+            )
+        checks.append(("kpi-typography-consistency", kpi_typography_ok))
+        primary_counts["overview"] = primary_action_count(marionette)
+
+        marionette.click_text("Profiles")
+        marionette.wait_text("Profile 与订阅")
+        profile_copy_surface = marionette.script(
+            """
+            const rows = Array.from(document.querySelectorAll(".profile-row"));
+            const buttons = Array.from(
+              document.querySelectorAll(".profile-row .copy-button")
+            ).filter((button) => button.getClientRects().length > 0);
+            return {
+              rows: rows.length,
+              count: buttons.length,
+              labelsOk: buttons.every((button) =>
+                (button.getAttribute("aria-label") || "").includes(
+                  "Profile 文件路径"
+                )
+              ),
+              valuesOk: buttons.every((button) =>
+                Boolean(button.dataset.copyValue)
+              ),
+            };
+            """
+        )
+        profile_copy = exercise_copy_action(
+            marionette, ".profile-row .copy-button", "Profile 文件路径", "copied"
+        )
+        primary_counts["profiles"] = primary_action_count(marionette)
+
+        marionette.click_text("规则")
+        marionette.wait_text("规则编辑")
+        primary_counts["rules"] = primary_action_count(marionette)
+
+        marionette.click_text("运行")
+        marionette.wait_text("运行时工作台")
+        primary_counts["runtime"] = primary_action_count(marionette)
+
+        marionette.click_text("账户")
+        marionette.wait_text("账户与设备")
+        marionette.wait_script(
+            """
+            return document.querySelectorAll(".session-row .copy-button").length > 0;
+            """,
+            timeout=10,
+        )
+        account_copy_surface = marionette.script(
+            """
+            const buttons = Array.from(document.querySelectorAll(".copy-button"))
+              .filter((button) => button.getClientRects().length > 0);
+            return {
+              count: buttons.length,
+              currentDevice: Array.from(document.querySelectorAll(".card"))
+                .some((card) =>
+                  card.textContent.includes("当前设备") &&
+                  Boolean(card.querySelector(".copy-button"))
+                ),
+              sessions: document.querySelectorAll(
+                ".session-row .copy-button"
+              ).length,
+              labelsOk: buttons.every((button) =>
+                (button.getAttribute("aria-label") || "").startsWith("复制")
+              ),
+              valuesOk: buttons.every((button) =>
+                Boolean(button.dataset.copyValue)
+              ),
+            };
+            """
+        )
+        account_copy = exercise_copy_action(
+            marionette, ".copy-button", "当前会话 ID", "copied"
+        )
+        primary_counts["account"] = primary_action_count(marionette)
+
+        copyable_values_ok = (
+            clipboard_ready is True
+            and settings_copy_surface["count"] >= 2
+            and settings_copy_surface["labelsOk"]
+            and settings_copy_surface["valuesOk"]
+            and settings_copy["ok"]
+            and overview_copy_surface["count"] >= 4
+            and overview_copy_surface["labelsOk"]
+            and overview_copy_surface["valuesOk"]
+            and copy_config["ok"]
+            and copy_fallback["ok"]
+            and copy_failure["ok"]
+            and profile_copy_surface["rows"] >= 2
+            and profile_copy_surface["count"] >= 2
+            and profile_copy_surface["labelsOk"]
+            and profile_copy_surface["valuesOk"]
+            and profile_copy["ok"]
+            and account_copy_surface["currentDevice"]
+            and account_copy_surface["sessions"] >= 1
+            and account_copy_surface["labelsOk"]
+            and account_copy_surface["valuesOk"]
+            and account_copy["ok"]
+        )
+        if not copyable_values_ok:
+            print(
+                "copyable values debug: "
+                + json.dumps(
+                    {
+                        "clipboard_ready": clipboard_ready,
+                        "settings_copy_surface": settings_copy_surface,
+                        "settings_copy": settings_copy,
+                        "overview_copy_surface": overview_copy_surface,
+                        "copy_config": copy_config,
+                        "copy_fallback": copy_fallback,
+                        "copy_failure": copy_failure,
+                        "profile_copy_surface": profile_copy_surface,
+                        "profile_copy": profile_copy,
+                        "account_copy_surface": account_copy_surface,
+                        "account_copy": account_copy,
+                    },
+                    ensure_ascii=False,
+                ),
+                file=sys.stderr,
+            )
+        checks.append(("copyable-values", copyable_values_ok))
+
+        single_primary_ok = (
+            len(primary_counts) == 6
+            and all(
+                isinstance(count, int) and count <= 1
+                for count in primary_counts.values()
+            )
+        )
+        if not single_primary_ok:
+            print(
+                "single primary debug: "
+                + json.dumps(primary_counts, ensure_ascii=False),
+                file=sys.stderr,
+            )
+        checks.append(("single-primary-action", single_primary_ok))
+
+        card_icons_ok = (
+            card_icons_neutral(settings_icons, expect_danger=True)
+            and card_icons_neutral(overview_icons, expect_danger=False)
+        )
+        if not card_icons_ok:
+            print(
+                "card icons debug: "
+                + json.dumps(
+                    {"settings": settings_icons, "overview": overview_icons},
+                    ensure_ascii=False,
+                ),
+                file=sys.stderr,
+            )
+        checks.append(("card-icons-neutral", card_icons_ok))
+
+        marionette.script(
+            """
+            const existing = document.getElementById("scale-preview");
+            if (existing) existing.remove();
+            const frame = document.createElement("iframe");
+            frame.id = "scale-preview";
+            frame.src = "/";
+            frame.style.cssText =
+              "position:fixed;left:-20000px;top:0;width:1920px;height:1080px;border:0;";
+            document.body.appendChild(frame);
+            """
+        )
+        marionette.wait_script(
+            """
+            const frame = document.getElementById("scale-preview");
+            const doc = frame?.contentDocument;
+            return Boolean(doc) &&
+              doc.body.innerText.includes("运行概览") &&
+              Boolean(doc.querySelector(".btn:not(.btn-sm)"));
+            """,
+            timeout=15,
+        )
+        time.sleep(0.2)
+        scale_results = []
+        for width, height in (
+            (1280, 720),
+            (1920, 1080),
+            (2560, 1440),
+            (3840, 2160),
+            (10240, 5760),
+        ):
+            marionette.script(
+                """
+                const frame = document.getElementById("scale-preview");
+                frame.style.width = `${arguments[0]}px`;
+                frame.style.height = `${arguments[1]}px`;
+                frame.contentWindow.dispatchEvent(new Event("resize"));
+                """,
+                [width, height],
+            )
+            time.sleep(0.1)
+            state = marionette.script(
+                """
+                const frame = document.getElementById("scale-preview");
+                const win = frame.contentWindow;
+                const doc = frame.contentDocument;
+                const rootStyle = win.getComputedStyle(doc.documentElement);
+                const bodyStyle = win.getComputedStyle(doc.body);
+                const button = doc.querySelector(".btn:not(.btn-sm)");
+                const topbar = doc.querySelector(".topbar");
+                const sidebar = doc.querySelector(".sidebar");
+                const main = doc.querySelector(".main");
+                return {
+                  requestedWidth: arguments[0],
+                  requestedHeight: arguments[1],
+                  innerWidth: win.innerWidth,
+                  innerHeight: win.innerHeight,
+                  scale: parseFloat(
+                    rootStyle.getPropertyValue("--ui-scale").trim()
+                  ),
+                  bodyFontSize: parseFloat(bodyStyle.fontSize),
+                  buttonHeight: button
+                    ? button.getBoundingClientRect().height
+                    : null,
+                  topbarHeight: topbar
+                    ? topbar.getBoundingClientRect().height
+                    : null,
+                  sidebarWidth: sidebar
+                    ? sidebar.getBoundingClientRect().width
+                    : null,
+                  mainPaddingLeft: main
+                    ? parseFloat(win.getComputedStyle(main).paddingLeft)
+                    : null,
+                  mainMaxWidth: main
+                    ? parseFloat(win.getComputedStyle(main).maxWidth)
+                    : null,
+                };
+                """,
+                [width, height],
+            )
+            scale_results.append(state)
+        marionette.script(
+            'document.getElementById("scale-preview")?.remove();'
+        )
+        resolution_scale_ok = len(scale_results) == 5
+        for state in scale_results:
+            expected_scale = max(
+                0.9,
+                min(
+                    6.0,
+                    min(
+                        state["requestedWidth"] / 1920,
+                        state["requestedHeight"] / 1080,
+                    ),
+                ),
+            )
+            expected_rounded = round(expected_scale, 3)
+            resolution_scale_ok = resolution_scale_ok and (
+                abs(state["innerWidth"] - state["requestedWidth"]) <= 1
+                and abs(state["innerHeight"] - state["requestedHeight"]) <= 1
+                and abs(state["scale"] - expected_rounded) <= 0.002
+                and abs(state["bodyFontSize"] - 16 * expected_rounded) <= 0.1
+                and state["buttonHeight"] is not None
+                and abs(state["buttonHeight"] - 38 * expected_rounded) <= 0.8
+                and state["topbarHeight"] is not None
+                and abs(state["topbarHeight"] - 54 * expected_rounded) <= 0.8
+                and state["sidebarWidth"] is not None
+                and abs(state["sidebarWidth"] - 240 * expected_rounded) <= 1.0
+                and state["mainPaddingLeft"] is not None
+                and abs(
+                    state["mainPaddingLeft"] - 24 * expected_rounded
+                )
+                <= 0.5
+                and state["mainMaxWidth"] is not None
+                and abs(state["mainMaxWidth"] - 1440 * expected_rounded) <= 1.5
+            )
+        if not resolution_scale_ok:
+            print(
+                "resolution scale debug: "
+                + json.dumps(scale_results, ensure_ascii=False),
+                file=sys.stderr,
+            )
+        checks.append(("resolution-scale", resolution_scale_ok))
+
         responsive_states = []
         kpi_layouts = {}
         for width in (720, 768, 900, 1024, 1180, 1440):
@@ -2116,21 +3137,28 @@ def main():
                     [width],
                 )
                 responsive_states.append({"page": label, **state})
-                if label == "overview" and width in (1180, 1440):
+                if label == "overview" and width in (1024, 1180, 1440):
                     kpi_layouts[width] = marionette.script(
                         """
                         const strip = document.querySelector(
                           '.kpi-strip[data-count="5"]'
                         );
                         if (!strip) return null;
-                        return Array.from(strip.children)
-                          .filter((element) => element.classList.contains("kpi"))
-                          .map((element) => ({
-                            top: element.offsetTop,
-                            left: element.offsetLeft,
-                            width: element.offsetWidth,
-                            height: element.offsetHeight,
-                          }));
+                        return {
+                          scale: parseFloat(
+                            getComputedStyle(document.documentElement)
+                              .getPropertyValue("--ui-scale")
+                              .trim()
+                          ),
+                          boxes: Array.from(strip.children)
+                            .filter((element) => element.classList.contains("kpi"))
+                            .map((element) => ({
+                              top: element.offsetTop,
+                              left: element.offsetLeft,
+                              width: element.offsetWidth,
+                              height: element.offsetHeight,
+                            })),
+                        };
                         """
                     )
                 if screenshot_dir and width in (768, 900):
@@ -2154,11 +3182,14 @@ def main():
             )
         checks.append(("responsive-matrix", responsive_ok))
 
-        five_1440 = kpi_layouts.get(1440) or []
+        five_1440_layout = kpi_layouts.get(1440) or {}
+        five_1440 = five_1440_layout.get("boxes") or []
+        five_1440_scale = five_1440_layout.get("scale") or 0.0
         five_1440_ok = (
             len(five_1440) == 5
             and all(
-                box["width"] >= 200 and box["height"] >= 80
+                box["width"] >= 200 * five_1440_scale - 1
+                and box["height"] >= 96 * five_1440_scale - 0.5
                 for box in five_1440
             )
             and max(box["top"] for box in five_1440)
@@ -2172,12 +3203,36 @@ def main():
             )
         checks.append(("kpi-strip-five-columns-1440", five_1440_ok))
 
-        three_two_1180 = kpi_layouts.get(1180) or []
-        three_two_1180_ok = False
-        if len(three_two_1180) == 5:
-            row_one = three_two_1180[:3]
-            row_two = three_two_1180[3:]
-            three_two_1180_ok = (
+        five_1180_layout = kpi_layouts.get(1180) or {}
+        five_1180 = five_1180_layout.get("boxes") or []
+        five_1180_scale = five_1180_layout.get("scale") or 0.0
+        five_1180_ok = (
+            len(five_1180) == 5
+            and all(
+                box["width"] >= 200 * five_1180_scale - 1
+                and box["height"] >= 96 * five_1180_scale - 0.5
+                for box in five_1180
+            )
+            and max(box["top"] for box in five_1180)
+            - min(box["top"] for box in five_1180)
+            <= 1
+        )
+        if not five_1180_ok:
+            print(
+                "kpi 1180 debug: "
+                + json.dumps(five_1180_layout, ensure_ascii=False),
+                file=sys.stderr,
+            )
+        checks.append(("kpi-strip-five-columns-1180", five_1180_ok))
+
+        three_two_1024_layout = kpi_layouts.get(1024) or {}
+        three_two_1024 = three_two_1024_layout.get("boxes") or []
+        three_two_1024_scale = three_two_1024_layout.get("scale") or 0.0
+        three_two_1024_ok = False
+        if len(three_two_1024) == 5:
+            row_one = three_two_1024[:3]
+            row_two = three_two_1024[3:]
+            three_two_1024_ok = (
                 max(box["top"] for box in row_one)
                 - min(box["top"] for box in row_one)
                 <= 1
@@ -2185,15 +3240,19 @@ def main():
                 - min(box["top"] for box in row_two)
                 <= 1
                 and row_two[0]["top"] > row_one[0]["top"]
-                and all(box["width"] >= 200 for box in three_two_1180)
+                and all(
+                    box["width"] >= 200 * three_two_1024_scale - 1
+                    and box["height"] >= 96 * three_two_1024_scale - 0.5
+                    for box in three_two_1024
+                )
             )
-        if not three_two_1180_ok:
+        if not three_two_1024_ok:
             print(
-                "kpi 1180 debug: "
-                + json.dumps(three_two_1180, ensure_ascii=False),
+                "kpi 1024 debug: "
+                + json.dumps(three_two_1024_layout, ensure_ascii=False),
                 file=sys.stderr,
             )
-        checks.append(("kpi-strip-three-two-1180", three_two_1180_ok))
+        checks.append(("kpi-strip-three-two-1024", three_two_1024_ok))
 
         marionette.script(
             """
@@ -2307,6 +3366,75 @@ def main():
                           height: Number(rect.height.toFixed(1)),
                         };
                       }),
+                      shell: (() => {
+                        const shellEl = doc.querySelector(".app-shell");
+                        const workspaceEl = doc.querySelector(".workspace");
+                        const mainEl = doc.querySelector(".main");
+                        if (!shellEl || !workspaceEl || !mainEl) return null;
+                        const shellStyle = win.getComputedStyle(shellEl);
+                        const workspaceStyle = win.getComputedStyle(workspaceEl);
+                        const mainStyle = win.getComputedStyle(mainEl);
+                        return {
+                          shellOverflowX: shellStyle.overflowX,
+                          shellOverflowY: shellStyle.overflowY,
+                          workspaceOverflowX: workspaceStyle.overflowX,
+                          workspaceOverflowY: workspaceStyle.overflowY,
+                          mainOverflowY: mainStyle.overflowY,
+                          documentScrollable:
+                            doc.documentElement.scrollHeight >
+                            win.innerHeight + 1,
+                        };
+                      })(),
+                      overflowOffenders: (() => {
+                        if (
+                          Math.max(
+                            doc.documentElement.scrollWidth,
+                            doc.body.scrollWidth
+                          ) <=
+                          win.innerWidth + 1
+                        ) {
+                          return [];
+                        }
+                        const clipped = (element) => {
+                          let parent = element.parentElement;
+                          while (parent && parent !== doc.body) {
+                            const style = win.getComputedStyle(parent);
+                            if (
+                              ["auto", "scroll", "hidden", "clip"].includes(
+                                style.overflowX
+                              )
+                            ) {
+                              return true;
+                            }
+                            parent = parent.parentElement;
+                          }
+                          return false;
+                        };
+                        return Array.from(doc.querySelectorAll("body *"))
+                          .filter((element) => {
+                            if (clipped(element)) return false;
+                            const rect = element.getBoundingClientRect();
+                            if (rect.width <= 0 || rect.height <= 0) {
+                              return false;
+                            }
+                            return (
+                              rect.right > win.innerWidth + 1 || rect.left < -1
+                            );
+                          })
+                          .slice(0, 8)
+                          .map((element) => {
+                            const rect = element.getBoundingClientRect();
+                            return {
+                              tag: element.tagName,
+                              className: String(element.className).slice(0, 80),
+                              text: (element.textContent || "")
+                                .trim()
+                                .slice(0, 48),
+                              left: Number(rect.left.toFixed(1)),
+                              right: Number(rect.right.toFixed(1)),
+                            };
+                          });
+                      })(),
                     };
                     """,
                     [width],
@@ -2317,17 +3445,26 @@ def main():
                         """
                         const frame = document.getElementById("responsive-preview");
                         const doc = frame.contentDocument;
+                        const win = frame.contentWindow;
                         const strip = doc.querySelector(
                           '.kpi-strip[data-count="5"]'
                         );
                         if (!strip) return null;
-                        return Array.from(strip.children)
-                          .filter((element) => element.classList.contains("kpi"))
-                          .map((element) => ({
-                            top: element.offsetTop,
-                            left: element.offsetLeft,
-                            width: element.offsetWidth,
-                          }));
+                        return {
+                          scale: parseFloat(
+                            win.getComputedStyle(doc.documentElement)
+                              .getPropertyValue("--ui-scale")
+                              .trim()
+                          ),
+                          boxes: Array.from(strip.children)
+                            .filter((element) => element.classList.contains("kpi"))
+                            .map((element) => ({
+                              top: element.offsetTop,
+                              left: element.offsetLeft,
+                              width: element.offsetWidth,
+                              height: element.offsetHeight,
+                            })),
+                        };
                         """
                     )
                 if screenshot_dir and (
@@ -2355,20 +3492,34 @@ def main():
 
         narrow_kpi_ok = True
         for width in (320, 420):
-            boxes = narrow_kpi_layouts.get(width) or []
+            layout = narrow_kpi_layouts.get(width) or {}
+            boxes = layout.get("boxes") or []
+            scale_value = layout.get("scale") or 0.0
             narrow_kpi_ok = narrow_kpi_ok and (
                 len(boxes) == 5
                 and len({box["top"] for box in boxes}) == 5
-                and all(box["width"] >= 200 for box in boxes)
+                and all(
+                    box["width"] >= 200 * scale_value - 1
+                    and box["height"] >= 96 * scale_value - 0.5
+                    for box in boxes
+                )
             )
         for width in (560, 680):
-            boxes = narrow_kpi_layouts.get(width) or []
+            layout = narrow_kpi_layouts.get(width) or {}
+            boxes = layout.get("boxes") or []
+            scale_value = layout.get("scale") or 0.0
             narrow_kpi_ok = narrow_kpi_ok and (
                 len(boxes) == 5
                 and abs(boxes[0]["top"] - boxes[1]["top"]) <= 1
                 and boxes[0]["left"] != boxes[1]["left"]
                 and len({box["left"] for box in boxes}) <= 2
-                and all(box["width"] >= 200 for box in boxes)
+                and boxes[4]["top"] > boxes[3]["top"]
+                and boxes[4]["width"] > boxes[0]["width"] + 1
+                and all(
+                    box["width"] >= 200 * scale_value - 1
+                    and box["height"] >= 96 * scale_value - 0.5
+                    for box in boxes
+                )
             )
         if not narrow_kpi_ok:
             print(
@@ -2377,6 +3528,65 @@ def main():
                 file=sys.stderr,
             )
         checks.append(("narrow-kpi-layouts", narrow_kpi_ok))
+
+        narrow_shell_state = next(
+            (
+                state
+                for state in narrow_states
+                if state["page"] == "overview" and state["requested"] == 680
+            ),
+            None,
+        )
+        narrow_shell = narrow_shell_state.get("shell") if narrow_shell_state else None
+        desktop_shell_ok = (
+            settings_shell_scroll is not None
+            and settings_shell_scroll["shellOverflowX"] == "hidden"
+            and settings_shell_scroll["shellOverflowY"] == "hidden"
+            and settings_shell_scroll["workspaceOverflowX"] == "hidden"
+            and settings_shell_scroll["workspaceOverflowY"] == "hidden"
+            and settings_shell_scroll["mainOverflowY"] == "auto"
+            and settings_shell_scroll["scrollable"]
+            and settings_shell_scroll["after"]["scrollTop"] > 0
+            and settings_shell_scroll["after"]["windowScrollY"] == 0
+            and abs(
+                settings_shell_scroll["after"]["topbarTop"]
+                - settings_shell_scroll["before"]["topbarTop"]
+            )
+            <= 1
+            and abs(
+                settings_shell_scroll["after"]["sidebarTop"]
+                - settings_shell_scroll["before"]["sidebarTop"]
+            )
+            <= 1
+            and abs(
+                settings_shell_scroll["after"]["mainTop"]
+                - settings_shell_scroll["before"]["mainTop"]
+            )
+            <= 1
+        )
+        narrow_shell_ok = (
+            narrow_shell is not None
+            and narrow_shell["shellOverflowX"] == "visible"
+            and narrow_shell["shellOverflowY"] == "visible"
+            and narrow_shell["workspaceOverflowX"] == "visible"
+            and narrow_shell["workspaceOverflowY"] == "visible"
+            and narrow_shell["mainOverflowY"] == "visible"
+            and narrow_shell["documentScrollable"] is True
+        )
+        shell_scroll_ok = desktop_shell_ok and narrow_shell_ok
+        if not shell_scroll_ok:
+            print(
+                "shell scroll debug: "
+                + json.dumps(
+                    {
+                        "desktop": settings_shell_scroll,
+                        "narrow": narrow_shell,
+                    },
+                    ensure_ascii=False,
+                ),
+                file=sys.stderr,
+            )
+        checks.append(("shell-main-scroll", shell_scroll_ok))
 
         marionette.script(
             """
