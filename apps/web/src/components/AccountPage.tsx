@@ -32,6 +32,7 @@ export function AccountPage({
 }) {
   const { t } = useI18n();
   const [sessions, setSessions] = useState<AuthSessionInfo[] | null>(null);
+  const [sessionsLoading, setSessionsLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [confirmation, setConfirmation] = useState<Confirmation>(null);
@@ -39,15 +40,22 @@ export function AccountPage({
   const [newPassword, setNewPassword] = useState("");
   const [confirmationPassword, setConfirmationPassword] = useState("");
   const [passwordError, setPasswordError] = useState<string | null>(null);
+  const [newPasswordError, setNewPasswordError] = useState<string | null>(null);
+  const [confirmPasswordError, setConfirmPasswordError] = useState<string | null>(
+    null,
+  );
   const [passwordBusy, setPasswordBusy] = useState(false);
 
   const loadSessions = useCallback(async () => {
+    setSessionsLoading(true);
     try {
       const result = await api.authSessions();
       setSessions(result.sessions);
       setLoadError(null);
     } catch (error) {
       setLoadError(errorMessage(error));
+    } finally {
+      setSessionsLoading(false);
     }
   }, []);
 
@@ -60,8 +68,10 @@ export function AccountPage({
   async function changePassword(event: React.FormEvent) {
     event.preventDefault();
     setPasswordError(null);
+    setNewPasswordError(null);
+    setConfirmPasswordError(null);
     if (newPassword.length < 8) {
-      setPasswordError(
+      setNewPasswordError(
         t(
           "The new password must contain at least 8 characters.",
           "新密码至少需要 8 个字符。",
@@ -70,7 +80,7 @@ export function AccountPage({
       return;
     }
     if (newPassword !== confirmationPassword) {
-      setPasswordError(
+      setConfirmPasswordError(
         t("The new passwords do not match.", "两次输入的新密码不一致。"),
       );
       return;
@@ -84,6 +94,8 @@ export function AccountPage({
       setCurrentPassword("");
       setNewPassword("");
       setConfirmationPassword("");
+      setNewPasswordError(null);
+      setConfirmPasswordError(null);
       await loadSessions();
       onNotice(
         t(
@@ -130,7 +142,7 @@ export function AccountPage({
   }
 
   return (
-    <div className="page-stack">
+    <div className="page-stack motion-view-in">
       <PageHeader
         description={t(
           "Manage the password and device sessions for this single-user daemon.",
@@ -142,6 +154,15 @@ export function AccountPage({
 
       {loadError && (
         <Banner
+          action={
+            <Button
+              onClick={() => void loadSessions()}
+              size="sm"
+              variant="secondary"
+            >
+              {t("Retry", "重试")}
+            </Button>
+          }
           onDismiss={() => setLoadError(null)}
           title={t("Cannot load device sessions", "无法加载设备会话")}
           tone="danger"
@@ -178,8 +199,25 @@ export function AccountPage({
                 <dd>{formatDate(current.expires_at)}</dd>
               </div>
             </dl>
-          ) : (
+          ) : sessionsLoading ? (
             <Spinner label={t("Loading current device…", "正在读取当前设备…")} />
+          ) : (
+            <EmptyState
+              action={
+                <Button
+                  onClick={() => void loadSessions()}
+                  size="sm"
+                  variant="secondary"
+                >
+                  {t("Retry", "重试")}
+                </Button>
+              }
+              hint={t(
+                "Confirm the daemon is reachable, then retry.",
+                "请确认 daemon 可访问后重试。",
+              )}
+              title={t("Current device unavailable", "当前设备不可用")}
+            />
           )}
         </Card>
 
@@ -206,6 +244,7 @@ export function AccountPage({
               />
             </Field>
             <Field
+              error={newPasswordError}
               hint={t("At least 8 characters.", "至少 8 个字符。")}
               htmlFor="account-new-password"
               label={t("New password", "新密码")}
@@ -214,12 +253,17 @@ export function AccountPage({
                 autoComplete="new-password"
                 className="input"
                 id="account-new-password"
-                onChange={(event) => setNewPassword(event.target.value)}
+                onChange={(event) => {
+                  setNewPassword(event.target.value);
+                  setNewPasswordError(null);
+                  setConfirmPasswordError(null);
+                }}
                 type="password"
                 value={newPassword}
               />
             </Field>
             <Field
+              error={confirmPasswordError}
               htmlFor="account-confirm-password"
               label={t("Confirm new password", "确认新密码")}
             >
@@ -227,7 +271,10 @@ export function AccountPage({
                 autoComplete="new-password"
                 className="input"
                 id="account-confirm-password"
-                onChange={(event) => setConfirmationPassword(event.target.value)}
+                onChange={(event) => {
+                  setConfirmationPassword(event.target.value);
+                  setConfirmPasswordError(null);
+                }}
                 type="password"
                 value={confirmationPassword}
               />
@@ -272,8 +319,25 @@ export function AccountPage({
         )}
         title={t("Device sessions", "设备会话")}
       >
-        {sessions === null ? (
+        {sessionsLoading && sessions === null ? (
           <Spinner label={t("Loading device sessions…", "正在加载设备会话…")} />
+        ) : sessions === null ? (
+          <EmptyState
+            action={
+              <Button
+                onClick={() => void loadSessions()}
+                size="sm"
+                variant="secondary"
+              >
+                {t("Retry", "重试")}
+              </Button>
+            }
+            hint={t(
+              "Confirm the daemon is reachable, then retry.",
+              "请确认 daemon 可访问后重试。",
+            )}
+            title={t("Cannot load device sessions", "无法加载设备会话")}
+          />
         ) : sessions.length === 0 ? (
           <EmptyState
             hint={t(

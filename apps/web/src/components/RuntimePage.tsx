@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../api/client";
 import type {
   AppConfig,
+  RuntimeConnection,
   RuntimeConnections,
   RuntimeHealth,
   RuntimeLogEntry,
@@ -54,6 +55,19 @@ function lastDelay(history: { delay: number }[]) {
     if (history[index].delay > 0) return history[index].delay;
   }
   return undefined;
+}
+
+function matchesConnection(connection: RuntimeConnection, query: string) {
+  if (!query) return true;
+  return [
+    connection.metadata.host,
+    connection.metadata.destinationIp,
+    connection.rule,
+    connection.chains.join(" "),
+  ]
+    .join(" ")
+    .toLowerCase()
+    .includes(query);
 }
 
 export function RuntimePage({
@@ -368,17 +382,10 @@ export function RuntimePage({
   const closedConnections = connections?.closed ?? [];
   const query = connectionQuery.trim().toLowerCase();
   const filteredConnections = activeConnections.filter((connection) =>
-    query.length === 0
-      ? true
-      : [
-          connection.metadata.host,
-          connection.metadata.destinationIp,
-          connection.rule,
-          connection.chains.join(" "),
-        ]
-          .join(" ")
-          .toLowerCase()
-          .includes(query),
+    matchesConnection(connection, query),
+  );
+  const filteredClosedConnections = closedConnections.filter((connection) =>
+    matchesConnection(connection, query),
   );
   const filteredLogs = logs.filter((entry) =>
     logFilter.trim().length === 0
@@ -463,11 +470,13 @@ export function RuntimePage({
           value={`↓ ${formatBytes(traffic.down)}/s`}
         />
         <KpiItem
+          flashOnChange
           label={t("Connections", "连接")}
           note={`↓ ${formatBytes(connections?.downloadTotal ?? 0)} · ↑ ${formatBytes(connections?.uploadTotal ?? 0)}`}
           value={activeConnections.length}
         />
         <KpiItem
+          flashOnChange
           label="Core"
           note={`${health?.mode ?? mode} · ${visibleGroups.length} ${t("groups", "个组")}`}
           value={
@@ -755,13 +764,30 @@ export function RuntimePage({
           </div>
         }
       >
-        {filteredConnections.length === 0 ? (
+        {activeConnections.length === 0 ? (
           <EmptyState
             title={t("No active connections", "没有活动连接")}
             hint={t(
               "Connections appear here when proxy traffic starts.",
               "产生代理流量后会出现在这里。",
             )}
+          />
+        ) : filteredConnections.length === 0 ? (
+          <EmptyState
+            action={
+              <Button
+                onClick={() => setConnectionQuery("")}
+                size="sm"
+                variant="secondary"
+              >
+                {t("Clear search", "清除搜索")}
+              </Button>
+            }
+            hint={t(
+              "Try a different host, rule, or chain, or clear the search.",
+              "请尝试其他 host、规则或链路，或清除搜索。",
+            )}
+            title={t("No connections match the search", "没有匹配的连接")}
           />
         ) : (
           <div className="table-wrap">
@@ -831,6 +857,26 @@ export function RuntimePage({
                   "daemon 会在轮询快照时保留最近 200 条已关闭连接。",
                 )}
               />
+            ) : filteredClosedConnections.length === 0 ? (
+              <EmptyState
+                action={
+                  <Button
+                    onClick={() => setConnectionQuery("")}
+                    size="sm"
+                    variant="secondary"
+                  >
+                    {t("Clear search", "清除搜索")}
+                  </Button>
+                }
+                hint={t(
+                  "Try a different host, rule, or chain, or clear the search.",
+                  "请尝试其他 host、规则或链路，或清除搜索。",
+                )}
+                title={t(
+                  "No connection history matches the search",
+                  "没有匹配的连接历史",
+                )}
+              />
             ) : (
               <div className="table-wrap">
                 <table className="data-table">
@@ -848,38 +894,24 @@ export function RuntimePage({
                     </tr>
                   </thead>
                   <tbody>
-                    {closedConnections
-                      .filter((connection) =>
-                        query.length === 0
-                          ? true
-                          : [
-                              connection.metadata.host,
-                              connection.metadata.destinationIp,
-                              connection.rule,
-                              connection.chains.join(" "),
-                            ]
-                              .join(" ")
-                              .toLowerCase()
-                              .includes(query),
-                      )
-                      .map((connection) => (
-                        <tr key={`closed:${connection.id}`}>
-                          <td>
-                            <strong>
-                              {connection.metadata.host ||
-                                `${connection.metadata.destinationIp}:${connection.metadata.destinationPort}`}
-                            </strong>
-                          </td>
-                          <td className="mono">
-                            {connection.chains.join(" → ") || "DIRECT"}
-                          </td>
-                          <td className="mono">{connection.rule || "—"}</td>
-                          <td className="mono num">
-                            ↓ {formatBytes(connection.download)} · ↑{" "}
-                            {formatBytes(connection.upload)}
-                          </td>
-                        </tr>
-                      ))}
+                    {filteredClosedConnections.map((connection) => (
+                      <tr key={`closed:${connection.id}`}>
+                        <td>
+                          <strong>
+                            {connection.metadata.host ||
+                              `${connection.metadata.destinationIp}:${connection.metadata.destinationPort}`}
+                          </strong>
+                        </td>
+                        <td className="mono">
+                          {connection.chains.join(" → ") || "DIRECT"}
+                        </td>
+                        <td className="mono">{connection.rule || "—"}</td>
+                        <td className="mono num">
+                          ↓ {formatBytes(connection.download)} · ↑{" "}
+                          {formatBytes(connection.upload)}
+                        </td>
+                      </tr>
+                    ))}
                   </tbody>
                 </table>
               </div>
@@ -929,13 +961,30 @@ export function RuntimePage({
           </div>
         }
       >
-        {filteredLogs.length === 0 ? (
+        {logs.length === 0 ? (
           <EmptyState
             title={t("No logs yet", "还没有日志")}
             hint={t(
               "mihomo logs appear here in real time.",
               "mihomo 产生日志后会实时显示。",
             )}
+          />
+        ) : filteredLogs.length === 0 ? (
+          <EmptyState
+            action={
+              <Button
+                onClick={() => setLogFilter("")}
+                size="sm"
+                variant="secondary"
+              >
+                {t("Clear filter", "清除过滤")}
+              </Button>
+            }
+            hint={t(
+              "Try a different filter or clear it to see all logs.",
+              "请尝试其他过滤条件，或清除过滤查看全部日志。",
+            )}
+            title={t("No logs match the filter", "没有匹配的日志")}
           />
         ) : (
           <ul className="log-list">

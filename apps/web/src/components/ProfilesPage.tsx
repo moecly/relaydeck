@@ -388,7 +388,7 @@ export function ProfilesPage({
   }
 
   return (
-    <div className="page-stack">
+    <div className="page-stack motion-view-in">
       <PageHeader
         actions={
           <div className="button-row">
