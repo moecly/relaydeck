@@ -28,9 +28,9 @@ pub fn render_mihomo_config(inputs: &RenderInputs) -> Result<RenderedConfig> {
 
     apply_rules(&mut config, &inputs.app);
     apply_control_plane(&mut config, &inputs.app);
+    apply_tun(&mut config, &inputs.app)?;
     apply_dns(&mut config, &inputs.app)?;
     apply_geo(&mut config, &inputs.app)?;
-    apply_tun(&mut config, &inputs.app)?;
 
     if !inputs.merge_yaml.trim().is_empty() {
         let merge = parse_mapping("merge profile", &inputs.merge_yaml)?;
@@ -45,9 +45,9 @@ pub fn render_mihomo_config(inputs: &RenderInputs) -> Result<RenderedConfig> {
     // daemon-owned fields, so scripts can edit rules/proxies but never the
     // control plane.
     apply_control_plane(&mut config, &inputs.app);
+    apply_tun(&mut config, &inputs.app)?;
     apply_dns(&mut config, &inputs.app)?;
     apply_geo(&mut config, &inputs.app)?;
-    apply_tun(&mut config, &inputs.app)?;
 
     if config.get("proxies").is_none() {
         warnings.push("profile has no proxies; the generated config will not route traffic".into());
@@ -252,9 +252,8 @@ fn apply_tun(config: &mut Mapping, app: &AppConfig) -> Result<()> {
             Value::Sequence(vec![Value::String("any:53".to_string())]),
         );
     }
-    if source.mtu > 0 {
-        insert(&mut tun, "mtu", Value::from(source.mtu));
-    }
+    let mtu = if source.mtu == 0 { 1500 } else { source.mtu };
+    insert(&mut tun, "mtu", Value::from(mtu));
     config.insert(Value::String("tun".into()), Value::Mapping(tun));
     Ok(())
 }
@@ -263,6 +262,9 @@ fn apply_dns(config: &mut Mapping, app: &AppConfig) -> Result<()> {
     let source = &app.dns;
     validate_dns(source)?;
     if !source.enabled {
+        if app.tun.enabled {
+            apply_tun_dns_fallback(config, app);
+        }
         return Ok(());
     }
 
@@ -275,11 +277,24 @@ fn apply_dns(config: &mut Mapping, app: &AppConfig) -> Result<()> {
         "enhanced-mode",
         Value::String(source.enhanced_mode.clone()),
     );
+    insert(&mut dns, "prefer-h3", Value::Bool(source.prefer_h3));
     if source.enhanced_mode == "fake-ip" {
         insert(
             &mut dns,
             "fake-ip-range",
             Value::String(source.fake_ip_range.clone()),
+        );
+        if !source.fake_ip_range6.trim().is_empty() {
+            insert(
+                &mut dns,
+                "fake-ip-range6",
+                Value::String(source.fake_ip_range6.clone()),
+            );
+        }
+        insert(
+            &mut dns,
+            "fake-ip-filter-mode",
+            Value::String(source.fake_ip_filter_mode.clone()),
         );
         if !source.fake_ip_filter.is_empty() {
             insert(
@@ -334,6 +349,11 @@ fn apply_dns(config: &mut Mapping, app: &AppConfig) -> Result<()> {
         insert(&mut dns, "nameserver-policy", Value::Mapping(policy));
     }
     insert(&mut dns, "use-hosts", Value::Bool(source.use_hosts));
+    insert(
+        &mut dns,
+        "use-system-hosts",
+        Value::Bool(source.use_system_hosts),
+    );
     insert(&mut dns, "respect-rules", Value::Bool(source.respect_rules));
     if !source.proxy_server_nameserver.is_empty() {
         insert(
@@ -342,8 +362,68 @@ fn apply_dns(config: &mut Mapping, app: &AppConfig) -> Result<()> {
             string_sequence(&source.proxy_server_nameserver),
         );
     }
+    if !source.direct_nameserver.is_empty() {
+        insert(
+            &mut dns,
+            "direct-nameserver",
+            string_sequence(&source.direct_nameserver),
+        );
+    }
+    insert(
+        &mut dns,
+        "direct-nameserver-follow-policy",
+        Value::Bool(source.direct_nameserver_follow_policy),
+    );
     config.insert(Value::String("dns".into()), Value::Mapping(dns));
     Ok(())
+}
+
+fn apply_tun_dns_fallback(config: &mut Mapping, app: &AppConfig) {
+    let mut dns = match config.remove(&Value::String("dns".into())) {
+        Some(Value::Mapping(existing)) => existing,
+        _ => Mapping::new(),
+    };
+    let current_mode = dns
+        .get(&Value::String("enhanced-mode".into()))
+        .and_then(Value::as_str)
+        .unwrap_or("fake-ip");
+    if current_mode != "fake-ip" {
+        config.insert(Value::String("dns".into()), Value::Mapping(dns));
+        return;
+    }
+
+    insert(&mut dns, "enable", Value::Bool(true));
+    insert(&mut dns, "ipv6", Value::Bool(app.network.ipv6));
+    if !dns.contains_key(&Value::String("enhanced-mode".into())) {
+        insert(&mut dns, "enhanced-mode", Value::String("fake-ip".into()));
+    }
+    if !dns.contains_key(&Value::String("fake-ip-range".into())) {
+        insert(
+            &mut dns,
+            "fake-ip-range",
+            Value::String("198.18.0.1/16".into()),
+        );
+    }
+    ensure_fake_ip_range6(&mut dns, app.network.ipv6);
+    config.insert(Value::String("dns".into()), Value::Mapping(dns));
+}
+
+fn ensure_fake_ip_range6(dns: &mut Mapping, ipv6: bool) {
+    let is_fake_ip = dns
+        .get(&Value::String("enhanced-mode".into()))
+        .and_then(Value::as_str)
+        .is_none_or(|mode| mode == "fake-ip");
+    let range6_missing = dns
+        .get(&Value::String("fake-ip-range6".into()))
+        .and_then(Value::as_str)
+        .is_none_or(|value| value.trim().is_empty());
+    if ipv6 && is_fake_ip && range6_missing {
+        insert(
+            dns,
+            "fake-ip-range6",
+            Value::String("fdfe:dcba:9876::1/64".into()),
+        );
+    }
 }
 
 fn apply_geo(config: &mut Mapping, app: &AppConfig) -> Result<()> {
@@ -373,6 +453,28 @@ pub fn validate_dns(source: &DnsConfig) -> Result<()> {
     }
     validate_listen(&source.listen)?;
     validate_cidr(&source.fake_ip_range, "dns.fake_ip_range")?;
+    if source.enhanced_mode == "fake-ip" {
+        if !matches!(
+            source.fake_ip_filter_mode.as_str(),
+            "blacklist" | "whitelist"
+        ) {
+            return Err(ConfigError::Invalid(format!(
+                "dns.fake_ip_filter_mode must be blacklist or whitelist: {}",
+                source.fake_ip_filter_mode
+            )));
+        }
+        if source.fake_ip_range6.trim().is_empty() {
+            if source.ipv6 {
+                return Err(ConfigError::Invalid(
+                    "dns.fake_ip_range6 must not be empty when ipv6 is enabled".into(),
+                ));
+            }
+        } else {
+            validate_cidr(&source.fake_ip_range6, "dns.fake_ip_range6")?;
+        }
+    } else if !source.fake_ip_range6.trim().is_empty() {
+        validate_cidr(&source.fake_ip_range6, "dns.fake_ip_range6")?;
+    }
     if source.nameserver.is_empty() {
         return Err(ConfigError::Invalid(
             "dns.nameserver must contain at least one server".into(),
@@ -422,14 +524,9 @@ pub fn validate_geo(geo: &GeoConfig) -> Result<()> {
 }
 
 fn validate_listen(value: &str) -> Result<()> {
-    let (host, port) = value
+    let (_host, port) = value
         .rsplit_once(':')
         .ok_or_else(|| ConfigError::Invalid(format!("dns.listen must be host:port: {value}")))?;
-    if host.trim().is_empty() {
-        return Err(ConfigError::Invalid(format!(
-            "dns.listen has an empty host: {value}"
-        )));
-    }
     port.parse::<u16>()
         .map_err(|_| ConfigError::Invalid(format!("dns.listen has an invalid port: {value}")))?;
     Ok(())
@@ -869,6 +966,7 @@ mod tests {
             value["tun"]["dns-hijack"][0],
             Value::String("any:53".into())
         );
+        assert_eq!(value["tun"]["mtu"], Value::Number(1500.into()));
     }
 
     #[test]
@@ -902,6 +1000,68 @@ mod tests {
         assert!(render_from_parts(&app, &profile(), "proxies: []\n", "", "").is_err());
         app.tun.route_exclude_address = vec!["10.0.0.1".into()];
         assert!(render_from_parts(&app, &profile(), "proxies: []\n", "", "").is_ok());
+    }
+
+    #[test]
+    fn tun_enables_fake_ip_dns_when_dns_management_is_disabled() {
+        let mut app = AppConfig::default();
+        app.tun.enabled = true;
+        let rendered = render_from_parts(
+            &app,
+            &profile(),
+            "proxies: []\ndns:\n  enable: false\n  nameserver: [9.9.9.9]\n",
+            "",
+            "",
+        )
+        .expect("render succeeds");
+        let value: Value = serde_yaml_ng::from_str(&rendered.yaml).expect("valid yaml");
+        let dns = &value["dns"];
+        assert_eq!(dns["enable"], Value::Bool(true));
+        assert_eq!(dns["ipv6"], Value::Bool(true));
+        assert_eq!(dns["enhanced-mode"], Value::String("fake-ip".into()));
+        assert_eq!(dns["fake-ip-range"], Value::String("198.18.0.1/16".into()));
+        assert_eq!(
+            dns["fake-ip-range6"],
+            Value::String("fdfe:dcba:9876::1/64".into())
+        );
+        assert_eq!(dns["nameserver"][0], Value::String("9.9.9.9".into()));
+    }
+
+    #[test]
+    fn tun_dns_fallback_respects_redir_host_and_ipv6_switch() {
+        let mut app = AppConfig::default();
+        app.tun.enabled = true;
+        let redir_host = render_from_parts(
+            &app,
+            &profile(),
+            "proxies: []\ndns:\n  enhanced-mode: redir-host\n  nameserver: [9.9.9.9]\n",
+            "",
+            "",
+        )
+        .expect("render succeeds");
+        let value: Value = serde_yaml_ng::from_str(&redir_host.yaml).expect("valid yaml");
+        assert_eq!(
+            value["dns"]["enhanced-mode"],
+            Value::String("redir-host".into())
+        );
+        assert!(
+            !value["dns"]
+                .as_mapping()
+                .expect("dns mapping")
+                .contains_key("fake-ip-range")
+        );
+
+        app.network.ipv6 = false;
+        let ipv4_only =
+            render_from_parts(&app, &profile(), "proxies: []\n", "", "").expect("render succeeds");
+        let value: Value = serde_yaml_ng::from_str(&ipv4_only.yaml).expect("valid yaml");
+        assert_eq!(value["dns"]["ipv6"], Value::Bool(false));
+        assert!(
+            !value["dns"]
+                .as_mapping()
+                .expect("dns mapping")
+                .contains_key("fake-ip-range6")
+        );
     }
 
     #[test]
@@ -959,6 +1119,44 @@ mod tests {
     }
 
     #[test]
+    fn enabled_dns_renders_cvr_defaults() {
+        let mut app = AppConfig::default();
+        app.dns.enabled = true;
+        let rendered =
+            render_from_parts(&app, &profile(), "proxies: []\n", "", "").expect("render succeeds");
+        let value: Value = serde_yaml_ng::from_str(&rendered.yaml).expect("valid yaml");
+        let dns = &value["dns"];
+        assert_eq!(dns["listen"], Value::String(":53".into()));
+        assert_eq!(dns["ipv6"], Value::Bool(true));
+        assert_eq!(dns["enhanced-mode"], Value::String("fake-ip".into()));
+        assert_eq!(dns["fake-ip-range"], Value::String("198.18.0.1/16".into()));
+        assert_eq!(
+            dns["fake-ip-range6"],
+            Value::String("fdfe:dcba:9876::1/64".into())
+        );
+        assert_eq!(
+            dns["fake-ip-filter-mode"],
+            Value::String("blacklist".into())
+        );
+        assert_eq!(dns["prefer-h3"], Value::Bool(false));
+        assert_eq!(dns["use-hosts"], Value::Bool(false));
+        assert_eq!(dns["use-system-hosts"], Value::Bool(false));
+        assert_eq!(dns["respect-rules"], Value::Bool(false));
+        assert_eq!(dns["direct-nameserver-follow-policy"], Value::Bool(false));
+        assert_eq!(dns["default-nameserver"][0], Value::String("system".into()));
+        assert_eq!(dns["nameserver"][0], Value::String("8.8.8.8".into()));
+        assert_eq!(dns["fake-ip-filter"][0], Value::String("*.lan".into()));
+        assert_eq!(
+            dns["fallback-filter"]["ipcidr"][0],
+            Value::String("240.0.0.0/4".into())
+        );
+        assert_eq!(
+            dns["fallback-filter"]["domain"][0],
+            Value::String("+.google.com".into())
+        );
+    }
+
+    #[test]
     fn invalid_dns_values_are_rejected() {
         let mut app = AppConfig::default();
         app.dns.enabled = true;
@@ -968,9 +1166,16 @@ mod tests {
         app.dns.fake_ip_range = "not-a-cidr".into();
         assert!(render_from_parts(&app, &profile(), "proxies: []\n", "", "").is_err());
         app.dns.fake_ip_range = "198.18.0.1/16".into();
+        app.dns.fake_ip_range6 = "not-an-ipv6-cidr".into();
+        assert!(render_from_parts(&app, &profile(), "proxies: []\n", "", "").is_err());
+        app.dns.fake_ip_range6 = "fdfe:dcba:9876::1/64".into();
+        app.dns.fake_ip_filter_mode = "turbo".into();
+        assert!(render_from_parts(&app, &profile(), "proxies: []\n", "", "").is_err());
+        app.dns.fake_ip_filter_mode = "blacklist".into();
         app.dns.listen = "127.0.0.1".into();
         assert!(render_from_parts(&app, &profile(), "proxies: []\n", "", "").is_err());
-        app.dns.listen = "127.0.0.1:1053".into();
+        app.dns.listen = ":53".into();
+        assert!(render_from_parts(&app, &profile(), "proxies: []\n", "", "").is_ok());
         app.dns.nameserver.clear();
         assert!(render_from_parts(&app, &profile(), "proxies: []\n", "", "").is_err());
     }

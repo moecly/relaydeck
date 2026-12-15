@@ -1460,7 +1460,14 @@ impl Daemon {
 
 const CORE_RESTART_DELAY: Duration = Duration::from_secs(3);
 const MAX_CORE_RESTARTS: u32 = 5;
-const DEFAULT_PROXY_BYPASS: &[&str] = &["localhost", "127.0.0.1", "::1"];
+const DEFAULT_PROXY_BYPASS: &[&str] = &[
+    "localhost",
+    "127.0.0.1",
+    "192.168.0.0/16",
+    "10.0.0.0/8",
+    "172.16.0.0/12",
+    "::1",
+];
 
 fn effective_proxy_config(proxy: &SystemProxyConfig) -> SystemProxyConfig {
     let mut effective = proxy.clone();
@@ -2008,8 +2015,18 @@ mod tests {
             ..SystemProxyConfig::default()
         };
         let effective = effective_proxy_config(&proxy);
-        assert!(effective.bypass.iter().any(|entry| entry == "127.0.0.1"));
-        assert!(effective.bypass.iter().any(|entry| entry == "::1"));
+        assert_eq!(
+            effective.bypass,
+            vec![
+                "localhost".to_string(),
+                "example.test".to_string(),
+                "127.0.0.1".to_string(),
+                "192.168.0.0/16".to_string(),
+                "10.0.0.0/8".to_string(),
+                "172.16.0.0/12".to_string(),
+                "::1".to_string(),
+            ]
+        );
         assert_eq!(
             effective
                 .bypass
@@ -2018,11 +2035,23 @@ mod tests {
                 .count(),
             1
         );
-        assert!(effective.bypass.iter().any(|entry| entry == "example.test"));
 
         proxy.use_default_bypass = false;
         let effective = effective_proxy_config(&proxy);
         assert_eq!(effective.bypass, proxy.bypass);
+
+        let default_effective = effective_proxy_config(&SystemProxyConfig::default());
+        assert_eq!(
+            default_effective.bypass,
+            vec![
+                "localhost".to_string(),
+                "127.0.0.1".to_string(),
+                "192.168.0.0/16".to_string(),
+                "10.0.0.0/8".to_string(),
+                "172.16.0.0/12".to_string(),
+                "::1".to_string(),
+            ]
+        );
     }
 
     #[tokio::test]

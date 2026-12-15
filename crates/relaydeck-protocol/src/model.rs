@@ -62,6 +62,10 @@ fn default_tun_device() -> String {
     "utun".to_string()
 }
 
+fn default_tun_mtu() -> u16 {
+    1500
+}
+
 fn default_web_bind() -> String {
     "127.0.0.1".to_string()
 }
@@ -108,7 +112,7 @@ fn default_backup_iterations() -> u32 {
 }
 
 fn default_dns_listen() -> String {
-    "0.0.0.0:1053".to_string()
+    ":53".to_string()
 }
 
 fn default_dns_enhanced_mode() -> String {
@@ -119,12 +123,40 @@ fn default_dns_fake_ip_range() -> String {
     "198.18.0.1/16".to_string()
 }
 
+fn default_dns_fake_ip_range6() -> String {
+    "fdfe:dcba:9876::1/64".to_string()
+}
+
+fn default_dns_fake_ip_filter_mode() -> String {
+    "blacklist".to_string()
+}
+
+fn default_dns_fake_ip_filter() -> Vec<String> {
+    vec![
+        "*.lan".to_string(),
+        "*.local".to_string(),
+        "*.arpa".to_string(),
+        "time.*.com".to_string(),
+        "ntp.*.com".to_string(),
+        "+.market.xiaomi.com".to_string(),
+        "localhost.ptlogin2.qq.com".to_string(),
+        "*.msftncsi.com".to_string(),
+        "www.msftconnecttest.com".to_string(),
+    ]
+}
+
 fn default_dns_default_nameserver() -> Vec<String> {
-    vec!["223.5.5.5".to_string(), "119.29.29.29".to_string()]
+    vec![
+        "system".to_string(),
+        "223.6.6.6".to_string(),
+        "8.8.8.8".to_string(),
+        "2001:4860:4860::8888".to_string(),
+    ]
 }
 
 fn default_dns_nameserver() -> Vec<String> {
     vec![
+        "8.8.8.8".to_string(),
         "https://doh.pub/dns-query".to_string(),
         "https://dns.alidns.com/dns-query".to_string(),
     ]
@@ -288,7 +320,7 @@ pub struct NetworkConfig {
     pub http_port: u16,
     #[serde(default)]
     pub allow_lan: bool,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub ipv6: bool,
     #[serde(default = "default_network_mode")]
     pub mode: String,
@@ -307,7 +339,7 @@ impl Default for NetworkConfig {
             socks_port: 0,
             http_port: 0,
             allow_lan: false,
-            ipv6: false,
+            ipv6: true,
             mode: default_network_mode(),
             log_level: default_log_level(),
             unified_delay: true,
@@ -336,7 +368,7 @@ pub struct TunConfig {
     pub auto_detect_interface: bool,
     #[serde(default)]
     pub route_exclude_address: Vec<String>,
-    #[serde(default)]
+    #[serde(default = "default_tun_mtu")]
     pub mtu: u16,
 }
 
@@ -352,7 +384,7 @@ impl Default for TunConfig {
             auto_redirect: false,
             auto_detect_interface: true,
             route_exclude_address: Vec::new(),
-            mtu: 0,
+            mtu: default_tun_mtu(),
         }
     }
 }
@@ -579,8 +611,12 @@ impl Default for DnsFallbackFilter {
         Self {
             geoip: true,
             geoip_code: "CN".to_string(),
-            ipcidr: Vec::new(),
-            domain: Vec::new(),
+            ipcidr: vec!["240.0.0.0/4".to_string(), "0.0.0.0/32".to_string()],
+            domain: vec![
+                "+.google.com".to_string(),
+                "+.facebook.com".to_string(),
+                "+.youtube.com".to_string(),
+            ],
         }
     }
 }
@@ -591,13 +627,19 @@ pub struct DnsConfig {
     pub enabled: bool,
     #[serde(default = "default_dns_listen")]
     pub listen: String,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub ipv6: bool,
     #[serde(default = "default_dns_enhanced_mode")]
     pub enhanced_mode: String,
     #[serde(default = "default_dns_fake_ip_range")]
     pub fake_ip_range: String,
+    #[serde(default = "default_dns_fake_ip_range6")]
+    pub fake_ip_range6: String,
+    #[serde(default = "default_dns_fake_ip_filter_mode")]
+    pub fake_ip_filter_mode: String,
     #[serde(default)]
+    pub prefer_h3: bool,
+    #[serde(default = "default_dns_fake_ip_filter")]
     pub fake_ip_filter: Vec<String>,
     #[serde(default = "default_dns_default_nameserver")]
     pub default_nameserver: Vec<String>,
@@ -609,12 +651,18 @@ pub struct DnsConfig {
     pub fallback_filter: DnsFallbackFilter,
     #[serde(default)]
     pub nameserver_policy: BTreeMap<String, Vec<String>>,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub use_hosts: bool,
+    #[serde(default)]
+    pub use_system_hosts: bool,
     #[serde(default)]
     pub respect_rules: bool,
     #[serde(default)]
     pub proxy_server_nameserver: Vec<String>,
+    #[serde(default)]
+    pub direct_nameserver: Vec<String>,
+    #[serde(default)]
+    pub direct_nameserver_follow_policy: bool,
 }
 
 impl Default for DnsConfig {
@@ -622,18 +670,24 @@ impl Default for DnsConfig {
         Self {
             enabled: false,
             listen: default_dns_listen(),
-            ipv6: false,
+            ipv6: true,
             enhanced_mode: default_dns_enhanced_mode(),
             fake_ip_range: default_dns_fake_ip_range(),
-            fake_ip_filter: Vec::new(),
+            fake_ip_range6: default_dns_fake_ip_range6(),
+            fake_ip_filter_mode: default_dns_fake_ip_filter_mode(),
+            prefer_h3: false,
+            fake_ip_filter: default_dns_fake_ip_filter(),
             default_nameserver: default_dns_default_nameserver(),
             nameserver: default_dns_nameserver(),
             fallback: Vec::new(),
             fallback_filter: DnsFallbackFilter::default(),
             nameserver_policy: BTreeMap::new(),
-            use_hosts: true,
+            use_hosts: false,
+            use_system_hosts: false,
             respect_rules: false,
             proxy_server_nameserver: Vec::new(),
+            direct_nameserver: Vec::new(),
+            direct_nameserver_follow_policy: false,
         }
     }
 }
@@ -918,6 +972,59 @@ mod tests {
         assert!(config.rules.append.is_empty());
         assert!(config.rules.delete.is_empty());
         assert_eq!(config.version, CURRENT_CONFIG_VERSION);
+    }
+
+    #[test]
+    fn default_network_tun_and_dns_match_cvr() {
+        let config = AppConfig::default();
+        assert!(config.network.ipv6);
+        assert_eq!(config.tun.mtu, 1500);
+        let dns = &config.dns;
+        assert!(!dns.enabled);
+        assert_eq!(dns.listen, ":53");
+        assert!(dns.ipv6);
+        assert_eq!(dns.enhanced_mode, "fake-ip");
+        assert_eq!(dns.fake_ip_range, "198.18.0.1/16");
+        assert_eq!(dns.fake_ip_range6, "fdfe:dcba:9876::1/64");
+        assert_eq!(dns.fake_ip_filter_mode, "blacklist");
+        assert!(!dns.prefer_h3);
+        assert!(!dns.use_hosts);
+        assert!(!dns.use_system_hosts);
+        assert_eq!(
+            dns.fake_ip_filter,
+            vec![
+                "*.lan",
+                "*.local",
+                "*.arpa",
+                "time.*.com",
+                "ntp.*.com",
+                "+.market.xiaomi.com",
+                "localhost.ptlogin2.qq.com",
+                "*.msftncsi.com",
+                "www.msftconnecttest.com",
+            ]
+        );
+        assert_eq!(
+            dns.default_nameserver,
+            vec!["system", "223.6.6.6", "8.8.8.8", "2001:4860:4860::8888",]
+        );
+        assert_eq!(
+            dns.nameserver,
+            vec![
+                "8.8.8.8",
+                "https://doh.pub/dns-query",
+                "https://dns.alidns.com/dns-query",
+            ]
+        );
+        assert_eq!(
+            dns.fallback_filter.ipcidr,
+            vec!["240.0.0.0/4", "0.0.0.0/32"]
+        );
+        assert_eq!(
+            dns.fallback_filter.domain,
+            vec!["+.google.com", "+.facebook.com", "+.youtube.com"]
+        );
+        assert!(!dns.direct_nameserver_follow_policy);
     }
 
     #[test]
