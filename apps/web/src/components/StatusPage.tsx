@@ -15,12 +15,12 @@ import {
   Banner,
   Button,
   Card,
+  CopyValue,
   EmptyState,
   KpiItem,
   KpiStrip,
   Meter,
   PageHeader,
-  Spinner,
 } from "./primitives";
 import { Icon } from "./icons";
 import {
@@ -116,6 +116,27 @@ export function StatusPage({
   const active = profiles.find((profile) => profile.id === status.active_profile);
   const quota = parseSubscriptionUserinfo(active?.subscription_userinfo);
   const recentEvents = events.slice(-8).reverse();
+  const onboardingDone = status.onboarding.steps.filter((step) => step.done).length;
+  const quotaSummary = quota
+    ? t(
+        "Subscription ↓ {down} · ↑ {up}{total}{expire}",
+        "订阅 ↓ {down} · ↑ {up}{total}{expire}",
+        {
+          down: formatBytes(quota.download ?? 0),
+          up: formatBytes(quota.upload ?? 0),
+          total: quota.total ? ` / ${formatBytes(quota.total)}` : "",
+          expire: quota.expire
+            ? t(" · expires {date}", " · 到期 {date}", {
+                date: formatDate(new Date(quota.expire * 1000).toISOString()),
+              })
+            : "",
+        },
+      )
+    : t("Subscription quota unavailable", "订阅配额未上报");
+  const updateState = updateStatus
+    ? updateStatus.state
+    : t("unknown", "未知");
+  const activeProfileNoteTitle = `${status.profile_count} ${t("profiles", "个 profile")} · ${t("update:", "更新：")} ${updateState} · ${quotaSummary}`;
 
   return (
     <div className="page-stack motion-view-in">
@@ -141,14 +162,14 @@ export function StatusPage({
                 PID {status.pid} · {t("uptime", "运行时长")}{" "}
                 {formatUptime(status.uptime_secs)}
               </span>
-              <span className="mono truncate" title={status.socket_path}>
-                protocol {status.protocol} · {status.socket_path}
-              </span>
+              <span className="mono">protocol {status.protocol}</span>
             </>
           }
+          noteTitle={`PID ${status.pid} · ${t("uptime", "运行时长")} ${formatUptime(status.uptime_secs)} · protocol ${status.protocol}`}
           value={status.daemon_version}
         />
         <KpiItem
+          flashOnChange
           label="Core"
           note={
             <>
@@ -156,29 +177,26 @@ export function StatusPage({
                 {status.core.kind}
                 {status.core.pid ? ` · pid ${status.core.pid}` : ""}
               </span>
-              <span className="truncate" title={status.core.message || undefined}>
-                {status.core.message || "—"}
-              </span>
-              <span
-                className="mono truncate"
-                title={status.core.binary ?? undefined}
-              >
-                {status.core.binary ?? "binary not resolved"} ·{" "}
-                {status.core.managed ? status.core.channel : "external"}
-              </span>
+              <span>{status.core.message || status.core.binary || "—"}</span>
             </>
           }
-        >
-          <Badge tone={coreTone(status.core.state)}>{status.core.state}</Badge>
-        </KpiItem>
+          noteTitle={[
+            status.core.kind,
+            status.core.pid ? `pid ${status.core.pid}` : null,
+            status.core.message,
+            status.core.binary ?? "binary not resolved",
+            status.core.managed ? status.core.channel : "external",
+          ]
+            .filter(Boolean)
+            .join(" · ")}
+          value={status.core.state}
+        />
         <KpiItem
           flashOnChange
           label="Web"
           note={
             <>
-              <span className="mono truncate" title={status.web.url}>
-                {status.web.url}
-              </span>
+              <span className="mono">{status.web.url}</span>
               <span>
                 {config
                   ? `${config.network.mixed_port} mixed-port`
@@ -186,57 +204,40 @@ export function StatusPage({
               </span>
             </>
           }
+          noteTitle={`${status.web.url} · ${
+            config
+              ? `${config.network.mixed_port} mixed-port`
+              : t("Configuration not loaded", "配置未加载")
+          }`}
           value={status.web.enabled ? "enabled" : "disabled"}
         />
         <KpiItem
+          extra={
+            quota?.total ? (
+              <Meter
+                label={t("Subscription quota", "订阅配额")}
+                max={quota.total}
+                value={(quota.download ?? 0) + (quota.upload ?? 0)}
+              />
+            ) : null
+          }
           flashOnChange
           label="Active profile"
           note={
             <>
               <span>
                 {status.profile_count} {t("profiles", "个 profile")} ·{" "}
-                {t("update:", "更新：")}{" "}
-                {updateStatus ? updateStatus.state : t("unknown", "未知")}
+                {t("update:", "更新：")} {updateState}
               </span>
-              {quota ? (
-                <>
-                  <span>
-                    {t(
-                      "Subscription ↓ {down} · ↑ {up}{total}{expire}",
-                      "订阅 ↓ {down} · ↑ {up}{total}{expire}",
-                      {
-                        down: formatBytes(quota.download ?? 0),
-                        up: formatBytes(quota.upload ?? 0),
-                        total: quota.total
-                          ? ` / ${formatBytes(quota.total)}`
-                          : "",
-                        expire: quota.expire
-                          ? t(" · expires {date}", " · 到期 {date}", {
-                              date: formatDate(
-                                new Date(quota.expire * 1000).toISOString(),
-                              ),
-                            })
-                          : "",
-                      },
-                    )}
-                  </span>
-                  {quota.total ? (
-                    <Meter
-                      label={t("Subscription quota", "订阅配额")}
-                      max={quota.total}
-                      value={(quota.download ?? 0) + (quota.upload ?? 0)}
-                    />
-                  ) : null}
-                </>
-              ) : (
-                <span>{t("Subscription quota unavailable", "订阅配额未上报")}</span>
-              )}
+              <span>{quotaSummary}</span>
             </>
           }
+          noteTitle={activeProfileNoteTitle}
           title={active?.name}
           value={active?.name ?? t("Not selected", "未选择")}
         />
         <KpiItem
+          busy={runtimeLoading && !runtimeHealth}
           label="Runtime"
           note={
             runtimeError ? (
@@ -256,14 +257,17 @@ export function StatusPage({
               </>
             )
           }
+          noteTitle={
+            runtimeError
+              ? runtimeError
+              : `${runtimeConnections?.connections.length ?? 0} ${t("connections", "条连接")} · ↓ ${formatBytes(runtimeConnections?.downloadTotal ?? 0)} · ↑ ${formatBytes(runtimeConnections?.uploadTotal ?? 0)} · TUN ${config?.tun.enabled ? t("on", "开") : t("off", "关")} · ${runtimeHealth?.mode ?? t("mode unknown", "模式未知")}`
+          }
           value={
-            runtimeLoading && !runtimeHealth ? (
-              <Spinner inline label={t("Loading", "加载中")} />
-            ) : runtimeHealth?.ready ? (
-              runtimeHealth.version ?? t("ready", "就绪")
-            ) : (
-              t("offline", "离线")
-            )
+            runtimeLoading && !runtimeHealth
+              ? t("Loading", "加载中")
+              : runtimeHealth?.ready
+                ? runtimeHealth.version ?? t("ready", "就绪")
+                : t("offline", "离线")
           }
         />
       </KpiStrip>
@@ -286,64 +290,94 @@ export function StatusPage({
         </Banner>
       )}
 
-      <Card
-        actions={
-          <Badge tone={status.onboarding.completed ? "success" : "warning"}>
-            {status.onboarding.steps.filter((step) => step.done).length}/
-            {status.onboarding.steps.length}
-          </Badge>
-        }
-        icon="activity"
-        subtitle={t(
-          "Complete the core and subscription steps in order, then start the proxy.",
-          "新机器按顺序完成内核与订阅后即可启动代理。",
-        )}
-        title={t("First launch", "首次启动")}
-      >
-        <div className="onboarding-list">
-          {status.onboarding.steps.map((step, index) => (
-            <div className="onboarding-step" key={step.id}>
-              <Badge tone={step.done ? "success" : "warning"}>
-                {step.done
-                  ? t("done", "完成")
-                  : t("step {number}", "第 {number} 步", { number: index + 1 })}
-              </Badge>
-              <div>
-                <strong>
+      {status.onboarding.completed ? (
+        <section
+          aria-label={t("First launch", "首次启动")}
+          className="onboarding-summary"
+        >
+          <div className="onboarding-summary-main">
+            <span className="onboarding-summary-status">
+              <Icon name="check" size={15} />
+              {t("First launch completed", "首次启动已完成")}
+            </span>
+            <span className="onboarding-summary-steps">
+              {status.onboarding.steps.map((step) => (
+                <span className="onboarding-summary-step" key={step.id}>
+                  <Icon name="check" size={13} />
                   {step.id === "core"
-                    ? t("Prepare the mihomo core", "准备 mihomo 内核")
+                    ? t("Core ready", "内核已可用")
                     : step.id === "profile"
-                      ? t(
-                          "Import and select a subscription",
-                          "导入并选中订阅",
-                        )
+                      ? t("Subscription ready", "订阅已就绪")
                       : step.title}
-                </strong>
-                <p className="muted">
-                  {step.id === "core"
-                    ? step.done
-                      ? t("Core is available.", "内核已可用。")
-                      : t(
-                          "Install managed mihomo in Settings or specify an external binary.",
-                          "在设置中安装托管 mihomo，或指定外部 binary。",
-                        )
-                    : step.id === "profile"
-                      ? step.done
+                </span>
+              ))}
+            </span>
+          </div>
+          <Badge tone="success">
+            {onboardingDone}/{status.onboarding.steps.length}
+          </Badge>
+        </section>
+      ) : (
+        <Card
+          actions={
+            <Badge tone="warning">
+              {onboardingDone}/{status.onboarding.steps.length}
+            </Badge>
+          }
+          icon="activity"
+          subtitle={t(
+            "Complete the core and subscription steps in order, then start the proxy.",
+            "新机器按顺序完成内核与订阅后即可启动代理。",
+          )}
+          title={t("First launch", "首次启动")}
+        >
+          <div className="onboarding-list">
+            {status.onboarding.steps.map((step, index) => (
+              <div className="onboarding-step" key={step.id}>
+                <Badge tone={step.done ? "success" : "warning"}>
+                  {step.done
+                    ? t("done", "完成")
+                    : t("step {number}", "第 {number} 步", {
+                        number: index + 1,
+                      })}
+                </Badge>
+                <div>
+                  <strong>
+                    {step.id === "core"
+                      ? t("Prepare the mihomo core", "准备 mihomo 内核")
+                      : step.id === "profile"
                         ? t(
-                            "The active profile contains nodes.",
-                            "当前 profile 已包含节点。",
+                            "Import and select a subscription",
+                            "导入并选中订阅",
                           )
+                        : step.title}
+                  </strong>
+                  <p className="muted">
+                    {step.id === "core"
+                      ? step.done
+                        ? t("Core is available.", "内核已可用。")
                         : t(
-                            "Import a subscription and select a profile containing proxies or proxy-providers.",
-                            "导入订阅并选中包含 proxies 或 proxy-providers 的 profile。",
+                            "Install managed mihomo in Settings or specify an external binary.",
+                            "在设置中安装托管 mihomo，或指定外部 binary。",
                           )
-                      : step.hint}
-                </p>
+                      : step.id === "profile"
+                        ? step.done
+                          ? t(
+                              "The active profile contains nodes.",
+                              "当前 profile 已包含节点。",
+                            )
+                          : t(
+                              "Import a subscription and select a profile containing proxies or proxy-providers.",
+                              "导入订阅并选中包含 proxies 或 proxy-providers 的 profile。",
+                            )
+                        : step.hint}
+                  </p>
+                </div>
               </div>
-            </div>
-          ))}
-        </div>
-      </Card>
+            ))}
+          </div>
+        </Card>
+      )}
 
       <div className="two-column">
         <Card
@@ -384,11 +418,43 @@ export function StatusPage({
           <dl className="kv">
             <div>
               <dt>config</dt>
-              <dd className="mono">{status.config_path}</dd>
+              <dd>
+                <CopyValue
+                  label={t("Config path", "配置路径")}
+                  value={status.config_path}
+                />
+              </dd>
             </div>
             <div>
               <dt>data</dt>
-              <dd className="mono">{status.data_dir}</dd>
+              <dd>
+                <CopyValue
+                  label={t("Data directory", "数据目录")}
+                  value={status.data_dir}
+                />
+              </dd>
+            </div>
+            <div>
+              <dt>{t("socket", "socket")}</dt>
+              <dd>
+                <CopyValue
+                  label={t("Daemon socket", "daemon socket")}
+                  value={status.socket_path}
+                />
+              </dd>
+            </div>
+            <div>
+              <dt>{t("core binary", "内核 binary")}</dt>
+              <dd>
+                {status.core.binary ? (
+                  <CopyValue
+                    label={t("Core binary path", "内核 binary 路径")}
+                    value={status.core.binary}
+                  />
+                ) : (
+                  "—"
+                )}
+              </dd>
             </div>
             <div>
               <dt>last error</dt>
@@ -413,6 +479,19 @@ export function StatusPage({
                   <Badge tone={helper.available ? "success" : "warning"}>
                     {helper.available ? "available" : "unavailable"}
                   </Badge>
+                ) : (
+                  "—"
+                )}
+              </dd>
+            </div>
+            <div>
+              <dt>{t("socket", "socket")}</dt>
+              <dd>
+                {helper?.socket_path ? (
+                  <CopyValue
+                    label={t("Helper socket path", "Helper socket 路径")}
+                    value={helper.socket_path}
+                  />
                 ) : (
                   "—"
                 )}

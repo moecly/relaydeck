@@ -6,8 +6,20 @@
     <meta name="color-scheme" content="light dark" />
     <script>
       (() => {
+        const root = document.documentElement;
+        const applyUiScale = () => {
+          const scale = Math.min(
+            6,
+            Math.max(
+              0.9,
+              Math.min(window.innerWidth / 1920, window.innerHeight / 1080),
+            ),
+          );
+          root.style.setProperty("--ui-scale", scale.toFixed(3));
+        };
+        applyUiScale();
+        window.addEventListener("resize", applyUiScale, { passive: true });
         try {
-          const root = document.documentElement;
           const theme = localStorage.getItem("relaydeck.theme");
           if (theme === "light" || theme === "dark") {
             root.dataset.theme = theme;

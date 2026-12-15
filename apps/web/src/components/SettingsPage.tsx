@@ -28,6 +28,7 @@ import {
   Badge,
   Banner,
   Button,
+  CopyValue,
   DirtyBadge,
   Field,
   PageHeader,
@@ -939,7 +940,16 @@ export function SettingsPage({
             </div>
             <div>
               <dt>socket</dt>
-              <dd className="mono">{helper?.socket_path ?? "—"}</dd>
+              <dd>
+                {helper?.socket_path ? (
+                  <CopyValue
+                    label={t("Helper socket path", "Helper socket 路径")}
+                    value={helper.socket_path}
+                  />
+                ) : (
+                  "—"
+                )}
+              </dd>
             </div>
             <div>
               <dt>message</dt>

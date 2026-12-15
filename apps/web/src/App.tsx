@@ -541,7 +541,7 @@ export default function App() {
               title={item.hint}
               type="button"
             >
-              <Icon className="nav-icon" name={item.icon} size={16} />
+              <Icon className="nav-icon" name={item.icon} size={18} />
               <span className="nav-label">{item.label}</span>
             </button>
           ))}
@@ -582,25 +582,29 @@ export default function App() {
 
       <div className="workspace">
         <header className="topbar">
-          <div className="topbar-context">
-            <span className="topbar-crumb">{t("Control plane", "控制面")}</span>
-          </div>
-          <div className="topbar-actions">
-            {loadError && (
-              <span className="topbar-error" role="status">
-                <Icon name="alert" size={14} />
-                {t("Incomplete data", "数据不完整")}
+          <div className="topbar-inner">
+            <div className="topbar-context">
+              <span className="topbar-crumb">
+                {t("Control plane", "控制面")}
               </span>
-            )}
-            <Button
-              icon={<Icon name="refresh" size={15} />}
-              loading={refreshing}
-              onClick={() => void manualRefresh()}
-              size="sm"
-              variant="secondary"
-            >
-              {t("Refresh", "刷新")}
-            </Button>
+            </div>
+            <div className="topbar-actions">
+              {loadError && (
+                <span className="topbar-error" role="status">
+                  <Icon name="alert" size={14} />
+                  {t("Incomplete data", "数据不完整")}
+                </span>
+              )}
+              <Button
+                icon={<Icon name="refresh" size={15} />}
+                loading={refreshing}
+                onClick={() => void manualRefresh()}
+                size="sm"
+                variant="secondary"
+              >
+                {t("Refresh", "刷新")}
+              </Button>
+            </div>
           </div>
         </header>
 

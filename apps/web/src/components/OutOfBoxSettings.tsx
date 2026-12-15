@@ -16,9 +16,11 @@ import {
   Banner,
   Button,
   Card,
+  CopyValue,
   Field,
   SettingsSection,
   Toggle,
+  copyToClipboard,
 } from "./primitives";
 import { SelectField } from "./SelectField";
 
@@ -175,7 +177,16 @@ export function CoreManagerCard({
         </div>
         <div>
           <dt>binary</dt>
-          <dd className="mono truncate">{status?.binary ?? "—"}</dd>
+          <dd>
+            {status?.binary ? (
+              <CopyValue
+                label={t("Core binary path", "内核 binary 路径")}
+                value={status.binary}
+              />
+            ) : (
+              "—"
+            )}
+          </dd>
         </div>
         <div>
           <dt>managed</dt>
@@ -195,7 +206,7 @@ export function CoreManagerCard({
           loading={busy === "install"}
           onClick={() => void install(false)}
           size="sm"
-          variant="primary"
+          variant="secondary"
         >
           {status?.current_version
             ? t("Install / update", "安装 / 更新")
@@ -262,7 +273,12 @@ export function CoreManagerCard({
                       {version.active ? t("active", "当前") : t("installed", "已安装")}
                     </Badge>
                   </td>
-                  <td className="mono truncate">{version.path}</td>
+                  <td>
+                    <CopyValue
+                      label={t("Installed core path", "已安装内核路径")}
+                      value={version.path}
+                    />
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -317,11 +333,11 @@ export function TunPermissionCard({
 
   async function copy() {
     if (!status?.command) return;
-    try {
-      await navigator.clipboard.writeText(status.command);
+    const copied = await copyToClipboard(status.command);
+    if (copied) {
       onNotice(t("Authorization command copied.", "授权命令已复制。"));
-    } catch (error) {
-      onError(errorMessage(error));
+    } else {
+      onError(t("Copy command failed.", "复制命令失败。"));
     }
   }
 
@@ -359,8 +375,15 @@ export function TunPermissionCard({
       <dl className="kv">
         <div>
           <dt>binary</dt>
-          <dd className="mono truncate">
-            {status?.binary ?? t("not installed", "未安装")}
+          <dd>
+            {status?.binary ? (
+              <CopyValue
+                label={t("Core binary path", "内核 binary 路径")}
+                value={status.binary}
+              />
+            ) : (
+              t("not installed", "未安装")
+            )}
           </dd>
         </div>
         <div>
@@ -999,7 +1022,7 @@ export function GeoSettingsCard({
           loading={busy === "update"}
           onClick={() => void update()}
           size="sm"
-          variant="primary"
+          variant="secondary"
         >
           {t("Download and replace", "下载并替换")}
         </Button>

@@ -16,6 +16,7 @@ import {
   Banner,
   Button,
   Card,
+  CopyValue,
   EmptyState,
   Field,
   PageHeader,
@@ -450,7 +451,7 @@ export function ProfilesPage({
         {profiles.length === 0 ? (
           <EmptyState
             action={
-              <Button onClick={openCreate} variant="primary">
+              <Button onClick={openCreate} variant="secondary">
                 {t("Create the first profile", "新建第一个 profile")}
               </Button>
             }
@@ -477,9 +478,14 @@ export function ProfilesPage({
                       )}
                     </div>
                     <div className="profile-meta">
-                      <span className="mono">
-                        {profile.file ?? t("no file", "无文件")}
-                      </span>
+                      {profile.file ? (
+                        <CopyValue
+                          label={t("Profile file path", "Profile 文件路径")}
+                          value={profile.file}
+                        />
+                      ) : (
+                        <span className="mono">{t("no file", "无文件")}</span>
+                      )}
                       {profile.url && (
                         <span className="mono truncate" title={profile.url}>
                           {profile.url}

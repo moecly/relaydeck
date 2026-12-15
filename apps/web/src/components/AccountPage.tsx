@@ -10,6 +10,7 @@ import {
   Banner,
   Button,
   Card,
+  CopyValue,
   EmptyState,
   Field,
   PageHeader,
@@ -187,6 +188,15 @@ export function AccountPage({
                 <dd>{current.device_name}</dd>
               </div>
               <div>
+                <dt>{t("Session ID", "会话 ID")}</dt>
+                <dd>
+                  <CopyValue
+                    label={t("Current session ID", "当前会话 ID")}
+                    value={current.id}
+                  />
+                </dd>
+              </div>
+              <div>
                 <dt>{t("Signed in", "登录时间")}</dt>
                 <dd>{formatDate(current.created_at)}</dd>
               </div>
@@ -361,9 +371,13 @@ export function AccountPage({
                     {t("Last active", "最后活跃")} {formatDate(session.last_seen_at)} ·{" "}
                     {t("expires", "到期")} {formatDate(session.expires_at)}
                   </span>
-                  <span className="session-id mono" title={session.id}>
-                    {session.id}
-                  </span>
+                  <CopyValue
+                    className="session-id"
+                    label={t("Session ID for {device}", "设备 {device} 的会话 ID", {
+                      device: session.device_name,
+                    })}
+                    value={session.id}
+                  />
                 </div>
                 <Button
                   disabled={busy !== null}

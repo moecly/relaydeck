@@ -451,19 +451,8 @@ export function RuntimePage({
               ? t("profile preview", "profile 预览")
               : t("Switch through daemon", "通过 daemon 切换")
           }
-        >
-          <SegmentedControl
-            disabled={offline || busy === "mode"}
-            label={t("Runtime mode", "运行模式")}
-            onChange={(next) => void changeMode(next)}
-            options={[
-              { value: "rule", label: "rule" },
-              { value: "global", label: "global" },
-              { value: "direct", label: "direct" },
-            ]}
-            value={mode}
-          />
-        </KpiItem>
+          value={mode}
+        />
         <KpiItem
           label="Traffic"
           note={`↑ ${formatBytes(traffic.up)}/s`}
@@ -488,6 +477,36 @@ export function RuntimePage({
           }
         />
       </KpiStrip>
+
+      <div className="runtime-toolbar">
+        <div className="runtime-toolbar-copy">
+          <span className="runtime-toolbar-label">
+            {t("Runtime mode", "运行模式")}
+          </span>
+          <span className="section-note">
+            {offline
+              ? t(
+                  "Profile preview; start the core to switch modes.",
+                  "profile 预览；启动核心后可切换模式。",
+                )
+              : t(
+                  "Applied through the daemon and mihomo external-controller.",
+                  "通过 daemon 与 mihomo external-controller 应用。",
+                )}
+          </span>
+        </div>
+        <SegmentedControl
+          disabled={offline || busy === "mode"}
+          label={t("Runtime mode", "运行模式")}
+          onChange={(next) => void changeMode(next)}
+          options={[
+            { value: "rule", label: "rule" },
+            { value: "global", label: "global" },
+            { value: "direct", label: "direct" },
+          ]}
+          value={mode}
+        />
+      </div>
 
       <Card
         title={t("Proxy groups", "代理组")}
@@ -747,9 +766,10 @@ export function RuntimePage({
               value={connectionQuery}
             />
             <Button
+              aria-pressed={showClosed}
               onClick={() => setShowClosed((current) => !current)}
               size="sm"
-              variant={showClosed ? "primary" : "secondary"}
+              variant="secondary"
             >
               {t("History", "历史")} {closedConnections.length}
             </Button>
@@ -937,9 +957,10 @@ export function RuntimePage({
               value={logFilter}
             />
             <Button
+              aria-pressed={logsPaused}
               onClick={() => setLogsPaused((current) => !current)}
               size="sm"
-              variant={logsPaused ? "primary" : "secondary"}
+              variant="secondary"
             >
               {logsPaused ? t("Resume", "继续") : t("Pause", "暂停")}
             </Button>

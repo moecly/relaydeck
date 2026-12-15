@@ -26,6 +26,120 @@ function cx(...values: Array<string | false | null | undefined>) {
   return values.filter(Boolean).join(" ");
 }
 
+export async function copyToClipboard(text: string): Promise<boolean> {
+  try {
+    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fall through to the legacy selection path.
+  }
+  try {
+    const textarea = document.createElement("textarea");
+    textarea.value = text;
+    textarea.setAttribute("readonly", "");
+    textarea.style.position = "fixed";
+    textarea.style.opacity = "0";
+    textarea.style.pointerEvents = "none";
+    document.body.appendChild(textarea);
+    textarea.select();
+    const copied =
+      typeof document.execCommand === "function" &&
+      document.execCommand("copy");
+    textarea.remove();
+    return Boolean(copied);
+  } catch {
+    return false;
+  }
+}
+
+export function CopyButton({
+  value,
+  label,
+  className,
+  onCopied,
+  onError,
+}: {
+  value: string;
+  label: string;
+  className?: string;
+  onCopied?: () => void;
+  onError?: () => void;
+}) {
+  const { t } = useI18n();
+  const [state, setState] = useState<"idle" | "copied" | "failed">("idle");
+  const resetTimer = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (resetTimer.current) window.clearTimeout(resetTimer.current);
+    };
+  }, []);
+
+  async function handleCopy() {
+    const copied = await copyToClipboard(value);
+    setState(copied ? "copied" : "failed");
+    if (resetTimer.current) window.clearTimeout(resetTimer.current);
+    resetTimer.current = window.setTimeout(() => setState("idle"), 1600);
+    if (copied) onCopied?.();
+    else onError?.();
+  }
+
+  const accessibleLabel =
+    state === "copied"
+      ? t("{label} copied", "{label}已复制", { label })
+      : state === "failed"
+        ? t("Copy {label} failed", "复制{label}失败", { label })
+        : t("Copy {label}", "复制{label}", { label });
+
+  return (
+    <button
+      aria-label={accessibleLabel}
+      className={cx(
+        "icon-btn",
+        "icon-btn-ghost",
+        "icon-btn-sm",
+        "copy-button",
+        className,
+      )}
+      data-copy-state={state}
+      data-copy-value={value}
+      onClick={() => void handleCopy()}
+      title={accessibleLabel}
+      type="button"
+    >
+      <Icon name={state === "copied" ? "check" : "copy"} size={14} />
+    </button>
+  );
+}
+
+export function CopyValue({
+  value,
+  label,
+  display,
+  className,
+  truncate = true,
+}: {
+  value: string;
+  label: string;
+  display?: ReactNode;
+  className?: string;
+  truncate?: boolean;
+}) {
+  return (
+    <span className={cx("copy-value", className)} data-copy-value={value}>
+      <span
+        className={cx("copy-value-text", "mono", truncate && "truncate")}
+        title={value}
+      >
+        {display ?? value}
+      </span>
+      <CopyButton label={label} value={value} />
+    </span>
+  );
+}
+
 const formControlTags = new Set(["input", "textarea", "select"]);
 
 export function Button({
@@ -410,16 +524,13 @@ export function KpiStrip({
   children: ReactNode;
 }) {
   const count = Children.count(children);
+  const resolvedColumns = Math.max(columns ?? count, 1);
   return (
     <section
       aria-label={label}
       className={cx("kpi-strip", className)}
       data-count={count}
-      style={
-        columns
-          ? ({ "--kpi-columns": columns } as CSSProperties)
-          : undefined
-      }
+      style={{ "--kpi-columns": resolvedColumns } as CSSProperties}
     >
       {children}
     </section>
@@ -431,7 +542,10 @@ export function KpiItem({
   value,
   unit,
   note,
+  noteTitle,
   title,
+  extra,
+  busy = false,
   className,
   flashOnChange = false,
   children,
@@ -440,7 +554,10 @@ export function KpiItem({
   value?: ReactNode;
   unit?: ReactNode;
   note?: ReactNode;
+  noteTitle?: string;
   title?: string;
+  extra?: ReactNode;
+  busy?: boolean;
   className?: string;
   flashOnChange?: boolean;
   children?: ReactNode;
@@ -464,21 +581,35 @@ export function KpiItem({
   }, [flashOnChange, value]);
 
   return (
-    <div className={cx("kpi", className)} title={title}>
+    <div
+      aria-busy={busy || undefined}
+      className={cx("kpi", className)}
+      title={title}
+    >
       <span className="kpi-label">{label}</span>
-      {value !== undefined ? (
-        <strong
-          className="kpi-value metric"
-          data-motion={flashKey > 0 ? "value-flash" : undefined}
-          key={flashKey}
+      <strong
+        className="kpi-value metric"
+        data-motion={flashKey > 0 ? "value-flash" : undefined}
+        key={flashKey}
+      >
+        {value !== undefined ? (
+          <>
+            {value}
+            {unit ? <span className="kpi-unit"> {unit}</span> : null}
+          </>
+        ) : (
+          children
+        )}
+      </strong>
+      {note && (
+        <div
+          className="kpi-note"
+          title={noteTitle ?? (typeof note === "string" ? note : undefined)}
         >
-          {value}
-          {unit ? <span className="kpi-unit"> {unit}</span> : null}
-        </strong>
-      ) : (
-        <div className="kpi-value">{children}</div>
+          {note}
+        </div>
       )}
-      {note && <div className="kpi-note">{note}</div>}
+      {extra && <div className="kpi-extra">{extra}</div>}
     </div>
   );
 }

@@ -7,6 +7,7 @@ export type IconName =
   | "chevron-down"
   | "cloud"
   | "contrast"
+  | "copy"
   | "download"
   | "edit"
   | "eye"
@@ -48,6 +49,12 @@ const paths: Record<IconName, ReactNode> = {
     <>
       <circle cx="12" cy="12" r="9" />
       <path d="M12 3v18a9 9 0 0 0 0-18Z" fill="currentColor" stroke="none" />
+    </>
+  ),
+  copy: (
+    <>
+      <rect x="9" y="9" width="11" height="11" rx="2" />
+      <path d="M5 15V6a2 2 0 0 1 2-2h9" />
     </>
   ),
   download: <path d="M12 3v12m0 0 4.5-4.5M12 15l-4.5-4.5M4 20h16" />,
@@ -195,6 +202,10 @@ export function Icon({
       height={size}
       viewBox="0 0 24 24"
       width={size}
+      style={{
+        width: `calc(${size}px * var(--ui-scale))`,
+        height: `calc(${size}px * var(--ui-scale))`,
+      }}
       fill="none"
       stroke="currentColor"
       strokeLinecap="round"
