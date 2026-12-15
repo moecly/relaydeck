@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { CSSProperties } from "react";
 import { api } from "./api/client";
 import { notify } from "./notifications";
 import type {
@@ -26,8 +27,10 @@ import {
   Banner,
   Button,
   Card,
+  ContrastToggle,
   EmptyState,
   LanguageToggle,
+  PaletteToggle,
   Spinner,
   ThemeToggle,
 } from "./components/primitives";
@@ -74,6 +77,8 @@ export default function App() {
     null,
   );
   const noticeTimer = useRef<number | null>(null);
+  const mainRef = useRef<HTMLElement>(null);
+  const focusPageRef = useRef(false);
 
   const pageItems = useMemo(
     () =>
@@ -127,13 +132,25 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!notice) return;
+    if (!notice || notice.kind !== "ok") return;
     if (noticeTimer.current) window.clearTimeout(noticeTimer.current);
     noticeTimer.current = window.setTimeout(() => setNotice(null), 5000);
     return () => {
       if (noticeTimer.current) window.clearTimeout(noticeTimer.current);
     };
   }, [notice]);
+
+  const hasStatus = status !== null;
+
+  useEffect(() => {
+    if (!focusPageRef.current || !authStatus?.authenticated || !hasStatus) return;
+    const frame = window.requestAnimationFrame(() => {
+      focusPageRef.current = false;
+      const heading = mainRef.current?.querySelector<HTMLElement>("h1");
+      (heading ?? mainRef.current)?.focus();
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [page, authStatus?.authenticated, hasStatus]);
 
   const checkAuth = useCallback(async () => {
     setAuthChecking(true);
@@ -327,6 +344,7 @@ export default function App() {
       api.setSession(result.token);
       setAuthStatus({ configured: true, authenticated: true });
       setAuthError(null);
+      focusPageRef.current = true;
       setPage("overview");
       setLoadError(null);
     } catch (error) {
@@ -409,6 +427,7 @@ export default function App() {
       setConfirm({ kind: "navigate", page: next });
       return;
     }
+    focusPageRef.current = true;
     setPage(next);
   }
 
@@ -424,6 +443,7 @@ export default function App() {
     if (!confirm) return;
     if (confirm.kind === "navigate") {
       markDirty(page, false);
+      focusPageRef.current = true;
       setPage(confirm.page);
     } else {
       void logout();
@@ -486,6 +506,10 @@ export default function App() {
   }
 
   const current = pageItems.find((item) => item.key === page) ?? pageItems[0];
+  const navIndex = Math.max(
+    pageItems.findIndex((item) => item.key === page),
+    0,
+  );
 
   return (
     <div className="app-shell">
@@ -503,20 +527,23 @@ export default function App() {
           </span>
         </div>
 
-        <nav aria-label={t("Main navigation", "主导航")} className="nav">
+        <nav
+          aria-label={t("Main navigation", "主导航")}
+          className="nav"
+          style={{ "--nav-index": navIndex } as CSSProperties}
+        >
+          <span aria-hidden="true" className="nav-indicator" />
           {pageItems.map((item) => (
             <button
               aria-current={page === item.key ? "page" : undefined}
               className="nav-item"
               key={item.key}
               onClick={() => navigate(item.key)}
+              title={item.hint}
               type="button"
             >
-              <Icon className="nav-icon" name={item.icon} size={17} />
-              <span className="nav-copy">
-                <span className="nav-label">{item.label}</span>
-                <span className="nav-hint">{item.hint}</span>
-              </span>
+              <Icon className="nav-icon" name={item.icon} size={16} />
+              <span className="nav-label">{item.label}</span>
             </button>
           ))}
         </nav>
@@ -539,6 +566,8 @@ export default function App() {
           <div className="sidebar-actions">
             <LanguageToggle />
             <ThemeToggle />
+            <PaletteToggle />
+            <ContrastToggle />
             <Button
               aria-label={t("Sign out", "退出登录")}
               icon={<Icon name="logout" size={15} />}
@@ -558,7 +587,6 @@ export default function App() {
             <span className="topbar-crumb">
               {t("Control plane", "控制面")} / {current.label}
             </span>
-            <span className="topbar-hint">{current.hint}</span>
           </div>
           <div className="topbar-actions">
             {loadError && (
@@ -579,7 +607,7 @@ export default function App() {
           </div>
         </header>
 
-        <main className="main" id="main-content" tabIndex={-1}>
+        <main className="main" id="main-content" ref={mainRef} tabIndex={-1}>
           <div className="notice-stack">
             {notice?.kind === "error" && (
               <Banner
@@ -597,6 +625,15 @@ export default function App() {
             )}
             {loadError && (
               <Banner
+                action={
+                  <Button
+                    onClick={() => void manualRefresh()}
+                    size="sm"
+                    variant="secondary"
+                  >
+                    {t("Retry", "重试")}
+                  </Button>
+                }
                 onDismiss={() => setLoadError(null)}
                 title={
                   status

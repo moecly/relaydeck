@@ -17,6 +17,9 @@ export function SelectField<T extends string>({
   disabled = false,
   placeholder,
   ariaLabel,
+  ariaDescribedBy,
+  ariaInvalid = false,
+  className,
 }: {
   id?: string;
   value: T;
@@ -25,6 +28,9 @@ export function SelectField<T extends string>({
   disabled?: boolean;
   placeholder?: string;
   ariaLabel?: string;
+  ariaDescribedBy?: string;
+  ariaInvalid?: boolean;
+  className?: string;
 }) {
   const { t } = useI18n();
   const generatedId = useId();
@@ -116,12 +122,17 @@ export function SelectField<T extends string>({
   const selected = options.find((option) => option.value === value);
 
   return (
-    <div className={`select-field${open ? " is-open" : ""}`} ref={wrapperRef}>
+    <div
+      className={`select-field${open ? " is-open" : ""}${className ? ` ${className}` : ""}`}
+      ref={wrapperRef}
+    >
       <button
         aria-activedescendant={open ? optionId(activeIndex) : undefined}
         aria-controls={listId}
+        aria-describedby={ariaDescribedBy}
         aria-expanded={open}
         aria-haspopup="listbox"
+        aria-invalid={ariaInvalid || undefined}
         aria-label={ariaLabel}
         className="select-trigger"
         disabled={disabled}
@@ -138,7 +149,7 @@ export function SelectField<T extends string>({
         <Icon className="select-chevron" name="chevron-down" size={15} />
       </button>
       {open && (
-        <div className="select-popup" id={listId} role="listbox">
+        <div className="select-popup motion-pop-in" id={listId} role="listbox">
           {options.map((option, index) => (
             <button
               aria-selected={option.value === value}

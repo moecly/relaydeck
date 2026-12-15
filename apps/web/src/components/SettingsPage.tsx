@@ -28,10 +28,11 @@ import {
   Badge,
   Banner,
   Button,
-  Card,
   DirtyBadge,
   Field,
   PageHeader,
+  SettingsGroup,
+  SettingsSection,
   Toggle,
 } from "./primitives";
 import { SelectField } from "./SelectField";
@@ -497,7 +498,7 @@ export function SettingsPage({
   }
 
   return (
-    <div className="page-stack">
+    <div className="page-stack motion-view-in">
       <PageHeader
         actions={
           <div className="button-row">
@@ -552,23 +553,30 @@ export function SettingsPage({
         </Banner>
       )}
 
-      <Card
-        actions={
-          <SectionActions
-            dirty={coreDirty}
-            disabled={actionBusy}
-            onReset={resetCore}
-          />
-        }
-        icon="server"
-        subtitle={t(
-          "Core process, control API and mihomo ingress ports.",
-          "内核进程、控制 API 与 mihomo 入口端口。",
+      <SettingsGroup
+        description={t(
+          "Core process, ingress ports, WebUI, helper status and managed core binaries.",
+          "内核进程、入口端口、WebUI、helper 状态与托管内核二进制。",
         )}
+        icon="server"
         title={t("Core and network", "Core 与网络")}
       >
-        <fieldset className="settings-fieldset" disabled={saving === "all"}>
-          <div className="form-grid three">
+        <SettingsSection
+          actions={
+            <SectionActions
+              dirty={coreDirty}
+              disabled={actionBusy}
+              onReset={resetCore}
+            />
+          }
+          description={t(
+            "Core process, control API and mihomo ingress ports.",
+            "内核进程、控制 API 与 mihomo 入口端口。",
+          )}
+          title={t("Core process and ports", "内核进程与端口")}
+        >
+          <fieldset className="settings-fieldset" disabled={saving === "all"}>
+            <div className="form-grid three">
             <Field htmlFor="settings-core-kind" label="Core kind">
               <SelectField
                 id="settings-core-kind"
@@ -825,33 +833,26 @@ export function SettingsPage({
                 }))
               }
             />
-          </div>
-        </fieldset>
-      </Card>
+            </div>
+          </fieldset>
+        </SettingsSection>
 
-      <CoreManagerCard
-        config={config}
-        onNotice={onNotice}
-        onRefresh={onRefresh}
-      />
-
-      <Card
-        actions={
-          <SectionActions
-            dirty={webDirty}
-            disabled={actionBusy}
-            onReset={() => webDraft.reset()}
-          />
-        }
-        icon="monitor"
-        subtitle={t(
-          "Bind/port changes require a daemon restart; allowed origins apply immediately.",
-          "bind/port 修改需要重启 daemon；allowed origins 立即生效。",
-        )}
-        title="WebUI"
-      >
-        <fieldset className="settings-fieldset" disabled={saving === "all"}>
-          <div className="form-grid three">
+        <SettingsSection
+          actions={
+            <SectionActions
+              dirty={webDirty}
+              disabled={actionBusy}
+              onReset={() => webDraft.reset()}
+            />
+          }
+          description={t(
+            "Bind/port changes require a daemon restart; allowed origins apply immediately.",
+            "bind/port 修改需要重启 daemon；allowed origins 立即生效。",
+          )}
+          title="WebUI"
+        >
+          <fieldset className="settings-fieldset" disabled={saving === "all"}>
+            <div className="form-grid three">
             <Field htmlFor="settings-web-bind" label="Bind">
               <input
                 className="input mono"
@@ -909,12 +910,54 @@ export function SettingsPage({
                 value={webDraft.value.allowed_origins.join(", ")}
               />
             </Field>
-          </div>
-        </fieldset>
-      </Card>
+            </div>
+          </fieldset>
+        </SettingsSection>
 
-      <div className="two-column">
-        <Card
+        <CoreManagerCard
+          config={config}
+          embedded
+          onNotice={onNotice}
+          onRefresh={onRefresh}
+        />
+
+        <SettingsSection
+          description={t(
+            "Privileged operations use a fixed request enum over a Unix socket.",
+            "特权操作通过固定枚举与 Unix socket 下发。",
+          )}
+          title="Helper"
+        >
+          <dl className="kv">
+            <div>
+              <dt>status</dt>
+              <dd>
+                <Badge tone={helper?.available ? "success" : "warning"}>
+                  {helper?.available ? "available" : "unavailable"}
+                </Badge>
+              </dd>
+            </div>
+            <div>
+              <dt>socket</dt>
+              <dd className="mono">{helper?.socket_path ?? "—"}</dd>
+            </div>
+            <div>
+              <dt>message</dt>
+              <dd>{helper?.message ?? "—"}</dd>
+            </div>
+          </dl>
+        </SettingsSection>
+      </SettingsGroup>
+
+      <SettingsGroup
+        description={t(
+          "TUN routing, on-demand authorization and desktop system proxy.",
+          "TUN 路由、按需授权与桌面系统代理。",
+        )}
+        icon="shield"
+        title={t("Network and proxy", "网络与代理")}
+      >
+        <SettingsSection
           actions={
             <SectionActions
               dirty={tunDirty}
@@ -922,8 +965,7 @@ export function SettingsPage({
               onReset={() => tunDraft.reset()}
             />
           }
-          icon="shield"
-          subtitle={t(
+          description={t(
             "mihomo creates the device and routes; mihomo needs CAP_NET_ADMIN.",
             "mihomo 创建设备与路由；mihomo 需要 CAP_NET_ADMIN。",
           )}
@@ -1055,9 +1097,9 @@ export function SettingsPage({
               </Field>
             </div>
           </fieldset>
-        </Card>
+        </SettingsSection>
 
-        <Card
+        <SettingsSection
           actions={
             <SectionActions
               dirty={proxyDirty}
@@ -1065,8 +1107,7 @@ export function SettingsPage({
               onReset={resetProxy}
             />
           }
-          icon="wifi"
-          subtitle={t(
+          description={t(
             "Supports GNOME and KDE; in auto mode the daemon serves PAC and periodically verifies the system proxy.",
             "支持 GNOME 与 KDE；auto 模式由 daemon 提供 PAC 并周期校验系统代理。",
           )}
@@ -1228,47 +1269,65 @@ export function SettingsPage({
               </Field>
             </div>
           </fieldset>
-        </Card>
-      </div>
+        </SettingsSection>
 
-      <TunPermissionCard onError={onError} onNotice={onNotice} />
+        <TunPermissionCard embedded onError={onError} onNotice={onNotice} />
+      </SettingsGroup>
 
-      <DnsSettingsCard
-        dirty={dnsDirty}
-        disabled={saving === "all"}
-        onChange={dnsDraft.update}
-        onReset={dnsDraft.reset}
-        tunEnabled={tunDraft.value.enabled}
-        value={dnsDraft.value}
-      />
-
-      <GeoSettingsCard
-        dirty={geoDirty}
-        disabled={saving === "all"}
-        onChange={geoDraft.update}
-        onError={onError}
-        onNotice={onNotice}
-        onReset={geoDraft.reset}
-        value={geoDraft.value}
-      />
-
-      <Card
-        actions={
-          <SectionActions
-            dirty={webdavDirty}
-            disabled={actionBusy}
-            onReset={() => webdavDraft.reset()}
-          />
-        }
-        icon="cloud"
-        subtitle={t(
-          "The encrypted JSON bundle contains config and profiles; restore lives in the danger zone.",
-          "加密 JSON bundle 包含配置与 profile；恢复操作位于危险区。",
+      <SettingsGroup
+        description={t(
+          "DNS resolution policy and Geo data files managed by the daemon.",
+          "由 daemon 管理的 DNS 解析策略与 Geo 数据文件。",
         )}
-        title="WebDAV"
+        icon="globe"
+        title={t("DNS and Geo", "DNS 与 Geo")}
       >
-        <fieldset className="settings-fieldset" disabled={saving === "all"}>
-          <div className="form-grid three">
+        <DnsSettingsCard
+          dirty={dnsDirty}
+          disabled={saving === "all"}
+          embedded
+          onChange={dnsDraft.update}
+          onReset={dnsDraft.reset}
+          tunEnabled={tunDraft.value.enabled}
+          value={dnsDraft.value}
+        />
+
+        <GeoSettingsCard
+          dirty={geoDirty}
+          disabled={saving === "all"}
+          embedded
+          onChange={geoDraft.update}
+          onError={onError}
+          onNotice={onNotice}
+          onReset={geoDraft.reset}
+          value={geoDraft.value}
+        />
+      </SettingsGroup>
+
+      <SettingsGroup
+        description={t(
+          "WebDAV backup and restore, automatic updates and browser notifications.",
+          "WebDAV 备份与恢复、自动更新与浏览器通知。",
+        )}
+        icon="cloud"
+        title={t("Sync and updates", "同步与更新")}
+      >
+        <SettingsSection
+          actions={
+            <SectionActions
+              dirty={webdavDirty}
+              disabled={actionBusy}
+              onReset={() => webdavDraft.reset()}
+            />
+          }
+          description={t(
+            "The encrypted JSON bundle contains config and profiles; restore lives in the danger zone.",
+            "加密 JSON bundle 包含配置与 profile；恢复操作位于危险区。",
+          )}
+          title="WebDAV"
+        >
+          <fieldset className="settings-fieldset" disabled={saving === "all"}>
+            <div className="form-grid three">
             <Toggle
               checked={webdavDraft.value.enabled}
               label={t("Enable WebDAV", "启用 WebDAV")}
@@ -1417,114 +1476,113 @@ export function SettingsPage({
                 value={webdavDraft.value.auto_backup_keep}
               />
             </Field>
+            </div>
+          </fieldset>
+          <div className="section-divider" />
+          <div className="button-row">
+            <Button
+              disabled={actionBusy || webdavDirty}
+              loading={action === "backup-dry"}
+              onClick={() => void backup(true)}
+              size="sm"
+              variant="secondary"
+            >
+              {t("Backup dry run", "备份预检")}
+            </Button>
+            <Button
+              disabled={actionBusy || webdavDirty}
+              loading={action === "backup"}
+              onClick={() => void backup(false)}
+              size="sm"
+              variant="secondary"
+            >
+              {t("Back up now", "立即备份")}
+            </Button>
           </div>
-        </fieldset>
-        <div className="section-divider" />
-        <div className="button-row">
-          <Button
-            disabled={actionBusy || webdavDirty}
-            loading={action === "backup-dry"}
-            onClick={() => void backup(true)}
-            size="sm"
-            variant="secondary"
-          >
-            {t("Backup dry run", "备份预检")}
-          </Button>
-          <Button
-            disabled={actionBusy || webdavDirty}
-            loading={action === "backup"}
-            onClick={() => void backup(false)}
-            size="sm"
-            variant="secondary"
-          >
-            {t("Back up now", "立即备份")}
-          </Button>
-        </div>
-        <p className="section-note">
-          {webdavDirty
-            ? t(
-                "Save WebDAV changes before backing up. Restore overwrites local state and is available only in the danger zone below.",
-                "先保存 WebDAV 修改，再执行备份。恢复会覆盖本地状态，只能在下方危险区执行。",
-              )
-            : t(
-                "Backups use the saved WebDAV configuration. Restore overwrites local state and is available only in the danger zone below.",
-                "备份使用已保存的 WebDAV 配置；恢复会覆盖本地状态，只能在下方危险区执行。",
-              )}
-        </p>
-      </Card>
-
-      <Card
-        actions={
-          <SectionActions
-            dirty={updatesDirty}
-            disabled={actionBusy}
-            onReset={() => updatesDraft.reset()}
-          />
-        }
-        icon="download"
-        subtitle={t(
-          "Downloads to a staged file and replaces atomically, keeping a .old backup for rollback; restart to activate.",
-          "下载到 staged 文件后原子替换，保留 .old 备份并可回滚；需重启生效。",
-        )}
-        title={t("Automatic updates", "自动更新")}
-      >
-        <div className="update-summary">
-          <Badge tone={updateTone(updateStatus?.state ?? "idle")}>
-            {updateStatus?.state ?? "idle"}
-          </Badge>
-          <span>
-            {t("current", "当前")} {updateStatus?.current_version ?? "—"}
-            {updateStatus?.available_version
-              ? ` · ${t("available", "可用")} ${updateStatus.available_version}`
-              : ""}
-          </span>
-          {updateStatus?.error && (
-            <span className="update-error">{updateStatus.error}</span>
-          )}
-        </div>
-        <div className="button-row">
-          <Button
-            disabled={actionBusy || updatesDirty}
-            loading={action === "check"}
-            onClick={() => void checkUpdate()}
-            size="sm"
-            variant="secondary"
-          >
-            {t("Check for updates", "检查更新")}
-          </Button>
-          <Button
-            disabled={actionBusy || updatesDirty}
-            loading={action === "apply"}
-            onClick={() => void applyUpdate()}
-            size="sm"
-            variant="secondary"
-          >
-            {t("Download", "下载")}
-          </Button>
-          <Button
-            disabled={actionBusy || !updateStatus?.staged_path}
-            loading={action === "install"}
-            onClick={() => void installUpdate()}
-            size="sm"
-            variant="secondary"
-          >
-            {t("Install", "安装")}
-          </Button>
-        </div>
-        {updatesDirty && (
           <p className="section-note">
-            {t(
-              "Save update settings before checking or downloading a new version.",
-              "先保存更新设置，再检查或下载新版本。",
-            )}
+            {webdavDirty
+              ? t(
+                  "Save WebDAV changes before backing up. Restore overwrites local state and is available only in the danger zone below.",
+                  "先保存 WebDAV 修改，再执行备份。恢复会覆盖本地状态，只能在下方危险区执行。",
+                )
+              : t(
+                  "Backups use the saved WebDAV configuration. Restore overwrites local state and is available only in the danger zone below.",
+                  "备份使用已保存的 WebDAV 配置；恢复会覆盖本地状态，只能在下方危险区执行。",
+                )}
           </p>
-        )}
-        {updateStatus?.notes && (
-          <p className="section-note update-notes">{updateStatus.notes}</p>
-        )}
-        <div className="section-divider" />
-        <fieldset className="settings-fieldset" disabled={saving === "all"}>
-          <div className="form-grid three">
+        </SettingsSection>
+
+        <SettingsSection
+          actions={
+            <SectionActions
+              dirty={updatesDirty}
+              disabled={actionBusy}
+              onReset={() => updatesDraft.reset()}
+            />
+          }
+          description={t(
+            "Downloads to a staged file and replaces atomically, keeping a .old backup for rollback; restart to activate.",
+            "下载到 staged 文件后原子替换，保留 .old 备份并可回滚；需重启生效。",
+          )}
+          title={t("Automatic updates", "自动更新")}
+        >
+          <div className="update-summary">
+            <Badge tone={updateTone(updateStatus?.state ?? "idle")}>
+              {updateStatus?.state ?? "idle"}
+            </Badge>
+            <span>
+              {t("current", "当前")} {updateStatus?.current_version ?? "—"}
+              {updateStatus?.available_version
+                ? ` · ${t("available", "可用")} ${updateStatus.available_version}`
+                : ""}
+            </span>
+            {updateStatus?.error && (
+              <span className="update-error">{updateStatus.error}</span>
+            )}
+          </div>
+          <div className="button-row">
+            <Button
+              disabled={actionBusy || updatesDirty}
+              loading={action === "check"}
+              onClick={() => void checkUpdate()}
+              size="sm"
+              variant="secondary"
+            >
+              {t("Check for updates", "检查更新")}
+            </Button>
+            <Button
+              disabled={actionBusy || updatesDirty}
+              loading={action === "apply"}
+              onClick={() => void applyUpdate()}
+              size="sm"
+              variant="secondary"
+            >
+              {t("Download", "下载")}
+            </Button>
+            <Button
+              disabled={actionBusy || !updateStatus?.staged_path}
+              loading={action === "install"}
+              onClick={() => void installUpdate()}
+              size="sm"
+              variant="secondary"
+            >
+              {t("Install", "安装")}
+            </Button>
+          </div>
+          {updatesDirty && (
+            <p className="section-note">
+              {t(
+                "Save update settings before checking or downloading a new version.",
+                "先保存更新设置，再检查或下载新版本。",
+              )}
+            </p>
+          )}
+          {updateStatus?.notes && (
+            <p className="section-note update-notes">{updateStatus.notes}</p>
+          )}
+          <div className="section-divider" />
+          <fieldset className="settings-fieldset" disabled={saving === "all"}>
+            <div className="form-grid three">
             <Toggle
               checked={updatesDraft.value.enabled}
               label={t("Enable update checks", "启用更新检查")}
@@ -1609,105 +1667,77 @@ export function SettingsPage({
                 value={updatesDraft.value.public_key}
               />
             </Field>
-          </div>
-        </fieldset>
-      </Card>
+            </div>
+          </fieldset>
+        </SettingsSection>
 
-      <Card
-        actions={
-          <Button
-            disabled={notifications === "granted" || notifications === "unsupported"}
-            onClick={() => void enableNotifications()}
-            size="sm"
-            variant="secondary"
-          >
-            {notifications === "granted"
-              ? t("Authorized", "已授权")
-              : t("Request permission", "请求授权")}
-          </Button>
-        }
-        icon="info"
-        subtitle={t(
-          "Sent by the WebUI through the browser Notification API; only updates, core failures and config apply failures are notified.",
-          "由 WebUI 使用浏览器 Notification API 发送；只通知更新、核心失败和配置应用失败。",
-        )}
-        title={t("Desktop notifications", "桌面通知")}
-      >
-        <dl className="kv">
-          <div>
-            <dt>permission</dt>
-            <dd>
-              <Badge
-                tone={
-                  notifications === "granted"
-                    ? "success"
-                    : notifications === "denied"
-                      ? "danger"
-                      : "warning"
-                }
-              >
-                {notifications}
-              </Badge>
-            </dd>
-          </div>
-          <div>
-            <dt>{t("Details", "说明")}</dt>
-            <dd>
-              {notifications === "denied"
-                ? t(
-                    "The browser denied notifications; restore permission in site settings.",
-                    "浏览器已拒绝通知；需要在站点权限中手动恢复。",
-                  )
-                : notifications === "unsupported"
+        <SettingsSection
+          actions={
+            <Button
+              disabled={notifications === "granted" || notifications === "unsupported"}
+              onClick={() => void enableNotifications()}
+              size="sm"
+              variant="secondary"
+            >
+              {notifications === "granted"
+                ? t("Authorized", "已授权")
+                : t("Request permission", "请求授权")}
+            </Button>
+          }
+          description={t(
+            "Sent by the WebUI through the browser Notification API; only updates, core failures and config apply failures are notified.",
+            "由 WebUI 使用浏览器 Notification API 发送；只通知更新、核心失败和配置应用失败。",
+          )}
+          title={t("Desktop notifications", "桌面通知")}
+        >
+          <dl className="kv">
+            <div>
+              <dt>permission</dt>
+              <dd>
+                <Badge
+                  tone={
+                    notifications === "granted"
+                      ? "success"
+                      : notifications === "denied"
+                        ? "danger"
+                        : "warning"
+                  }
+                >
+                  {notifications}
+                </Badge>
+              </dd>
+            </div>
+            <div>
+              <dt>{t("Details", "说明")}</dt>
+              <dd>
+                {notifications === "denied"
                   ? t(
-                      "This WebView does not support the Notification API.",
-                      "当前 WebView 不支持 Notification API。",
+                      "The browser denied notifications; restore permission in site settings.",
+                      "浏览器已拒绝通知；需要在站点权限中手动恢复。",
                     )
-                  : t(
-                      "After permission is granted, daemon events trigger desktop notifications.",
-                      "授权后，daemon 事件会触发桌面通知。",
-                    )}
-            </dd>
-          </div>
-        </dl>
-      </Card>
+                  : notifications === "unsupported"
+                    ? t(
+                        "This WebView does not support the Notification API.",
+                        "当前 WebView 不支持 Notification API。",
+                      )
+                    : t(
+                        "After permission is granted, daemon events trigger desktop notifications.",
+                        "授权后，daemon 事件会触发桌面通知。",
+                      )}
+              </dd>
+            </div>
+          </dl>
+        </SettingsSection>
+      </SettingsGroup>
 
-      <Card
-        icon="shield"
-        subtitle={t(
-          "Privileged operations use a fixed request enum over a Unix socket.",
-          "特权操作通过固定枚举与 Unix socket 下发。",
-        )}
-        title="Helper"
-      >
-        <dl className="kv">
-          <div>
-            <dt>status</dt>
-            <dd>
-              <Badge tone={helper?.available ? "success" : "warning"}>
-                {helper?.available ? "available" : "unavailable"}
-              </Badge>
-            </dd>
-          </div>
-          <div>
-            <dt>socket</dt>
-            <dd className="mono">{helper?.socket_path ?? "—"}</dd>
-          </div>
-          <div>
-            <dt>message</dt>
-            <dd>{helper?.message ?? "—"}</dd>
-          </div>
-        </dl>
-      </Card>
-
-      <Card
-        className="card-danger"
-        icon="alert"
-        subtitle={t(
+      <SettingsGroup
+        description={t(
           "These operations overwrite configuration or replace binaries and require confirmation.",
           "这些操作会覆盖配置或替换二进制，执行前会再次确认。",
         )}
+        icon="alert"
         title={t("Danger zone", "危险区")}
+        tone="danger"
       >
         <div className="danger-list">
           <div className="danger-row">
@@ -1767,7 +1797,7 @@ export function SettingsPage({
             </Button>
           </div>
         </div>
-      </Card>
+      </SettingsGroup>
 
       <ConfirmDialog
         busy={action === "restore" || action === "rollback"}

@@ -1,24 +1,25 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="en">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="color-scheme" content="light dark" />
-    <meta name="theme-color" content="#f4f4f6" />
     <script>
       (() => {
         try {
+          const root = document.documentElement;
           const theme = localStorage.getItem("relaydeck.theme");
           if (theme === "light" || theme === "dark") {
-            document.documentElement.dataset.theme = theme;
+            root.dataset.theme = theme;
           }
-          const dark =
-            theme === "dark" ||
-            (theme !== "light" &&
-              window.matchMedia("(prefers-color-scheme: dark)").matches);
-          document
-            .querySelector('meta[name="theme-color"]')
-            ?.setAttribute("content", dark ? "#1a1a1e" : "#f4f4f6");
+          if (localStorage.getItem("relaydeck.palette") === "colorblind") {
+            root.dataset.palette = "colorblind";
+          }
+          if (localStorage.getItem("relaydeck.contrast") === "more") {
+            root.dataset.contrast = "more";
+          }
+          const language = localStorage.getItem("relaydeck.lang");
+          root.lang = language === "zh-CN" ? "zh-CN" : "en";
         } catch {
           return;
         }

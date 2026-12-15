@@ -341,7 +341,7 @@ export function RulesPage({
     draft.value.append.length;
 
   return (
-    <div className="page-stack">
+    <div className="page-stack motion-view-in">
       <PageHeader
         actions={
           <div className="button-row">
@@ -499,12 +499,25 @@ export function RulesPage({
               </span>
             </div>
             {filteredRuntimeRules.length === 0 ? (
-              <p className="section-note">
-                {t(
-                  "No runtime rules match the search.",
-                  "没有匹配的运行时规则。",
+              <EmptyState
+                action={
+                  <Button
+                    onClick={() => setRuntimeQuery("")}
+                    size="sm"
+                    variant="secondary"
+                  >
+                    {t("Clear search", "清除搜索")}
+                  </Button>
+                }
+                hint={t(
+                  "Try a different payload, type, or proxy, or clear the search.",
+                  "请尝试其他 payload、类型或代理，或清除搜索。",
                 )}
-              </p>
+                title={t(
+                  "No runtime rules match the search",
+                  "没有匹配的运行时规则",
+                )}
+              />
             ) : (
               <div className="runtime-rules-list" data-runtime-rules="true">
                 {filteredRuntimeRules.map(({ rule, index }) => (

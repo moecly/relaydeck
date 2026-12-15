@@ -1,14 +1,24 @@
-import { useId } from "react";
-import type { ButtonHTMLAttributes, ReactNode } from "react";
+import { cloneElement, isValidElement, useEffect, useId, useRef, useState } from "react";
+import type {
+  ButtonHTMLAttributes,
+  CSSProperties,
+  KeyboardEvent,
+  ReactElement,
+  ReactNode,
+} from "react";
 import type { Tone } from "../format";
 import { Icon } from "./icons";
 import type { IconName } from "./icons";
+import { SelectField } from "./SelectField";
+import { useContrast, usePalette } from "../hooks/useAppearance";
 import { useTheme } from "../hooks/useTheme";
 import { useI18n } from "../i18n";
 
 function cx(...values: Array<string | false | null | undefined>) {
   return values.filter(Boolean).join(" ");
 }
+
+const formControlTags = new Set(["input", "textarea", "select"]);
 
 export function Button({
   variant = "secondary",
@@ -159,7 +169,7 @@ export function PageHeader({
     <header className="page-header">
       <div className="page-header-copy">
         {eyebrow && <span className="eyebrow">{eyebrow}</span>}
-        <h1>{title}</h1>
+        <h1 tabIndex={-1}>{title}</h1>
         {description && <p className="page-description">{description}</p>}
         {meta && <div className="page-meta">{meta}</div>}
       </div>
@@ -183,15 +193,56 @@ export function Field({
   className?: string;
   children: ReactNode;
 }) {
+  const generatedId = useId();
+  const baseId = htmlFor ?? generatedId;
+  const hintId = `${baseId}-hint`;
+  const errorId = `${baseId}-error`;
+  const describedBy =
+    [hint ? hintId : null, error ? errorId : null].filter(Boolean).join(" ") ||
+    undefined;
+
+  let control = children;
+  if (isValidElement(children)) {
+    if (children.type === SelectField) {
+      control = cloneElement(
+        children as ReactElement<{
+          ariaDescribedBy?: string;
+          ariaInvalid?: boolean;
+        }>,
+        { ariaDescribedBy: describedBy, ariaInvalid: Boolean(error) },
+      );
+    } else if (
+      typeof children.type === "string" &&
+      formControlTags.has(children.type)
+    ) {
+      const existing = (children.props as { "aria-describedby"?: string })[
+        "aria-describedby"
+      ];
+      control = cloneElement(children as ReactElement<Record<string, unknown>>, {
+        "aria-describedby":
+          [existing, describedBy].filter(Boolean).join(" ") || undefined,
+        "aria-invalid": error ? true : undefined,
+      });
+    }
+  }
+
   return (
     <div className={cx("field", Boolean(error) && "field-invalid", className)}>
-      <label className="field-label" htmlFor={htmlFor}>
-        {label}
-      </label>
-      {children}
-      {hint && <p className="field-hint">{hint}</p>}
+      {htmlFor ? (
+        <label className="field-label" htmlFor={htmlFor}>
+          {label}
+        </label>
+      ) : (
+        <span className="field-label">{label}</span>
+      )}
+      {control}
+      {hint && (
+        <p className="field-hint" id={hintId}>
+          {hint}
+        </p>
+      )}
       {error && (
-        <p className="field-error" role="alert">
+        <p className="field-error" id={errorId} role="alert">
           {error}
         </p>
       )}
@@ -220,6 +271,7 @@ export function Toggle({
 }) {
   const generatedId = useId();
   const inputId = id ?? generatedId;
+  const descriptionId = description ? `${inputId}-description` : undefined;
   return (
     <label
       className={cx(
@@ -232,14 +284,21 @@ export function Toggle({
     >
       <span className="toggle-copy">
         <span className="toggle-label">{label}</span>
-        {description && <span className="toggle-description">{description}</span>}
+        {description && (
+          <span className="toggle-description" id={descriptionId}>
+            {description}
+          </span>
+        )}
       </span>
       <span className="switch">
         <input
+          aria-checked={checked}
+          aria-describedby={descriptionId}
           checked={checked}
           disabled={disabled}
           id={inputId}
           onChange={(event) => onChange(event.target.checked)}
+          role="switch"
           type="checkbox"
         />
         <span aria-hidden="true" className="switch-track">
@@ -262,11 +321,13 @@ export function Banner({
   title,
   children,
   onDismiss,
+  action,
 }: {
   tone?: "danger" | "success" | "warning" | "info";
   title?: ReactNode;
   children: ReactNode;
   onDismiss?: () => void;
+  action?: ReactNode;
 }) {
   const { t } = useI18n();
   return (
@@ -282,6 +343,7 @@ export function Banner({
         {title && <strong>{title}</strong>}
         <div>{children}</div>
       </div>
+      {action && <div className="banner-action">{action}</div>}
       {onDismiss && (
         <IconButton
           label={t("Dismiss notification", "关闭提示")}
@@ -325,6 +387,270 @@ export function Spinner({ label, inline = false }: { label?: string; inline?: bo
       <span aria-hidden="true" className="spinner-ring" />
       <span>{label ?? t("Loading", "加载中")}</span>
     </span>
+  );
+}
+
+export function KpiStrip({
+  label,
+  columns,
+  className,
+  children,
+}: {
+  label?: string;
+  columns?: number;
+  className?: string;
+  children: ReactNode;
+}) {
+  return (
+    <section
+      aria-label={label}
+      className={cx("kpi-strip", className)}
+      style={
+        columns
+          ? ({ "--kpi-columns": columns } as CSSProperties)
+          : undefined
+      }
+    >
+      {children}
+    </section>
+  );
+}
+
+export function KpiItem({
+  label,
+  value,
+  unit,
+  note,
+  title,
+  className,
+  flashOnChange = false,
+  children,
+}: {
+  label: ReactNode;
+  value?: ReactNode;
+  unit?: ReactNode;
+  note?: ReactNode;
+  title?: string;
+  className?: string;
+  flashOnChange?: boolean;
+  children?: ReactNode;
+}) {
+  const [flashKey, setFlashKey] = useState(0);
+  const previousValue = useRef<ReactNode>(value);
+  const mounted = useRef(false);
+
+  useEffect(() => {
+    if (!flashOnChange) return;
+    if (!mounted.current) {
+      mounted.current = true;
+      previousValue.current = value;
+      return;
+    }
+    if (Object.is(previousValue.current, value)) return;
+    previousValue.current = value;
+    setFlashKey((current) => current + 1);
+    const timer = window.setTimeout(() => setFlashKey(0), 1300);
+    return () => window.clearTimeout(timer);
+  }, [flashOnChange, value]);
+
+  return (
+    <div className={cx("kpi", className)} title={title}>
+      <span className="kpi-label">{label}</span>
+      {value !== undefined ? (
+        <strong
+          className="kpi-value metric"
+          data-motion={flashKey > 0 ? "value-flash" : undefined}
+          key={flashKey}
+        >
+          {value}
+          {unit ? <span className="kpi-unit"> {unit}</span> : null}
+        </strong>
+      ) : (
+        <div className="kpi-value">{children}</div>
+      )}
+      {note && <div className="kpi-note">{note}</div>}
+    </div>
+  );
+}
+
+export function Meter({
+  label,
+  value,
+  max,
+}: {
+  label: string;
+  value: number;
+  max: number;
+}) {
+  const safeMax = Number.isFinite(max) && max > 0 ? max : 0;
+  const ratio = safeMax > 0 ? Math.min(Math.max(value / safeMax, 0), 1) : 0;
+  return (
+    <div
+      aria-label={label}
+      aria-valuemax={100}
+      aria-valuemin={0}
+      aria-valuenow={Math.round(ratio * 100)}
+      className="meter"
+      role="progressbar"
+    >
+      <span className="meter-bar" style={{ transform: `scaleX(${ratio})` }} />
+    </div>
+  );
+}
+
+export function SegmentedControl<T extends string>({
+  label,
+  value,
+  options,
+  onChange,
+  disabled = false,
+  className,
+}: {
+  label: string;
+  value: T;
+  options: Array<{ value: T; label: ReactNode; title?: string }>;
+  onChange: (value: T) => void;
+  disabled?: boolean;
+  className?: string;
+}) {
+  const selectedIndex = Math.max(
+    options.findIndex((option) => option.value === value),
+    0,
+  );
+
+  function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    if (disabled || options.length === 0) return;
+    const current = Math.max(
+      options.findIndex((option) => option.value === value),
+      0,
+    );
+    let next = current;
+    if (event.key === "ArrowRight" || event.key === "ArrowDown") {
+      next = (current + 1) % options.length;
+    } else if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
+      next = (current - 1 + options.length) % options.length;
+    } else if (event.key === "Home") {
+      next = 0;
+    } else if (event.key === "End") {
+      next = options.length - 1;
+    } else {
+      return;
+    }
+    event.preventDefault();
+    const target = options[next];
+    if (target && target.value !== value) onChange(target.value);
+    const buttons = event.currentTarget.querySelectorAll<HTMLButtonElement>(
+      ".segmented-item",
+    );
+    buttons[next]?.focus();
+  }
+
+  return (
+    <div
+      aria-label={label}
+      className={cx("segmented", className)}
+      onKeyDown={onKeyDown}
+      role="group"
+      style={
+        {
+          "--segments": options.length,
+          "--segment-index": selectedIndex,
+        } as CSSProperties
+      }
+    >
+      <span aria-hidden="true" className="segmented-thumb" />
+      {options.map((option) => (
+        <button
+          aria-pressed={option.value === value}
+          className="segmented-item"
+          disabled={disabled}
+          key={option.value}
+          onClick={() => {
+            if (option.value !== value) onChange(option.value);
+          }}
+          title={option.title}
+          type="button"
+        >
+          {option.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+export function SettingsGroup({
+  title,
+  description,
+  actions,
+  icon,
+  tone = "default",
+  className,
+  children,
+}: {
+  title: ReactNode;
+  description?: ReactNode;
+  actions?: ReactNode;
+  icon?: IconName;
+  tone?: "default" | "danger";
+  className?: string;
+  children: ReactNode;
+}) {
+  const titleId = useId();
+  return (
+    <section
+      aria-labelledby={titleId}
+      className={cx(
+        "settings-group",
+        tone === "danger" && "settings-group-danger",
+        className,
+      )}
+    >
+      <header className="settings-group-head">
+        <div className="settings-group-heading">
+          {icon && (
+            <span aria-hidden="true" className="card-icon">
+              <Icon name={icon} size={16} />
+            </span>
+          )}
+          <div>
+            <h2 id={titleId}>{title}</h2>
+            {description && (
+              <p className="settings-group-description">{description}</p>
+            )}
+          </div>
+        </div>
+        {actions && <div className="settings-group-actions">{actions}</div>}
+      </header>
+      <div className="settings-group-body">{children}</div>
+    </section>
+  );
+}
+
+export function SettingsSection({
+  title,
+  description,
+  actions,
+  children,
+}: {
+  title: ReactNode;
+  description?: ReactNode;
+  actions?: ReactNode;
+  children: ReactNode;
+}) {
+  const titleId = useId();
+  return (
+    <section aria-labelledby={titleId} className="settings-section">
+      <header className="settings-section-head">
+        <div>
+          <h3 id={titleId}>{title}</h3>
+          {description && (
+            <p className="settings-section-description">{description}</p>
+          )}
+        </div>
+        {actions && <div className="settings-section-actions">{actions}</div>}
+      </header>
+      {children}
+    </section>
   );
 }
 
@@ -383,6 +709,52 @@ export function LanguageToggle() {
     >
       <Icon name="globe" size={16} />
       <span className="theme-toggle-label">{label}</span>
+    </button>
+  );
+}
+
+export function PaletteToggle() {
+  const { enabled, setEnabled } = usePalette();
+  const { t } = useI18n();
+  const label = enabled
+    ? t("Colorblind palette: on", "色盲配色：开")
+    : t("Colorblind palette: off", "色盲配色：关");
+  return (
+    <button
+      aria-label={label}
+      aria-pressed={enabled}
+      className={cx("appearance-toggle palette-toggle", enabled && "is-on")}
+      onClick={() => setEnabled(!enabled)}
+      title={label}
+      type="button"
+    >
+      <Icon name="palette" size={16} />
+      <span className="appearance-toggle-label">
+        {t("Colorblind", "色盲")}
+      </span>
+    </button>
+  );
+}
+
+export function ContrastToggle() {
+  const { enabled, setEnabled } = useContrast();
+  const { t } = useI18n();
+  const label = enabled
+    ? t("High contrast: on", "高对比：开")
+    : t("High contrast: off", "高对比：关");
+  return (
+    <button
+      aria-label={label}
+      aria-pressed={enabled}
+      className={cx("appearance-toggle contrast-toggle", enabled && "is-on")}
+      onClick={() => setEnabled(!enabled)}
+      title={label}
+      type="button"
+    >
+      <Icon name="contrast" size={16} />
+      <span className="appearance-toggle-label">
+        {t("Contrast", "高对比")}
+      </span>
     </button>
   );
 }

@@ -15,8 +15,17 @@ const LANGUAGE_KEY = "relaydeck.lang";
 type Variables = Record<string, string | number>;
 
 function initialLanguage(): Language {
-  const stored = localStorage.getItem(LANGUAGE_KEY);
-  return stored === "zh-CN" ? "zh-CN" : "en";
+  if (typeof window === "undefined") return "en";
+  try {
+    const stored = window.localStorage.getItem(LANGUAGE_KEY);
+    const language = stored === "zh-CN" ? "zh-CN" : "en";
+    if (typeof document !== "undefined") {
+      document.documentElement.lang = language;
+    }
+    return language;
+  } catch {
+    return "en";
+  }
 }
 
 function interpolate(template: string, variables?: Variables) {
@@ -49,7 +58,11 @@ export function LanguageProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     document.documentElement.lang = language;
-    localStorage.setItem(LANGUAGE_KEY, language);
+    try {
+      localStorage.setItem(LANGUAGE_KEY, language);
+    } catch {
+      // Language still applies for this session when storage is unavailable.
+    }
   }, [language]);
 
   const setLanguage = useCallback((next: Language) => {

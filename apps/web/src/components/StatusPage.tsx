@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../api/client";
 import type {
   AppConfig,
@@ -12,15 +12,21 @@ import type {
 } from "../api/types";
 import {
   Badge,
+  Banner,
   Button,
   Card,
   EmptyState,
+  KpiItem,
+  KpiStrip,
+  Meter,
   PageHeader,
+  Spinner,
 } from "./primitives";
 import { Icon } from "./icons";
 import {
   clampText,
   coreTone,
+  errorMessage,
   formatBytes,
   formatDate,
   formatUptime,
@@ -51,28 +57,46 @@ export function StatusPage({
   const [runtimeHealth, setRuntimeHealth] = useState<RuntimeHealth | null>(null);
   const [runtimeConnections, setRuntimeConnections] =
     useState<RuntimeConnections | null>(null);
+  const [runtimeLoading, setRuntimeLoading] = useState(true);
+  const [runtimeError, setRuntimeError] = useState<string | null>(null);
+  const mountedRef = useRef(true);
 
   useEffect(() => {
-    let cancelled = false;
-    async function loadRuntime() {
-      try {
-        const health = await api.runtimeHealth();
-        if (!cancelled) setRuntimeHealth(health);
-        if (health.ready) {
-          const connections = await api.runtimeConnections();
-          if (!cancelled) setRuntimeConnections(connections);
-        }
-      } catch {
-        if (!cancelled) setRuntimeConnections(null);
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const loadRuntime = useCallback(async () => {
+    setRuntimeLoading(true);
+    try {
+      const health = await api.runtimeHealth();
+      if (!mountedRef.current) return;
+      setRuntimeHealth(health);
+      setRuntimeError(null);
+      if (health.ready) {
+        const connections = await api.runtimeConnections();
+        if (mountedRef.current) setRuntimeConnections(connections);
+      } else {
+        setRuntimeConnections(null);
       }
+    } catch (error) {
+      if (!mountedRef.current) return;
+      setRuntimeHealth(null);
+      setRuntimeConnections(null);
+      setRuntimeError(errorMessage(error));
+    } finally {
+      if (mountedRef.current) setRuntimeLoading(false);
     }
+  }, []);
+
+  useEffect(() => {
     void loadRuntime();
     const timer = window.setInterval(() => void loadRuntime(), 5000);
     return () => {
-      cancelled = true;
       window.clearInterval(timer);
     };
-  }, []);
+  }, [loadRuntime]);
 
   if (!status) {
     return (
@@ -94,7 +118,7 @@ export function StatusPage({
   const recentEvents = events.slice(-8).reverse();
 
   return (
-    <div className="page-stack">
+    <div className="page-stack motion-view-in">
       <PageHeader
         description={t(
           "The daemon is the sole state owner. Actions here are sent over the loopback HTTP API.",
@@ -104,97 +128,163 @@ export function StatusPage({
         title={t("Runtime overview", "运行概览")}
       />
 
-      <div className="stat-grid">
-        <Card className="stat-card">
-          <span className="stat-label">Daemon</span>
-          <strong className="stat-value">{status.daemon_version}</strong>
-          <span className="stat-note">
-            PID {status.pid} · {t("uptime", "运行时长")} {formatUptime(status.uptime_secs)}
-          </span>
-          <div className="stat-foot">
-            <Badge tone="accent">protocol {status.protocol}</Badge>
-            <span className="mono truncate">{status.socket_path}</span>
-          </div>
-        </Card>
+      <KpiStrip
+        columns={5}
+        label={t("Daemon and runtime metrics", "daemon 与运行指标")}
+      >
+        <KpiItem
+          flashOnChange
+          label="Daemon"
+          note={
+            <>
+              <span>
+                PID {status.pid} · {t("uptime", "运行时长")}{" "}
+                {formatUptime(status.uptime_secs)}
+              </span>
+              <span className="mono truncate" title={status.socket_path}>
+                protocol {status.protocol} · {status.socket_path}
+              </span>
+            </>
+          }
+          value={status.daemon_version}
+        />
+        <KpiItem
+          label="Core"
+          note={
+            <>
+              <span>
+                {status.core.kind}
+                {status.core.pid ? ` · pid ${status.core.pid}` : ""}
+              </span>
+              <span className="truncate" title={status.core.message || undefined}>
+                {status.core.message || "—"}
+              </span>
+              <span
+                className="mono truncate"
+                title={status.core.binary ?? undefined}
+              >
+                {status.core.binary ?? "binary not resolved"} ·{" "}
+                {status.core.managed ? status.core.channel : "external"}
+              </span>
+            </>
+          }
+        >
+          <Badge tone={coreTone(status.core.state)}>{status.core.state}</Badge>
+        </KpiItem>
+        <KpiItem
+          flashOnChange
+          label="Web"
+          note={
+            <>
+              <span className="mono truncate" title={status.web.url}>
+                {status.web.url}
+              </span>
+              <span>
+                {config
+                  ? `${config.network.mixed_port} mixed-port`
+                  : t("Configuration not loaded", "配置未加载")}
+              </span>
+            </>
+          }
+          value={status.web.enabled ? "enabled" : "disabled"}
+        />
+        <KpiItem
+          flashOnChange
+          label="Active profile"
+          note={
+            <>
+              <span>
+                {status.profile_count} {t("profiles", "个 profile")} ·{" "}
+                {t("update:", "更新：")}{" "}
+                {updateStatus ? updateStatus.state : t("unknown", "未知")}
+              </span>
+              {quota ? (
+                <>
+                  <span>
+                    {t(
+                      "Subscription ↓ {down} · ↑ {up}{total}{expire}",
+                      "订阅 ↓ {down} · ↑ {up}{total}{expire}",
+                      {
+                        down: formatBytes(quota.download ?? 0),
+                        up: formatBytes(quota.upload ?? 0),
+                        total: quota.total
+                          ? ` / ${formatBytes(quota.total)}`
+                          : "",
+                        expire: quota.expire
+                          ? t(" · expires {date}", " · 到期 {date}", {
+                              date: formatDate(
+                                new Date(quota.expire * 1000).toISOString(),
+                              ),
+                            })
+                          : "",
+                      },
+                    )}
+                  </span>
+                  {quota.total ? (
+                    <Meter
+                      label={t("Subscription quota", "订阅配额")}
+                      max={quota.total}
+                      value={(quota.download ?? 0) + (quota.upload ?? 0)}
+                    />
+                  ) : null}
+                </>
+              ) : (
+                <span>{t("Subscription quota unavailable", "订阅配额未上报")}</span>
+              )}
+            </>
+          }
+          title={active?.name}
+          value={active?.name ?? t("Not selected", "未选择")}
+        />
+        <KpiItem
+          label="Runtime"
+          note={
+            runtimeError ? (
+              <span className="kpi-error">{runtimeError}</span>
+            ) : (
+              <>
+                <span>
+                  {runtimeConnections?.connections.length ?? 0}{" "}
+                  {t("connections", "条连接")} · ↓{" "}
+                  {formatBytes(runtimeConnections?.downloadTotal ?? 0)} · ↑{" "}
+                  {formatBytes(runtimeConnections?.uploadTotal ?? 0)}
+                </span>
+                <span>
+                  TUN {config?.tun.enabled ? t("on", "开") : t("off", "关")} ·{" "}
+                  {runtimeHealth?.mode ?? t("mode unknown", "模式未知")}
+                </span>
+              </>
+            )
+          }
+          value={
+            runtimeLoading && !runtimeHealth ? (
+              <Spinner inline label={t("Loading", "加载中")} />
+            ) : runtimeHealth?.ready ? (
+              runtimeHealth.version ?? t("ready", "就绪")
+            ) : (
+              t("offline", "离线")
+            )
+          }
+        />
+      </KpiStrip>
 
-        <Card className="stat-card">
-          <span className="stat-label">Core</span>
-          <strong className="stat-value">
-            <Badge tone={coreTone(status.core.state)}>{status.core.state}</Badge>
-          </strong>
-          <span className="stat-note">
-            {status.core.kind}
-            {status.core.pid ? ` · pid ${status.core.pid}` : ""}
-          </span>
-          <span className="stat-note">{status.core.message || "—"}</span>
-          <span className="stat-note mono truncate">
-            {status.core.binary ?? "binary not resolved"} ·{" "}
-            {status.core.managed ? status.core.channel : "external"}
-          </span>
-        </Card>
-
-        <Card className="stat-card">
-          <span className="stat-label">Web</span>
-          <strong className="stat-value">{status.web.enabled ? "enabled" : "disabled"}</strong>
-          <span className="stat-note mono">{status.web.url}</span>
-          <span className="stat-note">
-            {config
-              ? `${config.network.mixed_port} mixed-port`
-              : t("Configuration not loaded", "配置未加载")}
-          </span>
-        </Card>
-
-        <Card className="stat-card">
-          <span className="stat-label">Active profile</span>
-          <strong className="stat-value">
-            {active?.name ?? t("Not selected", "未选择")}
-          </strong>
-          <span className="stat-note">
-            {status.profile_count} {t("profiles", "个 profile")}
-          </span>
-          <span className="stat-note">
-            {t("update:", "更新：")} {updateStatus ? updateStatus.state : t("unknown", "未知")}
-          </span>
-          <span className="stat-note">
-            {quota
-              ? t(
-                  "Subscription ↓ {down} · ↑ {up}{total}{expire}",
-                  "订阅 ↓ {down} · ↑ {up}{total}{expire}",
-                  {
-                    down: formatBytes(quota.download ?? 0),
-                    up: formatBytes(quota.upload ?? 0),
-                    total: quota.total ? ` / ${formatBytes(quota.total)}` : "",
-                    expire: quota.expire
-                      ? t(" · expires {date}", " · 到期 {date}", {
-                          date: formatDate(
-                            new Date(quota.expire * 1000).toISOString(),
-                          ),
-                        })
-                      : "",
-                  },
-                )
-              : t("Subscription quota unavailable", "订阅配额未上报")}
-          </span>
-        </Card>
-
-        <Card className="stat-card">
-          <span className="stat-label">Runtime</span>
-          <strong className="stat-value">
-            {runtimeHealth?.ready
-              ? runtimeHealth.version ?? t("ready", "就绪")
-              : t("offline", "离线")}
-          </strong>
-          <span className="stat-note">
-            {runtimeConnections?.connections.length ?? 0} {t("connections", "条连接")} · ↓{" "}
-            {formatBytes(runtimeConnections?.downloadTotal ?? 0)} · ↑{" "}
-            {formatBytes(runtimeConnections?.uploadTotal ?? 0)}
-          </span>
-          <span className="stat-note">
-            TUN {config?.tun.enabled ? t("on", "开") : t("off", "关")} ·{" "}
-            {runtimeHealth?.mode ?? t("mode unknown", "模式未知")}
-          </span>
-        </Card>
-      </div>
+      {runtimeError && (
+        <Banner
+          action={
+            <Button
+              onClick={() => void loadRuntime()}
+              size="sm"
+              variant="secondary"
+            >
+              {t("Retry", "重试")}
+            </Button>
+          }
+          title={t("Runtime metrics unavailable", "运行指标不可用")}
+          tone="warning"
+        >
+          {runtimeError}
+        </Banner>
+      )}
 
       <Card
         actions={
