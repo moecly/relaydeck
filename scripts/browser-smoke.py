@@ -11,6 +11,7 @@ import base64
 import http.server
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -151,6 +152,29 @@ class Marionette:
             [text, exact],
         )
 
+    def click_dialog_button(self, text: str, exact: bool = True):
+        return self.wait_script(
+            """
+            const wanted = arguments[0];
+            const exact = arguments[1];
+            const dialogs = Array.from(document.querySelectorAll("dialog[open]"))
+              .reverse();
+            for (const dialog of dialogs) {
+              const button = Array.from(dialog.querySelectorAll("button"))
+                .find((candidate) => {
+                  const value = candidate.textContent.trim();
+                  return exact ? value === wanted : value.includes(wanted);
+                });
+              if (button && !button.disabled) {
+                button.click();
+                return true;
+              }
+            }
+            return false;
+            """,
+            [text, exact],
+        )
+
     def wait_button_enabled(self, text: str, exact: bool = True, timeout: float = 15.0):
         try:
             return self.wait_script(
@@ -268,6 +292,32 @@ def json_api(url: str, token: str, method: str = "GET", body=None):
     )
     with urllib.request.urlopen(request, timeout=5) as response:
         return json.loads(response.read())
+
+
+def check_reduced_motion_css(web_dist: str) -> bool:
+    assets = sorted((Path(web_dist) / "assets").glob("*.css"))
+    if not assets:
+        return False
+    css = "\n".join(path.read_text(encoding="utf-8") for path in assets)
+    css = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
+    normalized = re.sub(r"\s+", "", css)
+    match = re.search(r"@media\(prefers-reduced-motion:reduce\)", normalized)
+    if not match:
+        return False
+    section = normalized[match.start() : match.start() + 2400]
+    return (
+        "0.01ms" not in normalized
+        and re.search(r"transition:all\b", normalized) is None
+        and ".motion-view-in" in section
+        and ".motion-dialog" in section
+        and (".live-dot:after" in section or ".live-dot::after" in section)
+        and ("[data-motion=pulse]" in section or '[data-motion="pulse"]' in section)
+        and "animation:none!important" in section
+        and "transform:none!important" in section
+        and "transition:none!important" in section
+        and "transition-property:background-color,border-color,color,opacity!important"
+        in section
+    )
 
 
 class FakeController:
@@ -596,6 +646,7 @@ def main():
     controller = FakeController()
     subscription_fixture = FakeSubscription()
     checks = []
+    checks.append(("reduced-motion-css", check_reduced_motion_css(args.web_dist)))
     run_id = os.getpid()
     try:
         controller.start()
@@ -689,6 +740,23 @@ def main():
         marionette.wait_text("Sign in")
         checks.append(
             (
+                "desktop-icon-targets",
+                marionette.script(
+                    """
+                    const buttons = Array.from(document.querySelectorAll(".icon-btn"))
+                      .filter((button) => button.getClientRects().length > 0);
+                    const small = buttons.filter((button) => {
+                      const rect = button.getBoundingClientRect();
+                      return rect.width < 24 || rect.height < 24;
+                    });
+                    return buttons.length > 0 && small.length === 0;
+                    """
+                )
+                is True,
+            )
+        )
+        checks.append(
+            (
                 "default-language",
                 marionette.script(
                     "return document.documentElement.lang === 'en';"
@@ -706,6 +774,31 @@ def main():
                 marionette.script(
                     "return document.documentElement.lang === 'zh-CN' && "
                     "localStorage.getItem('relaydeck.lang') === 'zh-CN';"
+                )
+                is True,
+            )
+        )
+        marionette.set_value("#login-password", "short")
+        marionette.click_text("登录", exact=True)
+        checks.append(
+            (
+                "login-validation-aria",
+                marionette.wait_script(
+                    """
+                    const input = document.getElementById("login-password");
+                    const describedBy = (input?.getAttribute("aria-describedby") || "")
+                      .split(" ")
+                      .filter(Boolean);
+                    const error = document.getElementById("login-password-error");
+                    return Boolean(input) &&
+                      input.getAttribute("aria-invalid") === "true" &&
+                      describedBy.includes("login-password-hint") &&
+                      describedBy.includes("login-password-error") &&
+                      Boolean(error) &&
+                      error.getAttribute("role") === "alert" &&
+                      error.textContent.trim().length > 0;
+                    """,
+                    timeout=5,
                 )
                 is True,
             )
@@ -761,6 +854,18 @@ def main():
                 and controller.connections == [],
             )
         )
+        checks.append(
+            (
+                "runtime-no-native-select",
+                marionette.script(
+                    """
+                    return document.querySelectorAll("select").length === 0 &&
+                      document.querySelectorAll('[role="combobox"]').length > 0;
+                    """
+                )
+                is True,
+            )
+        )
         marionette.click_text("整组测速", exact=True)
         marionette.wait_text("111 ms")
         marionette.wait_text("222 ms")
@@ -813,6 +918,42 @@ def main():
             time.sleep(0.15)
         if screenshot_dir:
             marionette.screenshot(screenshot_dir / "overview-dark.png")
+        marionette.script(
+            """
+            document.querySelector(".palette-toggle").click();
+            document.querySelector(".contrast-toggle").click();
+            """
+        )
+        time.sleep(0.15)
+        appearance_on = marionette.script(
+            """
+            const palette = document.querySelector(".palette-toggle");
+            const contrast = document.querySelector(".contrast-toggle");
+            return {
+              paletteAttr: document.documentElement.getAttribute("data-palette"),
+              contrastAttr: document.documentElement.getAttribute("data-contrast"),
+              paletteStored: localStorage.getItem("relaydeck.palette"),
+              contrastStored: localStorage.getItem("relaydeck.contrast"),
+              palettePressed: palette?.getAttribute("aria-pressed"),
+              contrastPressed: contrast?.getAttribute("aria-pressed"),
+              paletteLabel: palette?.getAttribute("aria-label"),
+              contrastLabel: contrast?.getAttribute("aria-label"),
+            };
+            """
+        )
+        checks.append(
+            (
+                "appearance-toggles",
+                appearance_on["paletteAttr"] == "colorblind"
+                and appearance_on["contrastAttr"] == "more"
+                and appearance_on["paletteStored"] == "colorblind"
+                and appearance_on["contrastStored"] == "more"
+                and appearance_on["palettePressed"] == "true"
+                and appearance_on["contrastPressed"] == "true"
+                and bool(appearance_on["paletteLabel"])
+                and bool(appearance_on["contrastLabel"]),
+            )
+        )
         marionette.navigate(f"http://127.0.0.1:{args.port}/")
         marionette.wait_text("运行概览")
         checks.append(("overview-onboarding", marionette.wait_text("首次启动")))
@@ -829,6 +970,54 @@ def main():
                     """
                 )
                 is True,
+            )
+        )
+        checks.append(
+            (
+                "appearance-persistence",
+                marionette.script(
+                    """
+                    const palette = document.querySelector(".palette-toggle");
+                    const contrast = document.querySelector(".contrast-toggle");
+                    return document.documentElement.getAttribute("data-palette") === "colorblind" &&
+                      document.documentElement.getAttribute("data-contrast") === "more" &&
+                      localStorage.getItem("relaydeck.palette") === "colorblind" &&
+                      localStorage.getItem("relaydeck.contrast") === "more" &&
+                      palette?.getAttribute("aria-pressed") === "true" &&
+                      contrast?.getAttribute("aria-pressed") === "true";
+                    """
+                )
+                is True,
+            )
+        )
+        marionette.script(
+            """
+            document.querySelector(".palette-toggle").click();
+            document.querySelector(".contrast-toggle").click();
+            """
+        )
+        time.sleep(0.15)
+        appearance_off = marionette.script(
+            """
+            return {
+              paletteAttr: document.documentElement.getAttribute("data-palette"),
+              contrastAttr: document.documentElement.getAttribute("data-contrast"),
+              paletteStored: localStorage.getItem("relaydeck.palette"),
+              contrastStored: localStorage.getItem("relaydeck.contrast"),
+              palettePressed: document.querySelector(".palette-toggle")?.getAttribute("aria-pressed"),
+              contrastPressed: document.querySelector(".contrast-toggle")?.getAttribute("aria-pressed"),
+            };
+            """
+        )
+        checks.append(
+            (
+                "appearance-toggle-off",
+                appearance_off["paletteAttr"] is None
+                and appearance_off["contrastAttr"] is None
+                and appearance_off["paletteStored"] == "default"
+                and appearance_off["contrastStored"] == "default"
+                and appearance_off["palettePressed"] == "false"
+                and appearance_off["contrastPressed"] == "false",
             )
         )
         marionette.script(
@@ -851,7 +1040,17 @@ def main():
                 is True,
             )
         )
-        marionette.click_text("导入订阅", exact=True)
+        marionette.wait_script(
+            """
+            const button = Array.from(document.querySelectorAll("button"))
+              .find((candidate) => candidate.textContent.trim() === "导入订阅");
+            if (!button) return false;
+            button.dataset.smokeImportTrigger = "true";
+            button.focus();
+            button.click();
+            return true;
+            """
+        )
         marionette.wait_text("先下载并校验，再创建并可选选中和应用")
         checks.append(
             (
@@ -867,8 +1066,19 @@ def main():
                 is True,
             )
         )
-        marionette.click_text("取消", exact=True)
-        time.sleep(0.2)
+        marionette.click_dialog_button("取消")
+        checks.append(
+            (
+                "modal-focus-return",
+                marionette.wait_script(
+                    """
+                    return document.activeElement?.dataset?.smokeImportTrigger === "true";
+                    """,
+                    timeout=5,
+                )
+                is True,
+            )
+        )
         time.sleep(0.2)
         if screenshot_dir:
             marionette.screenshot(screenshot_dir / "profiles-desktop.png")
@@ -898,9 +1108,14 @@ def main():
                 marionette.wait_script(
                     """
                     const dialog = document.querySelector("dialog[open]");
+                    const close = dialog?.querySelector(".icon-btn");
+                    const rect = close?.getBoundingClientRect();
                     return Boolean(dialog) &&
                       dialog.contains(document.activeElement) &&
-                      document.activeElement?.id === "profile-name";
+                      document.activeElement?.id === "profile-name" &&
+                      Boolean(rect) &&
+                      rect.width >= 24 &&
+                      rect.height >= 24;
                     """,
                     timeout=5,
                 )
@@ -1066,9 +1281,9 @@ def main():
         marionette.click_text("创建", exact=True)
         marionette.wait_text("创建失败")
         after_failure = len(json_api(config_url, token)["profiles"])
-        marionette.click_text("取消", exact=True)
+        marionette.click_dialog_button("取消")
         marionette.wait_text("放弃并关闭")
-        marionette.click_text("放弃并关闭", exact=True)
+        marionette.click_dialog_button("放弃并关闭")
         time.sleep(0.2)
         checks.append(
             (
@@ -1150,6 +1365,19 @@ def main():
                 is True,
             )
         )
+        checks.append(
+            (
+                "settings-groups",
+                marionette.script(
+                    """
+                    return document.querySelectorAll(".settings-group").length === 5 &&
+                      document.querySelectorAll(".settings-group .card").length === 0 &&
+                      document.querySelectorAll("select").length === 0;
+                    """
+                )
+                is True,
+            )
+        )
         mixed_port = 20000 + run_id % 20000
         marionette.wait_script(
             """
@@ -1177,7 +1405,25 @@ def main():
         marionette.wait_text("离开当前页面？")
         if screenshot_dir:
             marionette.screenshot(screenshot_dir / "dirty-guard-dialog.png")
-        marionette.click_text("取消", exact=True)
+        marionette.script(
+            """
+            const dialog = document.querySelector("dialog[open]");
+            if (dialog) {
+              dialog.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+            }
+            """
+        )
+        time.sleep(0.15)
+        checks.append(
+            (
+                "confirm-backdrop-stays-open",
+                marionette.script(
+                    'return Boolean(document.querySelector("dialog[open]"));'
+                )
+                is True,
+            )
+        )
+        marionette.click_dialog_button("取消")
         marionette.wait_text("运行设置")
         checks.append(
             (
@@ -1191,7 +1437,7 @@ def main():
         )
         marionette.click_text("概览")
         marionette.wait_text("离开当前页面？")
-        marionette.click_text("放弃并离开", exact=True)
+        marionette.click_dialog_button("放弃并离开")
         marionette.wait_text("运行概览")
         marionette.click_text("设置")
         marionette.wait_text("运行设置")
@@ -1216,7 +1462,7 @@ def main():
         )
 
         responsive_states = []
-        for width in (768, 900, 1024, 1180, 1440):
+        for width in (720, 768, 900, 1024, 1180, 1440):
             marionette.set_window_rect(width, 900)
             time.sleep(0.25)
             for label, title in (("overview", "运行概览"), ("settings", "运行设置")):
@@ -1237,6 +1483,13 @@ def main():
                       logoutVisible: Boolean(logout) && logout.getClientRects().length > 0,
                       navItems: document.querySelectorAll(".nav-item").length,
                       headings: document.querySelectorAll("h1").length,
+                      nativeSelects: document.querySelectorAll("select").length,
+                      iconSmall: Array.from(document.querySelectorAll(".icon-btn"))
+                        .filter((button) => button.getClientRects().length > 0)
+                        .filter((button) => {
+                          const rect = button.getBoundingClientRect();
+                          return rect.width < 24 || rect.height < 24;
+                        }).length,
                     };
                     """,
                     [width],
@@ -1252,6 +1505,8 @@ def main():
             and state["logoutVisible"]
             and state["navItems"] == 6
             and state["headings"] == 1
+            and state["nativeSelects"] == 0
+            and state["iconSmall"] == 0
             for state in responsive_states
         )
         if not responsive_ok:
@@ -1294,8 +1549,10 @@ def main():
             for label, nav_text, title in (
                 ("overview", "概览", "运行概览"),
                 ("profiles", "Profiles", "Profile 与订阅"),
+                ("runtime", "运行", "运行时工作台"),
                 ("rules", "规则", "规则编辑"),
                 ("settings", "设置", "运行设置"),
+                ("account", "账户", "账户与设备"),
             ):
                 marionette.wait_script(
                     """
@@ -1341,6 +1598,35 @@ def main():
                         logout.getClientRects().length > 0,
                       navItems: doc.querySelectorAll(".nav-item").length,
                       headings: doc.querySelectorAll("h1").length,
+                      nativeSelects: doc.querySelectorAll("select").length,
+                      touchOffenders: Array.from(
+                        doc.querySelectorAll(
+                          "button, input:not([type='hidden']), select, textarea, [role='combobox']"
+                        )
+                      ).filter((el) => {
+                        if (el.classList.contains("skip-link")) return false;
+                        if (el.closest("[hidden]")) return false;
+                        if (el.closest("dialog:not([open])")) return false;
+                        const style = win.getComputedStyle(el);
+                        if (style.display === "none" || style.visibility === "hidden") {
+                          return false;
+                        }
+                        if (el.getClientRects().length === 0) return false;
+                        const rect = el.getBoundingClientRect();
+                        return rect.width < 43.5 || rect.height < 43.5;
+                      }).map((el) => {
+                        const rect = el.getBoundingClientRect();
+                        return {
+                          tag: el.tagName,
+                          className: String(el.className).slice(0, 60),
+                          id: el.id,
+                          text: (el.textContent || el.getAttribute("aria-label") || "")
+                            .trim()
+                            .slice(0, 40),
+                          width: Number(rect.width.toFixed(1)),
+                          height: Number(rect.height.toFixed(1)),
+                        };
+                      }),
                     };
                     """,
                     [width],
@@ -1358,6 +1644,8 @@ def main():
             and state["logoutVisible"]
             and state["navItems"] == 6
             and state["headings"] == 1
+            and state["nativeSelects"] == 0
+            and not state["touchOffenders"]
             for state in narrow_states
         )
         if not narrow_ok:
@@ -1410,6 +1698,35 @@ def main():
               inputVisible: Boolean(input) && input.getClientRects().length > 0,
               themeVisible: Boolean(theme) && theme.getClientRects().length > 0,
               headings: doc.querySelectorAll("h1").length,
+              nativeSelects: doc.querySelectorAll("select").length,
+              touchOffenders: Array.from(
+                doc.querySelectorAll(
+                  "button, input:not([type='hidden']), select, textarea, [role='combobox']"
+                )
+              ).filter((el) => {
+                if (el.classList.contains("skip-link")) return false;
+                if (el.closest("[hidden]")) return false;
+                if (el.closest("dialog:not([open])")) return false;
+                const style = win.getComputedStyle(el);
+                if (style.display === "none" || style.visibility === "hidden") {
+                  return false;
+                }
+                if (el.getClientRects().length === 0) return false;
+                const rect = el.getBoundingClientRect();
+                return rect.width < 43.5 || rect.height < 43.5;
+              }).map((el) => {
+                const rect = el.getBoundingClientRect();
+                return {
+                  tag: el.tagName,
+                  className: String(el.className).slice(0, 60),
+                  id: el.id,
+                  text: (el.textContent || el.getAttribute("aria-label") || "")
+                    .trim()
+                    .slice(0, 40),
+                  width: Number(rect.width.toFixed(1)),
+                  height: Number(rect.height.toFixed(1)),
+                };
+              }),
             };
             """
         )
@@ -1419,6 +1736,8 @@ def main():
             and narrow_login_state["inputVisible"]
             and narrow_login_state["themeVisible"]
             and narrow_login_state["headings"] == 1
+            and narrow_login_state["nativeSelects"] == 0
+            and not narrow_login_state["touchOffenders"]
         )
         if not narrow_login_ok:
             print(
