@@ -265,6 +265,7 @@ fn apply_dns(config: &mut Mapping, app: &AppConfig) -> Result<()> {
         if app.tun.enabled {
             apply_tun_dns_fallback(config, app);
         }
+        ensure_proxy_server_nameserver(config, app);
         return Ok(());
     }
 
@@ -406,6 +407,103 @@ fn apply_tun_dns_fallback(config: &mut Mapping, app: &AppConfig) {
     }
     ensure_fake_ip_range6(&mut dns, app.network.ipv6);
     config.insert(Value::String("dns".into()), Value::Mapping(dns));
+}
+
+fn ensure_proxy_server_nameserver(config: &mut Mapping, app: &AppConfig) {
+    let Some(Value::Mapping(dns)) = config.get_mut(Value::String("dns".into())) else {
+        return;
+    };
+    if !dns
+        .get(Value::String("enable".into()))
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        return;
+    }
+    let has_explicit_proxy_nameserver = dns
+        .get(Value::String("proxy-server-nameserver".into()))
+        .and_then(Value::as_sequence)
+        .is_some_and(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .any(|value| !value.trim().is_empty())
+        });
+    if has_explicit_proxy_nameserver {
+        return;
+    }
+
+    let ipv6 = dns
+        .get(Value::String("ipv6".into()))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let explicit = normalized_nameservers(&app.dns.proxy_server_nameserver, false, false);
+    let candidates = non_empty(explicit)
+        .or_else(|| {
+            let values = dns
+                .get(Value::String("default-nameserver".into()))
+                .and_then(Value::as_sequence)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            non_empty(normalized_nameservers(&values, true, !ipv6))
+        })
+        .or_else(|| {
+            non_empty(normalized_nameservers(
+                &app.dns.default_nameserver,
+                true,
+                !ipv6,
+            ))
+        });
+    let Some(candidates) = candidates else {
+        return;
+    };
+    insert(dns, "proxy-server-nameserver", string_sequence(&candidates));
+}
+
+fn normalized_nameservers(values: &[String], skip_system: bool, skip_ipv6: bool) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut servers = Vec::new();
+    for value in values {
+        let value = value.trim();
+        if value.is_empty()
+            || (skip_system && is_system_nameserver(value))
+            || (skip_ipv6 && is_ipv6_nameserver(value))
+        {
+            continue;
+        }
+        if seen.insert(value.to_string()) {
+            servers.push(value.to_string());
+        }
+    }
+    servers
+}
+
+fn non_empty(servers: Vec<String>) -> Option<Vec<String>> {
+    (!servers.is_empty()).then_some(servers)
+}
+
+fn is_system_nameserver(value: &str) -> bool {
+    matches!(
+        value.to_ascii_lowercase().as_str(),
+        "system" | "system://" | "dhcp://system"
+    )
+}
+
+fn is_ipv6_nameserver(value: &str) -> bool {
+    let host = value.split_once("://").map_or(value, |(_, rest)| rest);
+    let host = host.split(['/', '?', '#']).next().unwrap_or(host);
+    let host = host.rsplit_once('@').map_or(host, |(_, host)| host);
+    let host = host
+        .strip_prefix('[')
+        .and_then(|rest| rest.split_once(']').map(|(host, _)| host))
+        .unwrap_or(host);
+    host.parse::<std::net::Ipv6Addr>().is_ok()
 }
 
 fn ensure_fake_ip_range6(dns: &mut Mapping, ipv6: bool) {
@@ -1025,6 +1123,14 @@ mod tests {
             Value::String("fdfe:dcba:9876::1/64".into())
         );
         assert_eq!(dns["nameserver"][0], Value::String("9.9.9.9".into()));
+        assert_eq!(
+            dns["proxy-server-nameserver"],
+            Value::Sequence(vec![
+                Value::String("223.6.6.6".into()),
+                Value::String("8.8.8.8".into()),
+                Value::String("2001:4860:4860::8888".into()),
+            ])
+        );
     }
 
     #[test]
@@ -1062,6 +1168,13 @@ mod tests {
                 .expect("dns mapping")
                 .contains_key("fake-ip-range6")
         );
+        assert_eq!(
+            value["dns"]["proxy-server-nameserver"],
+            Value::Sequence(vec![
+                Value::String("223.6.6.6".into()),
+                Value::String("8.8.8.8".into()),
+            ])
+        );
     }
 
     #[test]
@@ -1070,18 +1183,109 @@ mod tests {
         let rendered = render_from_parts(
             &app,
             &profile(),
-            "proxies: []\ndns:\n  enable: true\n  nameserver: [9.9.9.9]\ngeodata-mode: false\n",
+            "proxies: []\ndns:\n  enable: false\n  default-nameserver: [223.5.5.5]\n  nameserver: [9.9.9.9]\ngeodata-mode: false\n",
             "",
             "",
         )
         .expect("render succeeds");
         let value: Value = serde_yaml_ng::from_str(&rendered.yaml).expect("valid yaml");
-        assert_eq!(value["dns"]["enable"], Value::Bool(true));
+        assert_eq!(value["dns"]["enable"], Value::Bool(false));
         assert_eq!(
             value["dns"]["nameserver"][0],
             Value::String("9.9.9.9".into())
         );
+        assert!(
+            !value["dns"]
+                .as_mapping()
+                .expect("dns mapping")
+                .contains_key("proxy-server-nameserver")
+        );
         assert_eq!(value["geodata-mode"], Value::Bool(false));
+    }
+
+    #[test]
+    fn enabled_profile_dns_gets_proxy_server_nameserver_from_profile_defaults() {
+        let mut app = AppConfig::default();
+        app.tun.enabled = true;
+        app.network.ipv6 = false;
+        app.dns.default_nameserver = vec!["8.8.8.8".into()];
+        let rendered = render_from_parts(
+            &app,
+            &profile(),
+            "proxies: []\ndns:\n  enable: true\n  ipv6: false\n  default-nameserver: [223.5.5.5, 119.29.29.29]\n  enhanced-mode: fake-ip\n  nameserver: [https://doh.pub/dns-query]\n  fallback: [https://doh.dns.sb/dns-query]\n  fallback-filter:\n    geoip: true\n    geoip-code: CN\n",
+            "",
+            "",
+        )
+        .expect("render succeeds");
+        let value: Value = serde_yaml_ng::from_str(&rendered.yaml).expect("valid yaml");
+        let dns = &value["dns"];
+        assert_eq!(dns["enable"], Value::Bool(true));
+        assert_eq!(
+            dns["fallback"][0],
+            Value::String("https://doh.dns.sb/dns-query".into())
+        );
+        assert_eq!(
+            dns["proxy-server-nameserver"],
+            Value::Sequence(vec![
+                Value::String("223.5.5.5".into()),
+                Value::String("119.29.29.29".into()),
+            ])
+        );
+    }
+
+    #[test]
+    fn enabled_profile_dns_uses_app_defaults_without_tun() {
+        let app = AppConfig::default();
+        let rendered = render_from_parts(
+            &app,
+            &profile(),
+            "proxies: []\ndns:\n  enable: true\n  ipv6: false\n  nameserver: [https://doh.pub/dns-query]\n",
+            "",
+            "",
+        )
+        .expect("render succeeds");
+        let value: Value = serde_yaml_ng::from_str(&rendered.yaml).expect("valid yaml");
+        assert_eq!(
+            value["dns"]["proxy-server-nameserver"],
+            Value::Sequence(vec![
+                Value::String("223.6.6.6".into()),
+                Value::String("8.8.8.8".into()),
+            ])
+        );
+    }
+
+    #[test]
+    fn explicit_proxy_server_nameserver_is_preserved() {
+        let mut app = AppConfig::default();
+        app.dns.proxy_server_nameserver = vec!["9.9.9.9".into()];
+
+        let profile_explicit = render_from_parts(
+            &app,
+            &profile(),
+            "proxies: []\ndns:\n  enable: true\n  default-nameserver: [223.5.5.5]\n  proxy-server-nameserver: [1.1.1.1]\n  nameserver: [https://doh.pub/dns-query]\n",
+            "",
+            "",
+        )
+        .expect("render succeeds");
+        let value: Value = serde_yaml_ng::from_str(&profile_explicit.yaml).expect("valid yaml");
+        assert_eq!(
+            value["dns"]["proxy-server-nameserver"],
+            Value::Sequence(vec![Value::String("1.1.1.1".into())])
+        );
+
+        let app_explicit = render_from_parts(
+            &app,
+            &profile(),
+            "proxies: []\ndns:\n  enable: true\n  default-nameserver: [223.5.5.5]\n  nameserver: [https://doh.pub/dns-query]\n",
+            "",
+            "",
+        )
+        .expect("render succeeds");
+        let value: Value = serde_yaml_ng::from_str(&app_explicit.yaml).expect("valid yaml");
+        assert_eq!(
+            value["dns"]["proxy-server-nameserver"],
+            Value::Sequence(vec![Value::String("9.9.9.9".into())])
+        );
     }
 
     #[test]
