@@ -340,6 +340,10 @@ def check_reduced_motion_css(web_dist: str) -> bool:
     )
 
 
+def zero_letter_spacing(value) -> bool:
+    return value in ("0", "0px", "normal")
+
+
 class FakeController:
     """Small mihomo external-controller fixture for runtime WebUI checks."""
 
@@ -922,17 +926,309 @@ def main():
             marionette.screenshot(screenshot_dir / "overview-desktop.png")
         checks.append(("password-login", True))
 
+        density = marionette.script(
+            """
+            const root = document.documentElement;
+            const rootStyle = getComputedStyle(root);
+            const pick = (selector) => document.querySelector(selector);
+            const rect = (element) => {
+              if (!element) return null;
+              const box = element.getBoundingClientRect();
+              return { width: box.width, height: box.height };
+            };
+            const style = (selector) => {
+              const element = pick(selector);
+              return element ? getComputedStyle(element) : null;
+            };
+            const kpis = Array.from(
+              document.querySelectorAll('.kpi-strip[data-count="5"] > .kpi')
+            );
+            const strip = pick('.kpi-strip[data-count="5"]');
+            const defaultBtn = pick(".btn:not(.btn-sm)");
+            const smallBtn = pick(".btn.btn-sm");
+            const eyebrow = style(".eyebrow");
+            const kpiLabel = style(".kpi-label");
+            const pageDescription = style(".page-description");
+            return {
+              lang: root.lang,
+              tokens: {
+                textMd: rootStyle.getPropertyValue("--text-md").trim(),
+                contentMax: rootStyle.getPropertyValue("--content-max").trim(),
+                panelPad: rootStyle.getPropertyValue("--panel-pad").trim(),
+                pagePadBlock: rootStyle.getPropertyValue("--page-pad-block").trim(),
+                rowDefault: rootStyle.getPropertyValue("--row-default").trim(),
+                kpiMinHeight: rootStyle.getPropertyValue("--kpi-min-height").trim(),
+              },
+              bodyFontSize: getComputedStyle(document.body).fontSize,
+              btn: defaultBtn ? {
+                fontSize: getComputedStyle(defaultBtn).fontSize,
+                height: rect(defaultBtn)?.height ?? 0,
+              } : null,
+              btnSmall: smallBtn ? {
+                fontSize: getComputedStyle(smallBtn).fontSize,
+                height: rect(smallBtn)?.height ?? 0,
+              } : null,
+              nav: style(".nav-item") ? {
+                fontSize: style(".nav-item").fontSize,
+                height: rect(pick(".nav-item"))?.height ?? 0,
+              } : null,
+              cardTitle: style(".card h2")?.fontSize ?? null,
+              pageTitle: style(".page-header h1")?.fontSize ?? null,
+              eyebrow: eyebrow ? {
+                fontSize: eyebrow.fontSize,
+                textTransform: eyebrow.textTransform,
+                letterSpacing: eyebrow.letterSpacing,
+              } : null,
+              pageDescription: pageDescription ? {
+                fontSize: pageDescription.fontSize,
+                lineHeight: pageDescription.lineHeight,
+              } : null,
+              kpiLabel: kpiLabel ? {
+                fontSize: kpiLabel.fontSize,
+                textTransform: kpiLabel.textTransform,
+                letterSpacing: kpiLabel.letterSpacing,
+              } : null,
+              kpiValue: style(".kpi-value")?.fontSize ?? null,
+              kpiNote: style(".kpi-note")?.fontSize ?? null,
+              topbar: rect(pick(".topbar")),
+              sidebar: rect(pick(".sidebar")),
+              stripDataCount: strip?.dataset.count ?? null,
+              kpiBoxes: kpis.map((element) => ({
+                top: element.offsetTop,
+                left: element.offsetLeft,
+                width: element.offsetWidth,
+                height: element.offsetHeight,
+              })),
+            };
+            """
+        )
+        kpi_boxes = density["kpiBoxes"]
+        density_ok = (
+            density["lang"].startswith("zh")
+            and density["tokens"]
+            == {
+                "textMd": "15px",
+                "contentMax": "1440px",
+                "panelPad": "14px",
+                "pagePadBlock": "16px",
+                "rowDefault": "42px",
+                "kpiMinHeight": "80px",
+            }
+            and density["bodyFontSize"] == "15px"
+            and density["btn"] is not None
+            and density["btn"]["fontSize"] == "14px"
+            and abs(density["btn"]["height"] - 30) <= 0.5
+            and density["btnSmall"] is not None
+            and density["btnSmall"]["fontSize"] == "12px"
+            and abs(density["btnSmall"]["height"] - 27) <= 0.5
+            and density["nav"] is not None
+            and density["nav"]["fontSize"] == "14px"
+            and abs(density["nav"]["height"] - 30) <= 0.5
+            and density["cardTitle"] == "16px"
+            and density["pageTitle"] == "22px"
+            and density["eyebrow"] is not None
+            and density["eyebrow"]["fontSize"] == "12px"
+            and density["kpiLabel"] is not None
+            and density["kpiLabel"]["fontSize"] == "12px"
+            and density["kpiValue"] == "22px"
+            and density["kpiNote"] == "12px"
+            and density["topbar"] is not None
+            and abs(density["topbar"]["height"] - 46) <= 0.5
+            and density["sidebar"] is not None
+            and abs(density["sidebar"]["width"] - 216) <= 0.5
+            and density["stripDataCount"] == "5"
+            and len(kpi_boxes) == 5
+            and all(
+                box["width"] >= 200 and box["height"] >= 80 for box in kpi_boxes
+            )
+            and max(box["top"] for box in kpi_boxes)
+            - min(box["top"] for box in kpi_boxes)
+            <= 1
+        )
+        if not density_ok:
+            print(
+                f"density debug: {json.dumps(density, ensure_ascii=False)}",
+                file=sys.stderr,
+            )
+        checks.append(("density-baseline", density_ok))
+
+        cjk_ok = False
+        if (
+            density["lang"].startswith("zh")
+            and density["eyebrow"]
+            and density["kpiLabel"]
+            and density["pageDescription"]
+        ):
+            page_font = float(
+                density["pageDescription"]["fontSize"].removesuffix("px")
+            )
+            page_line = float(
+                density["pageDescription"]["lineHeight"].removesuffix("px")
+            )
+            cjk_ok = (
+                density["eyebrow"]["textTransform"] == "none"
+                and zero_letter_spacing(density["eyebrow"]["letterSpacing"])
+                and density["kpiLabel"]["textTransform"] == "none"
+                and zero_letter_spacing(density["kpiLabel"]["letterSpacing"])
+                and page_font > 0
+                and 1.6 <= page_line / page_font <= 1.8
+            )
+        checks.append(("cjk-label-typography", cjk_ok))
+
+        marionette.script(
+            """
+            const existing = document.getElementById("wide-preview");
+            if (existing) existing.remove();
+            const frame = document.createElement("iframe");
+            frame.id = "wide-preview";
+            frame.src = "/";
+            frame.style.cssText =
+              "position:fixed;left:-10000px;top:0;width:1920px;height:1080px;border:0;";
+            document.body.appendChild(frame);
+            """
+        )
+        marionette.wait_script(
+            """
+            const frame = document.getElementById("wide-preview");
+            const doc = frame?.contentDocument;
+            return Boolean(doc) &&
+              doc.body.innerText.includes("运行概览") &&
+              doc.querySelectorAll('.kpi-strip[data-count="5"] > .kpi').length === 5;
+            """,
+            timeout=15,
+        )
+        time.sleep(0.3)
+        wide_state = marionette.script(
+            """
+            const frame = document.getElementById("wide-preview");
+            const doc = frame.contentDocument;
+            const win = frame.contentWindow;
+            const workspace = doc.querySelector(".workspace");
+            const main = doc.querySelector(".main");
+            const cells = Array.from(
+              doc.querySelectorAll('.kpi-strip[data-count="5"] > .kpi')
+            );
+            const mainRect = main.getBoundingClientRect();
+            const workspaceRect = workspace.getBoundingClientRect();
+            return {
+              innerWidth: win.innerWidth,
+              innerHeight: win.innerHeight,
+              ratio: workspaceRect.width > 0
+                ? mainRect.width / workspaceRect.width
+                : 0,
+              overflow: Math.max(
+                doc.documentElement.scrollWidth,
+                doc.body.scrollWidth
+              ) > win.innerWidth + 1,
+              maxWidth: win.getComputedStyle(main).maxWidth,
+              kpiBoxes: cells.map((cell) => ({
+                top: cell.offsetTop,
+                width: cell.offsetWidth,
+              })),
+            };
+            """
+        )
+        wide_boxes = wide_state["kpiBoxes"]
+        wide_ok = (
+            abs(wide_state["innerWidth"] - 1920) <= 1
+            and abs(wide_state["innerHeight"] - 1080) <= 1
+            and wide_state["ratio"] >= 0.80
+            and not wide_state["overflow"]
+            and wide_state["maxWidth"] == "1440px"
+            and len(wide_boxes) == 5
+            and all(box["width"] >= 200 for box in wide_boxes)
+            and max(box["top"] for box in wide_boxes)
+            - min(box["top"] for box in wide_boxes)
+            <= 1
+        )
+        if not wide_ok:
+            print(
+                f"wide debug: {json.dumps(wide_state, ensure_ascii=False)}",
+                file=sys.stderr,
+            )
+        checks.append(("wide-1920-layout", wide_ok))
+        marionette.script(
+            'document.getElementById("wide-preview")?.remove();'
+        )
+
         marionette.click_text("启动", exact=True)
+        marionette.wait_button_enabled("重载配置")
         marionette.wait_text("running")
         marionette.click_text("重载配置", exact=True)
         marionette.wait_text("内核已重载")
+        marionette.wait_button_enabled("停止")
         marionette.click_text("停止", exact=True)
         marionette.wait_text("stopped")
+        marionette.wait_button_enabled("启动")
         checks.append(("core-lifecycle", True))
 
         marionette.click_text("运行")
         marionette.wait_text("离线预览")
+        marionette.wait_script(
+            """
+            return document.querySelectorAll(
+              ".btn:disabled, .icon-btn:disabled, .chip:disabled, .chip-delay:disabled"
+            ).length > 0;
+            """,
+            timeout=10,
+        )
         checks.append(("runtime-offline-preview", True))
+        marionette.script(
+            'document.querySelector(".contrast-toggle").click();'
+        )
+        time.sleep(0.15)
+        contrast_disabled = marionette.script(
+            """
+            const root = document.documentElement;
+            const disabled = Array.from(
+              document.querySelectorAll(
+                ".btn:disabled, .icon-btn:disabled, .chip:disabled, .chip-delay:disabled"
+              )
+            ).filter((element) => element.getClientRects().length > 0);
+            return {
+              contrast: root.getAttribute("data-contrast"),
+              textDisabled: getComputedStyle(root)
+                .getPropertyValue("--text-disabled")
+                .trim(),
+              count: disabled.length,
+              details: disabled.map((element) => {
+                const style = getComputedStyle(element);
+                return {
+                  className: String(element.className),
+                  opacity: style.opacity,
+                  color: style.color,
+                  background: style.backgroundColor,
+                };
+              }),
+            };
+            """
+        )
+        marionette.script(
+            'document.querySelector(".contrast-toggle").click();'
+        )
+        time.sleep(0.15)
+        contrast_off = marionette.script(
+            'return document.documentElement.getAttribute("data-contrast");'
+        )
+        high_contrast_ok = (
+            contrast_disabled["contrast"] == "more"
+            and contrast_disabled["count"] > 0
+            and contrast_disabled["textDisabled"] in ("#5c5c66", "#a8a8b2")
+            and all(
+                item["opacity"] == "1"
+                and item["color"] != "rgba(0, 0, 0, 0)"
+                and item["background"] != "rgba(0, 0, 0, 0)"
+                for item in contrast_disabled["details"]
+            )
+            and contrast_off is None
+        )
+        if not high_contrast_ok:
+            print(
+                "high contrast debug: "
+                + json.dumps(contrast_disabled, ensure_ascii=False),
+                file=sys.stderr,
+            )
+        checks.append(("high-contrast-disabled", high_contrast_ok))
         marionette.click_text("概览")
         marionette.wait_text("运行概览")
 
@@ -949,6 +1245,59 @@ def main():
         marionette.wait_text("运行时工作台")
         marionette.wait_text("控制器 就绪")
         marionette.wait_text("example.org")
+        runtime_density = marionette.script(
+            """
+            const pick = (selector) => document.querySelector(selector);
+            const style = (selector) => {
+              const element = pick(selector);
+              return element ? getComputedStyle(element) : null;
+            };
+            const input = style('input[aria-label="搜索连接"]');
+            const select = style(".select-trigger");
+            const table = style(".data-table");
+            const header = style(".data-table th");
+            const chineseKpi = Array.from(document.querySelectorAll(".kpi-label"))
+              .find((element) => element.textContent.trim() === "连接");
+            const chineseKpiStyle = chineseKpi
+              ? getComputedStyle(chineseKpi)
+              : null;
+            return {
+              input: input?.fontSize ?? null,
+              select: select?.fontSize ?? null,
+              table: table?.fontSize ?? null,
+              header: header ? {
+                fontSize: header.fontSize,
+                textTransform: header.textTransform,
+                letterSpacing: header.letterSpacing,
+              } : null,
+              chineseKpi: chineseKpiStyle ? {
+                textTransform: chineseKpiStyle.textTransform,
+                letterSpacing: chineseKpiStyle.letterSpacing,
+              } : null,
+            };
+            """
+        )
+        runtime_density_ok = (
+            runtime_density["input"] == "14px"
+            and runtime_density["select"] == "14px"
+            and runtime_density["table"] == "14px"
+            and runtime_density["header"] is not None
+            and runtime_density["header"]["fontSize"] == "12px"
+            and runtime_density["header"]["textTransform"] == "none"
+            and zero_letter_spacing(runtime_density["header"]["letterSpacing"])
+            and runtime_density["chineseKpi"] is not None
+            and runtime_density["chineseKpi"]["textTransform"] == "none"
+            and zero_letter_spacing(
+                runtime_density["chineseKpi"]["letterSpacing"]
+            )
+        )
+        if not runtime_density_ok:
+            print(
+                "runtime density debug: "
+                + json.dumps(runtime_density, ensure_ascii=False),
+                file=sys.stderr,
+            )
+        checks.append(("runtime-density", runtime_density_ok))
         marionette.set_value('input[aria-label="搜索连接"]', "no-such-host-smoke")
         marionette.wait_text("没有匹配的连接")
         runtime_search_cleared = marionette.script(
@@ -993,6 +1342,45 @@ def main():
         )
         marionette.wait_text("没有活动连接")
         checks.append(("runtime-kpi-value-flash", runtime_value_flash is True))
+        runtime_empty_state = marionette.script(
+            """
+            const empty = Array.from(document.querySelectorAll(".empty-state"))
+              .find((element) => element.textContent.includes("没有活动连接"));
+            if (!empty) return null;
+            const rect = empty.getBoundingClientRect();
+            const paragraph = empty.querySelector("p");
+            const paragraphStyle = paragraph ? getComputedStyle(paragraph) : null;
+            return {
+              height: rect.height,
+              paragraphFontSize: paragraphStyle?.fontSize ?? null,
+              paragraphLineHeight: paragraphStyle?.lineHeight ?? null,
+            };
+            """
+        )
+        empty_compact_ok = (
+            runtime_empty_state is not None
+            and runtime_empty_state["height"] <= 160
+        )
+        if not empty_compact_ok:
+            print(
+                "empty state debug: "
+                + json.dumps(runtime_empty_state, ensure_ascii=False),
+                file=sys.stderr,
+            )
+        checks.append(("runtime-empty-state-compact", empty_compact_ok))
+        paragraph_ratio_ok = False
+        if runtime_empty_state and runtime_empty_state["paragraphFontSize"]:
+            paragraph_font = float(
+                runtime_empty_state["paragraphFontSize"].removesuffix("px")
+            )
+            paragraph_line = float(
+                runtime_empty_state["paragraphLineHeight"].removesuffix("px")
+            )
+            paragraph_ratio_ok = (
+                paragraph_font > 0
+                and 1.6 <= paragraph_line / paragraph_font <= 1.8
+            )
+        checks.append(("cjk-paragraph-line-height", paragraph_ratio_ok))
         checks.append(
             (
                 "runtime-page",
@@ -1694,6 +2082,7 @@ def main():
         )
 
         responsive_states = []
+        kpi_layouts = {}
         for width in (720, 768, 900, 1024, 1180, 1440):
             marionette.set_window_rect(width, 900)
             time.sleep(0.25)
@@ -1727,6 +2116,23 @@ def main():
                     [width],
                 )
                 responsive_states.append({"page": label, **state})
+                if label == "overview" and width in (1180, 1440):
+                    kpi_layouts[width] = marionette.script(
+                        """
+                        const strip = document.querySelector(
+                          '.kpi-strip[data-count="5"]'
+                        );
+                        if (!strip) return null;
+                        return Array.from(strip.children)
+                          .filter((element) => element.classList.contains("kpi"))
+                          .map((element) => ({
+                            top: element.offsetTop,
+                            left: element.offsetLeft,
+                            width: element.offsetWidth,
+                            height: element.offsetHeight,
+                          }));
+                        """
+                    )
                 if screenshot_dir and width in (768, 900):
                     marionette.screenshot(
                         screenshot_dir / f"{label}-{width}.png"
@@ -1747,6 +2153,47 @@ def main():
                 file=sys.stderr,
             )
         checks.append(("responsive-matrix", responsive_ok))
+
+        five_1440 = kpi_layouts.get(1440) or []
+        five_1440_ok = (
+            len(five_1440) == 5
+            and all(
+                box["width"] >= 200 and box["height"] >= 80
+                for box in five_1440
+            )
+            and max(box["top"] for box in five_1440)
+            - min(box["top"] for box in five_1440)
+            <= 1
+        )
+        if not five_1440_ok:
+            print(
+                f"kpi 1440 debug: {json.dumps(five_1440, ensure_ascii=False)}",
+                file=sys.stderr,
+            )
+        checks.append(("kpi-strip-five-columns-1440", five_1440_ok))
+
+        three_two_1180 = kpi_layouts.get(1180) or []
+        three_two_1180_ok = False
+        if len(three_two_1180) == 5:
+            row_one = three_two_1180[:3]
+            row_two = three_two_1180[3:]
+            three_two_1180_ok = (
+                max(box["top"] for box in row_one)
+                - min(box["top"] for box in row_one)
+                <= 1
+                and max(box["top"] for box in row_two)
+                - min(box["top"] for box in row_two)
+                <= 1
+                and row_two[0]["top"] > row_one[0]["top"]
+                and all(box["width"] >= 200 for box in three_two_1180)
+            )
+        if not three_two_1180_ok:
+            print(
+                "kpi 1180 debug: "
+                + json.dumps(three_two_1180, ensure_ascii=False),
+                file=sys.stderr,
+            )
+        checks.append(("kpi-strip-three-two-1180", three_two_1180_ok))
 
         marionette.script(
             """
@@ -1769,6 +2216,7 @@ def main():
             """
         )
         narrow_states = []
+        narrow_kpi_layouts = {}
         for width in (320, 390, 420, 560, 680):
             marionette.script(
                 """
@@ -1864,6 +2312,24 @@ def main():
                     [width],
                 )
                 narrow_states.append({"page": label, **state})
+                if label == "overview" and width in (320, 420, 560, 680):
+                    narrow_kpi_layouts[width] = marionette.script(
+                        """
+                        const frame = document.getElementById("responsive-preview");
+                        const doc = frame.contentDocument;
+                        const strip = doc.querySelector(
+                          '.kpi-strip[data-count="5"]'
+                        );
+                        if (!strip) return null;
+                        return Array.from(strip.children)
+                          .filter((element) => element.classList.contains("kpi"))
+                          .map((element) => ({
+                            top: element.offsetTop,
+                            left: element.offsetLeft,
+                            width: element.offsetWidth,
+                          }));
+                        """
+                    )
                 if screenshot_dir and (
                     width == 320 or (width == 390 and label == "settings")
                 ):
@@ -1886,6 +2352,165 @@ def main():
                 file=sys.stderr,
             )
         checks.append(("narrow-viewport-matrix", narrow_ok))
+
+        narrow_kpi_ok = True
+        for width in (320, 420):
+            boxes = narrow_kpi_layouts.get(width) or []
+            narrow_kpi_ok = narrow_kpi_ok and (
+                len(boxes) == 5
+                and len({box["top"] for box in boxes}) == 5
+                and all(box["width"] >= 200 for box in boxes)
+            )
+        for width in (560, 680):
+            boxes = narrow_kpi_layouts.get(width) or []
+            narrow_kpi_ok = narrow_kpi_ok and (
+                len(boxes) == 5
+                and abs(boxes[0]["top"] - boxes[1]["top"]) <= 1
+                and boxes[0]["left"] != boxes[1]["left"]
+                and len({box["left"] for box in boxes}) <= 2
+                and all(box["width"] >= 200 for box in boxes)
+            )
+        if not narrow_kpi_ok:
+            print(
+                "narrow kpi debug: "
+                + json.dumps(narrow_kpi_layouts, ensure_ascii=False),
+                file=sys.stderr,
+            )
+        checks.append(("narrow-kpi-layouts", narrow_kpi_ok))
+
+        marionette.script(
+            """
+            const frame = document.getElementById("responsive-preview");
+            frame.style.width = "320px";
+            """
+        )
+        time.sleep(0.2)
+        marionette.wait_script(
+            """
+            const frame = document.getElementById("responsive-preview");
+            const doc = frame?.contentDocument;
+            if (!doc) return false;
+            const button = Array.from(doc.querySelectorAll(".nav-item"))
+              .find((candidate) => candidate.textContent.includes("Profiles"));
+            if (!button) return false;
+            button.click();
+            return true;
+            """
+        )
+        marionette.wait_script(
+            """
+            const frame = document.getElementById("responsive-preview");
+            return Boolean(
+              frame?.contentDocument?.body?.innerText.includes("Profile 与订阅")
+            );
+            """,
+            timeout=10,
+        )
+        marionette.wait_script(
+            """
+            const frame = document.getElementById("responsive-preview");
+            const doc = frame?.contentDocument;
+            const button = Array.from(doc?.querySelectorAll("button") ?? [])
+              .find((candidate) => candidate.textContent.trim() === "新建 profile");
+            if (!button) return false;
+            button.click();
+            return true;
+            """
+        )
+        marionette.wait_script(
+            """
+            const frame = document.getElementById("responsive-preview");
+            return Boolean(
+              frame?.contentDocument?.querySelector("dialog[open]")?.innerText
+                .includes("订阅 URL")
+            );
+            """,
+            timeout=10,
+        )
+        time.sleep(0.35)
+        sheet_state = marionette.script(
+            """
+            const frame = document.getElementById("responsive-preview");
+            const doc = frame.contentDocument;
+            const win = frame.contentWindow;
+            const dialog = doc.querySelector("dialog[open]");
+            if (!dialog) return null;
+            const rect = dialog.getBoundingClientRect();
+            const style = win.getComputedStyle(dialog);
+            const cancel = Array.from(dialog.querySelectorAll("button"))
+              .find((candidate) => candidate.textContent.trim() === "取消");
+            const close = dialog.querySelector(".icon-btn");
+            return {
+              position: style.position,
+              innerWidth: win.innerWidth,
+              innerHeight: win.innerHeight,
+              left: rect.left,
+              right: rect.right,
+              bottom: rect.bottom,
+              width: rect.width,
+              cancelVisible: Boolean(cancel) &&
+                cancel.getClientRects().length > 0,
+              closeVisible: Boolean(close) && close.getClientRects().length > 0,
+            };
+            """
+        )
+        sheet_ok = (
+            sheet_state is not None
+            and sheet_state["position"] == "fixed"
+            and abs(sheet_state["innerWidth"] - 320) <= 1
+            and sheet_state["left"] >= -1
+            and sheet_state["right"] <= sheet_state["innerWidth"] + 1
+            and sheet_state["width"] >= sheet_state["innerWidth"] - 1
+            and abs(sheet_state["bottom"] - sheet_state["innerHeight"]) <= 1
+            and sheet_state["cancelVisible"]
+            and sheet_state["closeVisible"]
+        )
+        if not sheet_ok:
+            print(
+                f"mobile sheet debug: {json.dumps(sheet_state, ensure_ascii=False)}",
+                file=sys.stderr,
+            )
+        checks.append(("mobile-dialog-sheet", sheet_ok))
+        marionette.wait_script(
+            """
+            const frame = document.getElementById("responsive-preview");
+            const doc = frame?.contentDocument;
+            const dialog = doc?.querySelector("dialog[open]");
+            const button = Array.from(dialog?.querySelectorAll("button") ?? [])
+              .find((candidate) => candidate.textContent.trim() === "取消");
+            if (!button) return false;
+            button.click();
+            return true;
+            """
+        )
+        marionette.wait_script(
+            """
+            const frame = document.getElementById("responsive-preview");
+            return Boolean(frame?.contentDocument) &&
+              !frame.contentDocument.querySelector("dialog[open]");
+            """,
+            timeout=10,
+        )
+        marionette.wait_script(
+            """
+            const frame = document.getElementById("responsive-preview");
+            const doc = frame?.contentDocument;
+            const button = Array.from(doc?.querySelectorAll(".nav-item") ?? [])
+              .find((candidate) => candidate.textContent.includes("账户"));
+            if (!button) return false;
+            button.click();
+            return true;
+            """
+        )
+        marionette.wait_script(
+            """
+            const frame = document.getElementById("responsive-preview");
+            return Boolean(
+              frame?.contentDocument?.body?.innerText.includes("账户与设备")
+            );
+            """,
+            timeout=10,
+        )
 
         marionette.script(
             """
