@@ -1,7 +1,7 @@
 :root {
   color-scheme: light;
 
-  --ui-scale: 1;
+  --ui-scale: 0.9;
 
   --font-ui: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans SC",
     "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
@@ -66,7 +66,10 @@
   --nav-sub-row: calc(30px * var(--ui-scale));
   --sidebar: calc(240px * var(--ui-scale));
   --sidebar-narrow: calc(204px * var(--ui-scale));
-  --content-max: calc(1440px * var(--ui-scale));
+  --content-max: max(
+    calc(1440px * var(--ui-scale)),
+    calc(85vw - var(--sidebar) * 0.85)
+  );
   --reading-max: 72ch;
 
   --page-pad: calc(24px * var(--ui-scale));
@@ -179,73 +182,73 @@
   --motion-distance-modal: calc(8px * var(--ui-scale));
 }
 
-@media (max-width: 1728px), (max-height: 972px) {
+@media (min-width: 1880px) and (min-height: 880px) {
   :root {
-    --ui-scale: 0.9;
+    --ui-scale: 1;
   }
 }
 
-@media (min-width: 2560px) and (min-height: 1440px) {
+@media (min-width: 2520px) and (min-height: 1220px) {
   :root {
     --ui-scale: 1.333;
   }
 }
 
-@media (min-width: 2880px) and (min-height: 1620px) {
+@media (min-width: 2840px) and (max-width: 3199px) and (min-height: 1420px) {
   :root {
     --ui-scale: 1.5;
   }
 }
 
-@media (min-width: 3072px) and (min-height: 1728px) {
+@media (min-width: 3030px) and (max-width: 3599px) and (min-height: 1520px) {
   :root {
     --ui-scale: 1.6;
   }
 }
 
-@media (min-width: 3840px) and (min-height: 2160px) {
+@media (min-width: 3800px) and (min-height: 1900px) {
   :root {
     --ui-scale: 2;
   }
 }
 
-@media (min-width: 5120px) and (min-height: 2880px) {
+@media (min-width: 5060px) and (min-height: 2560px) {
   :root {
     --ui-scale: 2.667;
   }
 }
 
-@media (min-width: 6016px) and (min-height: 3384px) {
+@media (min-width: 5960px) and (min-height: 3060px) {
   :root {
     --ui-scale: 3.133;
   }
 }
 
-@media (min-width: 6144px) and (min-height: 3456px) {
+@media (min-width: 6080px) and (min-height: 3130px) {
   :root {
     --ui-scale: 3.2;
   }
 }
 
-@media (min-width: 7168px) and (min-height: 4032px) {
+@media (min-width: 7100px) and (min-height: 3690px) {
   :root {
     --ui-scale: 3.733;
   }
 }
 
-@media (min-width: 7680px) and (min-height: 4320px) {
+@media (min-width: 7600px) and (min-height: 3980px) {
   :root {
     --ui-scale: 4;
   }
 }
 
-@media (min-width: 9216px) and (min-height: 5184px) {
+@media (min-width: 9120px) and (min-height: 4800px) {
   :root {
     --ui-scale: 4.8;
   }
 }
 
-@media (min-width: 10240px) and (min-height: 5760px) {
+@media (min-width: 10140px) and (min-height: 5360px) {
   :root {
     --ui-scale: 5.333;
   }

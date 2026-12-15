@@ -1,7 +1,10 @@
-import { useEffect, useId, useRef, useState } from "react";
-import type { KeyboardEvent, ReactNode } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import type { FocusEvent, KeyboardEvent, ReactNode } from "react";
 import { useI18n } from "../i18n";
 import { Icon } from "./icons";
+
+const FOCUSABLE_SELECTOR =
+  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 export interface SelectOption<T extends string> {
   value: T;
@@ -38,9 +41,48 @@ export function SelectField<T extends string>({
   const listId = `${baseId}-listbox`;
   const wrapperRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const popupRef = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
+  const [above, setAbove] = useState(false);
+  const [maxHeight, setMaxHeight] = useState<number | null>(null);
   const selectedIndex = options.findIndex((option) => option.value === value);
   const [activeIndex, setActiveIndex] = useState(Math.max(selectedIndex, 0));
+
+  const updatePlacement = useCallback(() => {
+    const trigger = triggerRef.current;
+    const wrapper = wrapperRef.current;
+    if (!trigger || !wrapper) return;
+    const rect = trigger.getBoundingClientRect();
+    const scale =
+      Number.parseFloat(
+        window
+          .getComputedStyle(document.documentElement)
+          .getPropertyValue("--ui-scale"),
+      ) || 1;
+    const desired = 320 * scale;
+    const gap = 4 * scale;
+    const margin = 12 * scale;
+    let clipTop = 0;
+    let clipBottom = window.innerHeight;
+    let ancestor = wrapper.parentElement;
+    while (ancestor && ancestor !== document.body) {
+      const style = window.getComputedStyle(ancestor);
+      if (style.overflowY !== "visible") {
+        const bounds = ancestor.getBoundingClientRect();
+        clipTop = Math.max(clipTop, bounds.top);
+        clipBottom = Math.min(clipBottom, bounds.bottom);
+      }
+      ancestor = ancestor.parentElement;
+    }
+    const naturalHeight = popupRef.current?.scrollHeight ?? desired;
+    const wanted = Math.min(desired, naturalHeight);
+    const spaceBelow = clipBottom - rect.bottom - gap - margin;
+    const spaceAbove = rect.top - clipTop - gap - margin;
+    const placeAbove = spaceBelow < wanted && spaceAbove > spaceBelow;
+    const available = Math.max(0, placeAbove ? spaceAbove : spaceBelow);
+    setAbove(placeAbove);
+    setMaxHeight(Math.min(wanted, available));
+  }, []);
 
   function optionId(index: number) {
     return `${baseId}-option-${index}`;
@@ -52,10 +94,32 @@ export function SelectField<T extends string>({
     setOpen(true);
   }
 
-  function closeMenu(returnFocus = false) {
+  const closeMenu = useCallback((returnFocus = false) => {
     setOpen(false);
     if (returnFocus) triggerRef.current?.focus();
-  }
+  }, []);
+
+  const moveFocusOut = useCallback((backward: boolean) => {
+    const trigger = triggerRef.current;
+    if (!trigger) return;
+    const popup = popupRef.current;
+    const scope: ParentNode = trigger.closest("dialog[open]") ?? document;
+    const candidates = Array.from(
+      scope.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
+    ).filter(
+      (element) =>
+        element.tabIndex >= 0 &&
+        element.getClientRects().length > 0 &&
+        !popup?.contains(element) &&
+        element.getAttribute("aria-hidden") !== "true",
+    );
+    const index = candidates.indexOf(trigger);
+    if (index === -1) {
+      (backward ? candidates[candidates.length - 1] : candidates[0])?.focus();
+      return;
+    }
+    (candidates[index + (backward ? -1 : 1)] ?? trigger).focus();
+  }, []);
 
   function choose(index: number) {
     const option = options[index];
@@ -97,18 +161,72 @@ export function SelectField<T extends string>({
     } else if (event.key === "Enter" || event.key === " ") {
       event.preventDefault();
       choose(activeIndex);
-    } else if (event.key === "Escape") {
-      event.preventDefault();
-      closeMenu();
-    } else if (event.key === "Tab") {
-      closeMenu();
     }
+  }
+
+  function onWrapperKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    if (!open) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      closeMenu(true);
+    } else if (event.key === "Tab") {
+      event.preventDefault();
+      event.stopPropagation();
+      closeMenu();
+      moveFocusOut(event.shiftKey);
+    }
+  }
+
+  function onWrapperBlur(event: FocusEvent<HTMLDivElement>) {
+    const next = event.relatedTarget as Node | null;
+    if (!next || next === document.body || next === document.documentElement) {
+      return;
+    }
+    if (!wrapperRef.current?.contains(next)) closeMenu();
   }
 
   useEffect(() => {
     if (!open) return;
-    document.getElementById(optionId(activeIndex))?.scrollIntoView({ block: "nearest" });
-  }, [activeIndex, open]);
+    const popup = popupRef.current;
+    const option = document.getElementById(optionId(activeIndex));
+    if (!popup || !option) return;
+    const popupRect = popup.getBoundingClientRect();
+    const optionRect = option.getBoundingClientRect();
+    if (optionRect.top < popupRect.top) {
+      popup.scrollTop -= popupRect.top - optionRect.top;
+    } else if (optionRect.bottom > popupRect.bottom) {
+      popup.scrollTop += optionRect.bottom - popupRect.bottom;
+    }
+  }, [activeIndex, open, maxHeight]);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    updatePlacement();
+    window.addEventListener("resize", updatePlacement);
+    window.addEventListener("scroll", updatePlacement, true);
+    return () => {
+      window.removeEventListener("resize", updatePlacement);
+      window.removeEventListener("scroll", updatePlacement, true);
+    };
+  }, [open, options.length, updatePlacement]);
+
+  useEffect(() => {
+    if (!open) return;
+    function onDocumentKeyDown(event: globalThis.KeyboardEvent) {
+      if (event.defaultPrevented) return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        closeMenu(true);
+      } else if (event.key === "Tab") {
+        event.preventDefault();
+        closeMenu();
+        moveFocusOut(event.shiftKey);
+      }
+    }
+    document.addEventListener("keydown", onDocumentKeyDown);
+    return () => document.removeEventListener("keydown", onDocumentKeyDown);
+  }, [closeMenu, moveFocusOut, open]);
 
   useEffect(() => {
     if (!open) return;
@@ -117,7 +235,7 @@ export function SelectField<T extends string>({
     }
     document.addEventListener("pointerdown", onPointerDown);
     return () => document.removeEventListener("pointerdown", onPointerDown);
-  }, [open]);
+  }, [closeMenu, open]);
 
   const selected = options.find((option) => option.value === value);
   const selectedTitle =
@@ -126,6 +244,8 @@ export function SelectField<T extends string>({
   return (
     <div
       className={`select-field${open ? " is-open" : ""}${className ? ` ${className}` : ""}`}
+      onBlur={onWrapperBlur}
+      onKeyDown={onWrapperKeyDown}
       ref={wrapperRef}
     >
       <button
@@ -152,7 +272,13 @@ export function SelectField<T extends string>({
         <Icon className="select-chevron" name="chevron-down" size={15} />
       </button>
       {open && (
-        <div className="select-popup motion-pop-in" id={listId} role="listbox">
+        <div
+          className={`select-popup motion-pop-in${above ? " is-above" : ""}`}
+          id={listId}
+          ref={popupRef}
+          role="listbox"
+          style={maxHeight === null ? undefined : { maxHeight: `${maxHeight}px` }}
+        >
           {options.map((option, index) => (
             <button
               aria-selected={option.value === value}

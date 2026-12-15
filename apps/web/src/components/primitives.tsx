@@ -665,11 +665,17 @@ export function SegmentedControl<T extends string>({
       options.findIndex((option) => option.value === value),
       0,
     );
+    const isRtl =
+      window.getComputedStyle(event.currentTarget).direction === "rtl";
     let next = current;
     if (event.key === "ArrowRight" || event.key === "ArrowDown") {
-      next = (current + 1) % options.length;
+      next =
+        (current + (event.key === "ArrowRight" && isRtl ? -1 : 1) + options.length) %
+        options.length;
     } else if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
-      next = (current - 1 + options.length) % options.length;
+      next =
+        (current + (event.key === "ArrowLeft" && isRtl ? 1 : -1) + options.length) %
+        options.length;
     } else if (event.key === "Home") {
       next = 0;
     } else if (event.key === "End") {

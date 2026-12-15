@@ -1,8 +1,49 @@
 import { useEffect, useId, useRef } from "react";
-import type { ReactNode } from "react";
+import type { KeyboardEvent, ReactNode } from "react";
 import { Icon } from "./icons";
 import { Button, IconButton } from "./primitives";
 import { useI18n } from "../i18n";
+
+const FOCUSABLE_SELECTOR =
+  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+function focusableElements(container: HTMLElement | null) {
+  if (!container) return [];
+  return Array.from(
+    container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
+  ).filter(
+    (element) =>
+      element.tabIndex >= 0 &&
+      element.getClientRects().length > 0 &&
+      !element.hasAttribute("hidden") &&
+      element.getAttribute("aria-hidden") !== "true",
+  );
+}
+
+function trapDialogTab(event: KeyboardEvent<HTMLDialogElement>) {
+  if (event.key !== "Tab") return;
+  const dialog = event.currentTarget;
+  const items = focusableElements(dialog);
+  if (items.length === 0) {
+    event.preventDefault();
+    return;
+  }
+  const first = items[0];
+  const last = items[items.length - 1];
+  const active = document.activeElement;
+  const index = items.indexOf(active as HTMLElement);
+  if (event.shiftKey) {
+    if (index <= 0) {
+      event.preventDefault();
+      last.focus();
+    }
+    return;
+  }
+  if (index === -1 || index === items.length - 1) {
+    event.preventDefault();
+    first.focus();
+  }
+}
 
 function useDialogOpen(open: boolean) {
   const ref = useRef<HTMLDialogElement>(null);
@@ -85,6 +126,7 @@ export function Modal({
       onClick={(event) => {
         if (event.target === event.currentTarget) onClose();
       }}
+      onKeyDown={trapDialogTab}
       ref={ref}
     >
       <header className="dialog-head">
@@ -145,6 +187,7 @@ export function ConfirmDialog({
         event.preventDefault();
         if (!busy) onCancel();
       }}
+      onKeyDown={trapDialogTab}
       ref={ref}
       role="alertdialog"
     >

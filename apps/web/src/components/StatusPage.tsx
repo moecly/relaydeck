@@ -379,7 +379,7 @@ export function StatusPage({
         </Card>
       )}
 
-      <div className="two-column">
+      <div className="workbench-grid">
         <Card
           actions={<Badge tone={coreTone(status.core.state)}>{status.core.state}</Badge>}
           icon="server"
@@ -513,39 +513,39 @@ export function StatusPage({
             </div>
           </dl>
         </Card>
-      </div>
 
-      <Card
-        icon="activity"
-        subtitle={t(
-          "SSE reconnects automatically; only events from the current session are kept here.",
-          "SSE 断线会自动重连；这里只保留当前会话事件。",
-        )}
-        title={t("Recent events", "最近事件")}
-      >
-        {recentEvents.length === 0 ? (
-          <EmptyState
-            hint={t(
-              "Events appear here after starting/stopping the core or changing config.",
-              "启动/停止 core 或修改配置后会出现在这里。",
-            )}
-            icon="terminal"
-            title={t("No events yet", "还没有事件")}
-          />
-        ) : (
-          <ul className="event-list">
-            {recentEvents.map((event) => (
-              <li className="event-item" key={`${event.sequence}-${event.kind}`}>
-                <Badge tone="info">{event.kind}</Badge>
-                <span className="mono muted">{formatDate(event.timestamp)}</span>
-                <code className="event-payload">
-                  {clampText(JSON.stringify(event.payload), 160)}
-                </code>
-              </li>
-            ))}
-          </ul>
-        )}
-      </Card>
+        <Card
+          icon="activity"
+          subtitle={t(
+            "SSE reconnects automatically; only events from the current session are kept here.",
+            "SSE 断线会自动重连；这里只保留当前会话事件。",
+          )}
+          title={t("Recent events", "最近事件")}
+        >
+          {recentEvents.length === 0 ? (
+            <EmptyState
+              hint={t(
+                "Events appear here after starting/stopping the core or changing config.",
+                "启动/停止 core 或修改配置后会出现在这里。",
+              )}
+              icon="terminal"
+              title={t("No events yet", "还没有事件")}
+            />
+          ) : (
+            <ul className="event-list">
+              {recentEvents.map((event) => (
+                <li className="event-item" key={`${event.sequence}-${event.kind}`}>
+                  <Badge tone="info">{event.kind}</Badge>
+                  <span className="mono muted">{formatDate(event.timestamp)}</span>
+                  <code className="event-payload">
+                    {clampText(JSON.stringify(event.payload), 160)}
+                  </code>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Card>
+      </div>
     </div>
   );
 }

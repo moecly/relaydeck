@@ -7,18 +7,35 @@
     <script>
       (() => {
         const root = document.documentElement;
+        let lastScale;
+        let pendingFrame = 0;
         const applyUiScale = () => {
-          const scale = Math.min(
-            6,
-            Math.max(
-              0.9,
-              Math.min(window.innerWidth / 1920, window.innerHeight / 1080),
-            ),
+          pendingFrame = 0;
+          const clampScale = (value) => Math.min(6, Math.max(0.9, value));
+          const displayScale = clampScale(
+            Math.min(window.screen.width / 1920, window.screen.height / 1080),
           );
-          root.style.setProperty("--ui-scale", scale.toFixed(3));
+          const fitScale = Math.max(0.9, window.innerWidth / 1920);
+          let scale = Math.min(displayScale, fitScale);
+          if (displayScale - scale < 0.02) {
+            scale = displayScale;
+          }
+          const nextScale = scale.toFixed(3);
+          if (nextScale !== lastScale) {
+            lastScale = nextScale;
+            root.style.setProperty("--ui-scale", nextScale);
+          }
+        };
+        const scheduleUiScale = () => {
+          if (!pendingFrame) {
+            pendingFrame = requestAnimationFrame(applyUiScale);
+          }
         };
         applyUiScale();
-        window.addEventListener("resize", applyUiScale, { passive: true });
+        window.addEventListener("resize", scheduleUiScale, { passive: true });
+        window.addEventListener("orientationchange", scheduleUiScale, {
+          passive: true,
+        });
         try {
           const theme = localStorage.getItem("relaydeck.theme");
           if (theme === "light" || theme === "dark") {

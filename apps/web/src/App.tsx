@@ -534,11 +534,12 @@ export default function App() {
           <span aria-hidden="true" className="nav-indicator" />
           {pageItems.map((item) => (
             <button
+              aria-label={item.label}
               aria-current={page === item.key ? "page" : undefined}
               className="nav-item"
               key={item.key}
               onClick={() => navigate(item.key)}
-              title={item.hint}
+              title={`${item.label} — ${item.hint}`}
               type="button"
             >
               <Icon className="nav-icon" name={item.icon} size={18} />

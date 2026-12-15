@@ -172,7 +172,7 @@ export function AccountPage({
         </Banner>
       )}
 
-      <div className="two-column">
+      <div className="workbench-grid">
         <Card
           icon="server"
           subtitle={t(
@@ -308,92 +308,92 @@ export function AccountPage({
             </Button>
           </form>
         </Card>
-      </div>
 
-      <Card
-        actions={
-          <Button
-            disabled={!sessions || sessions.length < 2}
-            icon={<Icon name="logout" size={15} />}
-            onClick={() => setConfirmation({ kind: "others" })}
-            size="sm"
-            variant="secondary"
-          >
-            {t("Sign out other devices", "登出其他设备")}
-          </Button>
-        }
-        icon="activity"
-        subtitle={t(
-          "Sessions expire after 180 days without activity. Every authenticated request renews the current device.",
-          "会话在 180 天无活动后失效。每次通过认证的请求都会为当前设备续期。",
-        )}
-        title={t("Device sessions", "设备会话")}
-      >
-        {sessionsLoading && sessions === null ? (
-          <Spinner label={t("Loading device sessions…", "正在加载设备会话…")} />
-        ) : sessions === null ? (
-          <EmptyState
-            action={
-              <Button
-                onClick={() => void loadSessions()}
-                size="sm"
-                variant="secondary"
-              >
-                {t("Retry", "重试")}
-              </Button>
-            }
-            hint={t(
-              "Confirm the daemon is reachable, then retry.",
-              "请确认 daemon 可访问后重试。",
-            )}
-            title={t("Cannot load device sessions", "无法加载设备会话")}
-          />
-        ) : sessions.length === 0 ? (
-          <EmptyState
-            hint={t(
-              "Sign in again to create a new device session.",
-              "请重新登录以创建设备会话。",
-            )}
-            title={t("No active sessions", "没有活动会话")}
-          />
-        ) : (
-          <div className="session-list">
-            {sessions.map((session) => (
-              <div className="session-row" key={session.id}>
-                <div className="session-main">
-                  <div className="session-title">
-                    <strong>{session.device_name}</strong>
-                    {session.current && (
-                      <Badge tone="accent">{t("This device", "当前设备")}</Badge>
-                    )}
-                  </div>
-                  <span className="session-meta">
-                    {t("Last active", "最后活跃")} {formatDate(session.last_seen_at)} ·{" "}
-                    {t("expires", "到期")} {formatDate(session.expires_at)}
-                  </span>
-                  <CopyValue
-                    className="session-id"
-                    label={t("Session ID for {device}", "设备 {device} 的会话 ID", {
-                      device: session.device_name,
-                    })}
-                    value={session.id}
-                  />
-                </div>
+        <Card
+          actions={
+            <Button
+              disabled={!sessions || sessions.length < 2}
+              icon={<Icon name="logout" size={15} />}
+              onClick={() => setConfirmation({ kind: "others" })}
+              size="sm"
+              variant="secondary"
+            >
+              {t("Sign out other devices", "登出其他设备")}
+            </Button>
+          }
+          icon="activity"
+          subtitle={t(
+            "Sessions expire after 180 days without activity. Every authenticated request renews the current device.",
+            "会话在 180 天无活动后失效。每次通过认证的请求都会为当前设备续期。",
+          )}
+          title={t("Device sessions", "设备会话")}
+        >
+          {sessionsLoading && sessions === null ? (
+            <Spinner label={t("Loading device sessions…", "正在加载设备会话…")} />
+          ) : sessions === null ? (
+            <EmptyState
+              action={
                 <Button
-                  disabled={busy !== null}
-                  onClick={() => setConfirmation({ kind: "revoke", session })}
+                  onClick={() => void loadSessions()}
                   size="sm"
-                  variant="danger"
+                  variant="secondary"
                 >
-                  {session.current
-                    ? t("Sign out", "退出登录")
-                    : t("Revoke", "撤销")}
+                  {t("Retry", "重试")}
                 </Button>
-              </div>
-            ))}
-          </div>
-        )}
-      </Card>
+              }
+              hint={t(
+                "Confirm the daemon is reachable, then retry.",
+                "请确认 daemon 可访问后重试。",
+              )}
+              title={t("Cannot load device sessions", "无法加载设备会话")}
+            />
+          ) : sessions.length === 0 ? (
+            <EmptyState
+              hint={t(
+                "Sign in again to create a new device session.",
+                "请重新登录以创建设备会话。",
+              )}
+              title={t("No active sessions", "没有活动会话")}
+            />
+          ) : (
+            <div className="session-list">
+              {sessions.map((session) => (
+                <div className="session-row" key={session.id}>
+                  <div className="session-main">
+                    <div className="session-title">
+                      <strong>{session.device_name}</strong>
+                      {session.current && (
+                        <Badge tone="accent">{t("This device", "当前设备")}</Badge>
+                      )}
+                    </div>
+                    <span className="session-meta">
+                      {t("Last active", "最后活跃")} {formatDate(session.last_seen_at)} ·{" "}
+                      {t("expires", "到期")} {formatDate(session.expires_at)}
+                    </span>
+                    <CopyValue
+                      className="session-id"
+                      label={t("Session ID for {device}", "设备 {device} 的会话 ID", {
+                        device: session.device_name,
+                      })}
+                      value={session.id}
+                    />
+                  </div>
+                  <Button
+                    disabled={busy !== null}
+                    onClick={() => setConfirmation({ kind: "revoke", session })}
+                    size="sm"
+                    variant="danger"
+                  >
+                    {session.current
+                      ? t("Sign out", "退出登录")
+                      : t("Revoke", "撤销")}
+                  </Button>
+                </div>
+              ))}
+            </div>
+          )}
+        </Card>
+      </div>
 
       <ConfirmDialog
         busy={busy !== null}

@@ -22,7 +22,7 @@ body {
   flex-direction: column;
   gap: var(--space-5);
   padding: var(--space-5) var(--space-4);
-  border-right: var(--hairline) solid var(--border);
+  border-inline-end: var(--hairline) solid var(--border);
   background: var(--surface-panel);
 }
 
@@ -104,7 +104,7 @@ body {
   border-radius: var(--radius-control);
   color: var(--text-secondary);
   font-size: var(--text-sm-lg);
-  text-align: left;
+  text-align: start;
   white-space: nowrap;
   transition: color var(--duration-fast) var(--ease-out);
 }
@@ -838,7 +838,7 @@ textarea.input {
 .switch-thumb {
   position: absolute;
   top: calc(3px * var(--ui-scale));
-  left: calc(3px * var(--ui-scale));
+  inset-inline-start: calc(3px * var(--ui-scale));
   width: var(--switch-thumb);
   height: var(--switch-thumb);
   border-radius: var(--radius-pill);
@@ -854,6 +854,10 @@ textarea.input {
 .switch input:checked + .switch-track .switch-thumb {
   background: var(--text-on-accent);
   transform: translateX(var(--switch-thumb));
+}
+
+[dir="rtl"] .switch input:checked + .switch-track .switch-thumb {
+  transform: translateX(calc(var(--switch-thumb) * -1));
 }
 
 .switch input:focus-visible + .switch-track {
@@ -894,7 +898,7 @@ textarea.input {
   background: var(--surface-card);
   color: var(--text);
   font-size: var(--text-sm-lg);
-  text-align: left;
+  text-align: start;
 }
 
 .select-trigger:hover:not(:disabled) {
@@ -936,17 +940,26 @@ textarea.input {
 .select-popup {
   position: absolute;
   top: calc(100% + calc(4px * var(--ui-scale)));
-  right: 0;
-  left: 0;
+  inset-inline: 0;
   z-index: 50;
-  max-height: min(calc(320px * var(--ui-scale)), 50dvh);
+  max-height: min(
+    calc(320px * var(--ui-scale)),
+    calc(100dvh - 2 * var(--space-7))
+  );
   overflow: auto;
+  overscroll-behavior: contain;
   padding: var(--space-2);
   border: var(--hairline) solid var(--border);
   border-radius: var(--radius-popover);
   background: var(--surface-overlay);
   box-shadow: var(--shadow-2);
   transform-origin: top center;
+}
+
+.select-popup.is-above {
+  top: auto;
+  bottom: calc(100% + calc(4px * var(--ui-scale)));
+  transform-origin: bottom center;
 }
 
 .select-option {
@@ -959,7 +972,7 @@ textarea.input {
   padding: var(--space-3) var(--space-4);
   border-radius: var(--radius-xs);
   color: var(--text-secondary);
-  text-align: left;
+  text-align: start;
 }
 
 .select-option:hover,
@@ -1129,6 +1142,7 @@ textarea.input {
     calc(560px * var(--ui-scale))
   );
   max-height: min(90dvh, calc(900px * var(--ui-scale)));
+  overflow: hidden;
   padding: 0;
   border: var(--hairline) solid var(--border);
   border-radius: var(--radius-modal);
@@ -1173,6 +1187,7 @@ textarea.input {
 
 .dialog-head {
   display: flex;
+  flex: none;
   align-items: flex-start;
   justify-content: space-between;
   gap: var(--space-7);
@@ -1195,8 +1210,10 @@ textarea.input {
 
 .dialog-body {
   display: flex;
+  flex: 1 1 auto;
   min-height: 0;
   overflow: auto;
+  overscroll-behavior: contain;
   padding: var(--space-8);
   flex-direction: column;
   gap: var(--space-7);
@@ -1204,6 +1221,8 @@ textarea.input {
 
 .dialog-foot {
   display: flex;
+  flex: none;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
   gap: var(--space-4);
@@ -1221,6 +1240,9 @@ textarea.input {
 
 .confirm-body {
   display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
   align-items: flex-start;
   gap: var(--space-6);
   padding: var(--space-9) var(--space-9) var(--space-3);
@@ -1260,6 +1282,8 @@ textarea.input {
 
 .confirm-actions {
   display: flex;
+  flex: none;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
   gap: var(--space-4);
@@ -1278,7 +1302,7 @@ textarea.input {
 .login-theme {
   position: absolute;
   top: var(--space-7);
-  right: var(--space-7);
+  inset-inline-end: var(--space-7);
   display: flex;
   max-width: calc(100% - var(--space-10));
   flex-wrap: wrap;
@@ -1329,13 +1353,13 @@ textarea.input {
 }
 
 .password-field .input {
-  padding-right: var(--space-10);
+  padding-inline-end: var(--space-10);
 }
 
 .password-toggle {
   position: absolute;
   top: 50%;
-  right: var(--space-2);
+  inset-inline-end: var(--space-2);
   transform: translateY(-50%);
 }
 
@@ -1414,10 +1438,25 @@ textarea.input {
   max-width: 100%;
 }
 
-.two-column {
+.workbench-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: var(--space-7);
+  align-items: start;
+}
+
+.workbench-grid > :last-child:nth-child(odd) {
+  grid-column: 1 / -1;
+}
+
+@media (min-width: 2800px) and (min-aspect-ratio: 21 / 9) {
+  .workbench-grid {
+    grid-template-columns: minmax(0, 1.45fr) repeat(2, minmax(0, 1fr));
+  }
+
+  .workbench-grid > :last-child:nth-child(odd) {
+    grid-column: auto;
+  }
 }
 
 .kv {
@@ -1659,7 +1698,7 @@ textarea.input {
 .rule-index {
   color: var(--text-muted);
   font-size: var(--text-xs);
-  text-align: right;
+  text-align: end;
 }
 
 .rule-toggle {
@@ -1771,8 +1810,12 @@ textarea.input {
 }
 
 @media (max-width: 1080px) {
-  .two-column {
+  .workbench-grid {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .workbench-grid > :last-child:nth-child(odd) {
+    grid-column: auto;
   }
 }
 
@@ -1795,7 +1838,7 @@ textarea.input {
     height: auto;
     overflow: visible;
     padding: var(--space-5) var(--space-7);
-    border-right: 0;
+    border-inline-end: 0;
     border-bottom: var(--hairline) solid var(--border);
     gap: var(--space-4);
   }
@@ -1870,6 +1913,34 @@ textarea.input {
   .main {
     flex: none;
     overflow: visible;
+  }
+}
+
+@media (max-width: 820px) {
+  .sidebar-brand .brand-copy {
+    display: none;
+  }
+}
+
+@media (max-width: 740px) {
+  .nav {
+    justify-content: space-between;
+    gap: var(--space-2);
+    margin: 0;
+    padding: 0;
+    overflow-x: visible;
+  }
+
+  .nav-item {
+    width: var(--control-touch);
+    min-width: var(--control-touch);
+    height: var(--control-touch);
+    justify-content: center;
+    padding: 0;
+  }
+
+  .nav-label {
+    display: none;
   }
 }
 
@@ -2016,7 +2087,7 @@ textarea.input {
   .switch-track {
     inset: auto;
     top: 50%;
-    left: 50%;
+    inset-inline-start: 50%;
     width: var(--switch-width);
     height: var(--switch-height);
     transform: translate(-50%, -50%);
@@ -2035,7 +2106,7 @@ textarea.input {
   .data-table th:first-child,
   .data-table td:first-child {
     position: sticky;
-    left: 0;
+    inset-inline-start: 0;
     z-index: 1;
     max-width: calc(180px * var(--ui-scale));
     background: var(--surface-card);
@@ -2114,7 +2185,7 @@ textarea.input {
 
   .login-theme {
     top: var(--space-4);
-    right: var(--space-4);
+    inset-inline-end: var(--space-4);
   }
 
   .dialog {
@@ -2125,6 +2196,12 @@ textarea.input {
     max-height: min(92dvh, calc(900px * var(--ui-scale)));
     margin: 0;
     border-radius: var(--radius-modal) var(--radius-modal) 0 0;
+  }
+}
+
+@media (max-width: 540px) {
+  .topbar-crumb {
+    display: none;
   }
 }
 
@@ -2141,6 +2218,10 @@ textarea.input {
 }
 
 @media (max-width: 380px) {
+  .sidebar-brand {
+    display: none;
+  }
+
   .session-row {
     align-items: flex-start;
     flex-direction: column;
@@ -2240,8 +2321,11 @@ textarea.input {
   justify-content: center;
   min-width: var(--control-sm);
   border: var(--hairline) solid var(--border);
-  border-left: 0;
-  border-radius: 0 var(--radius-pill) var(--radius-pill) 0;
+  border-inline-start: 0;
+  border-start-start-radius: 0;
+  border-end-start-radius: 0;
+  border-start-end-radius: var(--radius-pill);
+  border-end-end-radius: var(--radius-pill);
   background: var(--surface-control);
   color: var(--text-muted);
   padding: 0 var(--space-3);
@@ -2263,7 +2347,10 @@ textarea.input {
 }
 
 .chip-wrap > .chip {
-  border-radius: var(--radius-pill) 0 0 var(--radius-pill);
+  border-start-start-radius: var(--radius-pill);
+  border-end-start-radius: var(--radius-pill);
+  border-start-end-radius: 0;
+  border-end-end-radius: 0;
 }
 
 .list-editor {
@@ -2434,7 +2521,7 @@ button.chip:hover:not(:disabled) {
 .data-table td {
   padding: var(--space-2) var(--space-5);
   border-bottom: var(--hairline) solid var(--border-soft);
-  text-align: left;
+  text-align: start;
   vertical-align: middle;
 }
 
@@ -2448,7 +2535,7 @@ button.chip:hover:not(:disabled) {
 
 .data-table th.num,
 .data-table td.num {
-  text-align: right;
+  text-align: end;
   font-variant-numeric: var(--numeric-tabular);
 }
 
@@ -2654,6 +2741,10 @@ button.chip:hover:not(:disabled) {
   transition: transform var(--duration-progress) var(--ease-standard);
 }
 
+[dir="rtl"] .meter-bar {
+  transform-origin: right center;
+}
+
 .segmented {
   --seg-pad: calc(3px * var(--ui-scale));
   position: relative;
@@ -2678,6 +2769,10 @@ button.chip:hover:not(:disabled) {
   pointer-events: none;
   transform: translateX(calc(var(--segment-index, 0) * 100%));
   transition: transform var(--duration-base) var(--ease-spring);
+}
+
+[dir="rtl"] .segmented-thumb {
+  transform: translateX(calc(var(--segment-index, 0) * -100%));
 }
 
 .segmented-item {
