@@ -8,17 +8,29 @@
 
   --text-2xs: 10.5px;
   --text-xs: 11px;
+  --text-xs-lg: 11.5px;
   --text-sm: 12px;
+  --text-sm-lg: 12.5px;
   --text-md: 13px;
   --text-lg: 14px;
   --text-xl: 16px;
   --text-2xl: 20px;
   --text-3xl: 24px;
+  --text-metric: 28px;
 
   --leading-tight: 1.2;
   --leading-snug: 1.35;
   --leading-body: 1.45;
   --leading-relaxed: 1.65;
+
+  --weight-regular: 400;
+  --weight-book: 450;
+  --weight-medium: 500;
+  --weight-semibold: 560;
+  --weight-bold: 600;
+  --weight-heavy: 650;
+  --numeric-tabular: tabular-nums;
+  --tracking-label: 0.05em;
 
   --space-0: 0;
   --space-1: 2px;
@@ -35,18 +47,35 @@
   --space-12: 48px;
 
   --control-xs: 24px;
-  --control-sm: 28px;
-  --control-md: 32px;
-  --control-lg: 36px;
+  --control-sm: 27px;
+  --control-md: 30px;
+  --control-lg: 34px;
   --control-touch: 44px;
-  --row-compact: 40px;
-  --row-default: 48px;
-  --row-roomy: 56px;
-  --sidebar: 212px;
+  --row-compact: 38px;
+  --row-default: 40px;
+  --row-roomy: 48px;
+  --row-window: 48px;
+  --header-height: 46px;
+  --nav-row: 30px;
+  --nav-sub-row: 26px;
+  --sidebar: 216px;
   --sidebar-narrow: 184px;
   --content-max: 1200px;
   --reading-max: 72ch;
-  --header-height: 52px;
+
+  --page-pad: 16px;
+  --page-pad-block: 14px;
+  --panel-pad: 12px;
+  --panel-pad-compact: 10px;
+  --section-gap: 12px;
+  --panel-gap: 10px;
+  --toolbar-gap: 6px;
+  --kpi-pad: 12px 14px 11px;
+  --kpi-min-height: 76px;
+  --progress-height: 4px;
+  --progress-height-lg: 6px;
+  --status-dot: 7px;
+  --status-ring: 3px;
 
   --radius-xs: 4px;
   --radius-control: 6px;
@@ -112,12 +141,43 @@
   --shadow-3: 0 24px 64px -16px rgb(20 20 26 / 28%),
     0 4px 12px rgb(20 20 26 / 10%);
 
+  --duration-instant: 90ms;
   --duration-fast: 120ms;
   --duration-base: 180ms;
   --duration-slow: 240ms;
+  --duration-progress: 300ms;
+  --duration-flash: 1200ms;
+  --duration-pulse: 1800ms;
+  --duration-flow: 1200ms;
   --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
   --ease-land: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-standard: cubic-bezier(0.4, 0, 0.2, 1);
+  --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+  --stagger-step: 24ms;
+  --stagger-max: 240ms;
+  --press-scale: 0.98;
+  --press-scale-icon: 0.94;
+  --pop-scale: 0.96;
+  --motion-distance-sm: 4px;
+  --motion-distance-md: 6px;
+}
+
+:root[data-density="comfortable"] {
+  --control-sm: 28px;
+  --control-md: 32px;
+  --control-lg: 36px;
+  --row-compact: 40px;
+  --row-default: 48px;
+  --row-roomy: 56px;
+  --page-pad: 24px;
+  --page-pad-block: 20px;
+  --panel-pad: 16px;
+  --panel-pad-compact: 12px;
+  --section-gap: 20px;
+  --panel-gap: 14px;
+  --toolbar-gap: 8px;
+  --kpi-pad: 16px 16px 14px;
+  --kpi-min-height: 88px;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -283,6 +343,39 @@
   --info-ink: #8fd3f4;
 }
 
+:root[data-contrast="more"] {
+  --border: #b8b8c2;
+  --border-soft: #cfcfd7;
+  --border-strong: #8a8a96;
+  --text-secondary: #2f2f36;
+  --text-muted: #44444c;
+  --text-faint: #4f4f58;
+  --focus-outline: 3px solid var(--accent);
+  --shadow-1: none;
+  --shadow-2: none;
+  --shadow-3: none;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-contrast="more"]:not([data-theme="light"]) {
+    --border: #5a5a64;
+    --border-soft: #46464e;
+    --border-strong: #7a7a86;
+    --text-secondary: #d6d6dc;
+    --text-muted: #c2c2ca;
+    --text-faint: #b4b4bd;
+  }
+}
+
+:root[data-contrast="more"][data-theme="dark"] {
+  --border: #5a5a64;
+  --border-soft: #46464e;
+  --border-strong: #7a7a86;
+  --text-secondary: #d6d6dc;
+  --text-muted: #c2c2ca;
+  --text-faint: #b4b4bd;
+}
+
 @media (prefers-contrast: more) {
   :root {
     --border: #b8b8c2;
@@ -442,7 +535,27 @@ dialog {
 }
 
 .tabular {
-  font-variant-numeric: tabular-nums;
+  font-variant-numeric: var(--numeric-tabular);
+}
+
+.metric {
+  font-variant-numeric: var(--numeric-tabular);
+  font-feature-settings: "tnum" 1, "lnum" 1;
+  letter-spacing: -0.01em;
+}
+
+.label-caps {
+  font-size: var(--text-xs);
+  font-weight: var(--weight-bold);
+  letter-spacing: var(--tracking-label);
+  line-height: var(--leading-tight);
+  text-transform: uppercase;
+}
+
+:root[lang^="zh"] .label-caps,
+:root[lang^="ja"] .label-caps {
+  letter-spacing: 0.02em;
+  text-transform: none;
 }
 
 .truncate {
@@ -488,14 +601,206 @@ dialog {
   transform: translateY(0);
 }
 
+/* Semantic motion primitives. Components opt in; nothing animates by default. */
+@keyframes qs-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.42;
+    transform: scale(0.82);
+  }
+}
+
+@keyframes qs-flow {
+  to {
+    stroke-dashoffset: -8;
+  }
+}
+
+@keyframes qs-value-flash {
+  0%,
+  30% {
+    background-color: var(--success-soft);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+
+@keyframes qs-view-in {
+  from {
+    opacity: 0;
+    transform: translateY(var(--motion-distance-sm));
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes qs-row-in {
+  from {
+    opacity: 0;
+    transform: translateY(var(--motion-distance-sm));
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes qs-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(var(--motion-distance-sm)) scale(var(--pop-scale));
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes qs-dialog-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes qs-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.motion-view-in {
+  animation: qs-view-in var(--duration-slow) var(--ease-out) both;
+}
+
+.motion-view-in > * {
+  animation: qs-row-in var(--duration-base) var(--ease-out) both;
+  animation-delay: calc(
+    min(var(--index, 0) * var(--stagger-step), var(--stagger-max))
+  );
+}
+
+.motion-view-in > :nth-child(1) {
+  --index: 0;
+}
+
+.motion-view-in > :nth-child(2) {
+  --index: 1;
+}
+
+.motion-view-in > :nth-child(3) {
+  --index: 2;
+}
+
+.motion-view-in > :nth-child(4) {
+  --index: 3;
+}
+
+.motion-view-in > :nth-child(5) {
+  --index: 4;
+}
+
+.motion-view-in > :nth-child(6) {
+  --index: 5;
+}
+
+.motion-pop-in {
+  animation: qs-pop-in var(--duration-base) var(--ease-spring) both;
+}
+
+.motion-dialog {
+  animation: qs-dialog-in var(--duration-slow) var(--ease-out) both;
+}
+
+[data-motion="value-flash"] {
+  animation: qs-value-flash var(--duration-flash) var(--ease-out);
+}
+
+[data-motion="pulse"] {
+  animation: qs-pulse var(--duration-pulse) var(--ease-standard) infinite;
+}
+
+[data-motion="flow"] {
+  animation: qs-flow var(--duration-flow) linear infinite;
+}
+
+.activity-path.is-active {
+  animation: qs-flow var(--duration-flow) linear infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
-    scroll-behavior: auto !important;
+  html {
+    scroll-behavior: auto;
+  }
+
+  .motion-view-in,
+  .motion-view-in > *,
+  [data-motion="value-flash"],
+  [data-motion="pulse"],
+  [data-motion="flow"],
+  .status-dot--live::after,
+  .activity-path.is-active {
+    animation: none !important;
+  }
+
+  .motion-view-in,
+  .motion-view-in > * {
+    opacity: 1 !important;
+    transform: none !important;
+  }
+
+  .motion-pop-in,
+  .motion-dialog {
+    animation: qs-fade-in 120ms linear both !important;
+  }
+
+  .skip-link {
+    transition: none;
+  }
+
+  .nav-indicator,
+  .segmented-thumb {
+    transition: none !important;
+  }
+
+  .button,
+  .btn,
+  .icon-button,
+  .icon-btn,
+  .segmented-item,
+  .nav-item,
+  .progress__bar,
+  .meter__bar {
+    transform: none !important;
+    transition-duration: 120ms !important;
+    transition-property: background-color, border-color, color, opacity !important;
+  }
+
+  .button:active,
+  .btn:active,
+  .icon-button:active,
+  .icon-btn:active,
+  .segmented-item:active {
+    transform: none !important;
+  }
+
+  .spinner-ring,
+  .btn-spinner {
+    animation-duration: 1.8s !important;
   }
 }
 
@@ -503,5 +808,42 @@ dialog {
   :focus-visible {
     outline: 2px solid Highlight;
     outline-offset: 2px;
+  }
+
+  .card,
+  .settings-group,
+  .kpi-strip,
+  .kpi,
+  .banner,
+  .badge,
+  .btn,
+  .icon-btn,
+  .input,
+  .select-trigger,
+  .segmented,
+  .chip,
+  .dialog,
+  .switch-track,
+  .data-table th,
+  .data-table td {
+    border-color: CanvasText;
+  }
+
+  .btn-primary,
+  .btn-danger {
+    border: 1px solid ButtonText;
+    forced-color-adjust: none;
+    background: ButtonFace;
+    color: ButtonText;
+  }
+
+  .switch input:checked + .switch-track {
+    background: Highlight;
+  }
+
+  .status-dot,
+  .live-dot,
+  .badge-dot {
+    forced-color-adjust: none;
   }
 }
