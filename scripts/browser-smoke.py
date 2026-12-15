@@ -1537,7 +1537,7 @@ def main():
             """
         )
         narrow_states = []
-        for width in (320, 390):
+        for width in (320, 390, 420, 560, 680):
             marionette.script(
                 """
                 const frame = document.getElementById("responsive-preview");
