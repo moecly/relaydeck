@@ -1,10 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use relaydeck_protocol::{
-    ApiError, ApiResult, AppConfig, CoreKind, CoreState, CoreStatus, ErrorCode, RuntimeCloseResult,
-    RuntimeConnections, RuntimeDelayNode, RuntimeDelayRequest, RuntimeDelayResult, RuntimeHealth,
-    RuntimeMode, RuntimeProviderRefreshRequest, RuntimeProviders, RuntimeProxies, RuntimeProxyNode,
-    RuntimeRule, RuntimeSelectRequest, RuntimeSelectionResult, RuntimeVersion,
+    ApiError, ApiResult, AppConfig, CoreKind, CoreState, CoreStatus, ErrorCode, RenderRequest,
+    RuntimeCloseResult, RuntimeConnections, RuntimeDelayNode, RuntimeDelayRequest,
+    RuntimeDelayResult, RuntimeHealth, RuntimeMode, RuntimeProviderRefreshRequest,
+    RuntimeProviders, RuntimeProxies, RuntimeProxyNode, RuntimeRule, RuntimeSelectRequest,
+    RuntimeSelectionResult, RuntimeVersion,
 };
 use relaydeck_runtime::{DEFAULT_DELAY_TIMEOUT_MS, RuntimeClient, RuntimeError, build_proxy_view};
 
@@ -19,7 +20,20 @@ impl Daemon {
 
     pub async fn runtime_proxies(&self) -> ApiResult<RuntimeProxies> {
         let config = self.raw_config().await;
-        let client = self.runtime_client(&config)?;
+        match self.live_runtime_proxies(&config).await {
+            Ok(proxies) => Ok(proxies),
+            Err(error) => {
+                if self.core_status().await.state == CoreState::Running {
+                    Err(error)
+                } else {
+                    Ok(self.preview_runtime_proxies(&config).await)
+                }
+            }
+        }
+    }
+
+    async fn live_runtime_proxies(&self, config: &AppConfig) -> ApiResult<RuntimeProxies> {
+        let client = self.runtime_client(config)?;
         let (version, mode, proxies) =
             tokio::join!(client.version(), client.mode(), client.proxies());
         let proxies = proxies.map_err(runtime_error)?;
@@ -27,6 +41,26 @@ impl Daemon {
         let mode = mode.unwrap_or_else(|_| config.network.mode.clone());
         let order = self.runtime_group_order();
         Ok(build_proxy_view(version, mode, proxies, &order))
+    }
+
+    async fn preview_runtime_proxies(&self, config: &AppConfig) -> RuntimeProxies {
+        let mode = config.network.mode.clone();
+        let rendered = self
+            .render(RenderRequest {
+                profile_id: None,
+                include_content: false,
+            })
+            .await;
+        match rendered {
+            Ok(rendered) => preview_proxy_view(&rendered.yaml, mode, &config.proxy_selections),
+            Err(error) => {
+                tracing::debug!(%error, "cannot build offline runtime proxy preview");
+                RuntimeProxies {
+                    mode,
+                    ..RuntimeProxies::default()
+                }
+            }
+        }
     }
 
     pub async fn runtime_version(&self) -> ApiResult<RuntimeVersion> {
@@ -648,6 +682,114 @@ fn unavailable_core_health(status: &CoreStatus) -> RuntimeHealth {
     }
 }
 
+fn preview_proxy_view(
+    yaml: &str,
+    mode: String,
+    selections: &BTreeMap<String, String>,
+) -> RuntimeProxies {
+    let Ok(value) = serde_yaml_ng::from_str::<serde_yaml_ng::Value>(yaml) else {
+        return RuntimeProxies {
+            mode,
+            ..RuntimeProxies::default()
+        };
+    };
+    let mut nodes = BTreeMap::new();
+    for (name, kind) in [("DIRECT", "Direct"), ("REJECT", "Reject")] {
+        nodes.insert(
+            name.to_string(),
+            RuntimeProxyNode {
+                name: name.to_string(),
+                kind: kind.to_string(),
+                ..RuntimeProxyNode::default()
+            },
+        );
+    }
+    if let Some(proxies) = value.get("proxies").and_then(|value| value.as_sequence()) {
+        for proxy in proxies {
+            let Some(name) = proxy.get("name").and_then(|value| value.as_str()) else {
+                continue;
+            };
+            nodes.insert(
+                name.to_string(),
+                RuntimeProxyNode {
+                    name: name.to_string(),
+                    kind: yaml_string(proxy, "type"),
+                    hidden: yaml_bool(proxy, "hidden"),
+                    test_url: yaml_optional_string(proxy, "url"),
+                    udp: yaml_bool(proxy, "udp"),
+                    xudp: yaml_bool(proxy, "xudp"),
+                    tfo: yaml_bool(proxy, "tfo"),
+                    icon: yaml_optional_string(proxy, "icon"),
+                    ..RuntimeProxyNode::default()
+                },
+            );
+        }
+    }
+
+    let mut group_order = Vec::new();
+    if let Some(groups) = value
+        .get("proxy-groups")
+        .and_then(|value| value.as_sequence())
+    {
+        for group in groups {
+            let Some(name) = group.get("name").and_then(|value| value.as_str()) else {
+                continue;
+            };
+            let members = group
+                .get("proxies")
+                .and_then(|value| value.as_sequence())
+                .map(|members| {
+                    members
+                        .iter()
+                        .filter_map(|value| value.as_str().map(str::to_string))
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            let now = selections
+                .get(name)
+                .filter(|selected| members.iter().any(|member| member == *selected))
+                .cloned()
+                .or_else(|| members.first().cloned());
+            nodes.insert(
+                name.to_string(),
+                RuntimeProxyNode {
+                    name: name.to_string(),
+                    kind: yaml_string(group, "type"),
+                    now,
+                    all: members,
+                    hidden: yaml_bool(group, "hidden"),
+                    ..RuntimeProxyNode::default()
+                },
+            );
+            group_order.push(name.to_string());
+        }
+    }
+
+    build_proxy_view(None, mode, nodes, &group_order)
+}
+
+fn yaml_string(value: &serde_yaml_ng::Value, key: &str) -> String {
+    value
+        .get(key)
+        .and_then(|value| value.as_str())
+        .unwrap_or_default()
+        .to_string()
+}
+
+fn yaml_optional_string(value: &serde_yaml_ng::Value, key: &str) -> Option<String> {
+    value
+        .get(key)
+        .and_then(|value| value.as_str())
+        .map(str::to_string)
+}
+
+fn yaml_bool(value: &serde_yaml_ng::Value, key: &str) -> bool {
+    value
+        .get(key)
+        .and_then(|value| value.as_bool())
+        .unwrap_or(false)
+}
+
 fn runtime_error(error: RuntimeError) -> ApiError {
     match error {
         RuntimeError::Disabled | RuntimeError::Unsupported => {
@@ -742,6 +884,45 @@ mod tests {
         ];
         assert!(rules_reach(&proxies, &rules, "Auto"));
         assert!(!rules_reach(&proxies, &rules, "Spare"));
+    }
+
+    #[test]
+    fn preview_proxy_view_reads_groups_and_saved_selection() {
+        let yaml = r#"
+proxies:
+  - name: node-a
+    type: ss
+    server: a.example.com
+    port: 443
+  - name: node-b
+    type: trojan
+    server: b.example.com
+    port: 443
+proxy-groups:
+  - name: Proxy
+    type: select
+    proxies:
+      - node-a
+      - node-b
+  - name: Auto
+    type: url-test
+    proxies:
+      - node-a
+      - node-b
+    url: https://www.gstatic.com/generate_204
+"#;
+        let selections = BTreeMap::from([("Proxy".to_string(), "node-b".to_string())]);
+        let view = preview_proxy_view(yaml, "rule".to_string(), &selections);
+
+        assert_eq!(view.mode, "rule");
+        assert_eq!(view.groups.len(), 2);
+        assert_eq!(view.groups[0].name, "Proxy");
+        assert_eq!(view.groups[0].now.as_deref(), Some("node-b"));
+        assert_eq!(view.groups[1].name, "Auto");
+        assert_eq!(view.groups[1].now.as_deref(), Some("node-a"));
+        assert!(view.nodes.contains_key("node-a"));
+        assert!(view.nodes.contains_key("node-b"));
+        assert!(view.nodes.contains_key("DIRECT"));
     }
 
     #[test]

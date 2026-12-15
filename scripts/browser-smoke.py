@@ -711,8 +711,8 @@ def main():
         checks.append(("core-lifecycle", True))
 
         marionette.click_text("运行")
-        marionette.wait_text("运行时代理数据不可用")
-        checks.append(("runtime-fake-unavailable", True))
+        marionette.wait_text("离线预览")
+        checks.append(("runtime-offline-preview", True))
         marionette.click_text("概览")
         marionette.wait_text("运行概览")
 
