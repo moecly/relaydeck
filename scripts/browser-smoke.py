@@ -386,25 +386,46 @@ def check_scale_static(web_dist: str) -> bool:
         "--ui-scale" in html_compact
         and "Math.max(0.9" in html_compact
         and "Math.min(6" in html_compact
-        and "window.innerWidth/1920" in html_compact
-        and "window.innerHeight/1080" in html_compact
+        and "window.screen.width/1920" in html_compact
+        and "window.screen.height/1080" in html_compact
+        and "Math.max(0.9,window.innerWidth/1920)" in html_compact
+        and "displayScale-scale<0.02" in html_compact
         and "scale.toFixed(3)" in html_compact
-        and 'addEventListener("resize",applyUiScale' in html_compact
+        and "requestAnimationFrame(applyUiScale)" in html_compact
+        and 'addEventListener("resize",scheduleUiScale' in html_compact
+        and 'addEventListener("orientationchange",scheduleUiScale' in html_compact
+        and "innerHeight/1080" not in html_compact
         and re.search(r"--ui-scale:(?:0)?\.9(?=[;}])", compact) is not None
-        and re.search(r"(?:max-width:1728px|width<=1728px)", compact) is not None
-        and re.search(r"(?:min-width:2560px|width>=2560px)", compact) is not None
-        and re.search(r"(?:min-height:1440px|height>=1440px)", compact) is not None
+        and re.search(r"(?:min-width:1880px|width>=1880px)", compact) is not None
+        and re.search(r"(?:min-height:880px|height>=880px)", compact) is not None
+        and re.search(r"(?:min-width:2520px|width>=2520px)", compact) is not None
+        and re.search(r"(?:min-height:1220px|height>=1220px)", compact) is not None
         and "--ui-scale:1.333" in compact
-        and re.search(r"(?:min-width:3840px|width>=3840px)", compact) is not None
-        and re.search(r"(?:min-height:2160px|height>=2160px)", compact) is not None
+        and re.search(r"(?:min-width:2840px|width>=2840px)", compact) is not None
+        and re.search(r"(?:max-width:3199px|width<=3199px)", compact) is not None
+        and re.search(r"(?:min-width:3030px|width>=3030px)", compact) is not None
+        and re.search(r"(?:max-width:3599px|width<=3599px)", compact) is not None
+        and re.search(r"(?:min-width:3800px|width>=3800px)", compact) is not None
         and "--ui-scale:2" in compact
-        and re.search(r"(?:min-width:10240px|width>=10240px)", compact) is not None
-        and re.search(r"(?:min-height:5760px|height>=5760px)", compact) is not None
+        and re.search(r"(?:min-width:5060px|width>=5060px)", compact) is not None
+        and re.search(r"(?:min-height:2560px|height>=2560px)", compact) is not None
+        and "--ui-scale:2.667" in compact
+        and re.search(r"(?:min-width:10140px|width>=10140px)", compact) is not None
+        and re.search(r"(?:min-height:5360px|height>=5360px)", compact) is not None
         and "--ui-scale:5.333" in compact
+        and "--content-max:max(" in compact
+        and "calc(1440px*var(--ui-scale))" in compact
+        and "calc(85vw-var(--sidebar)*" in compact
+        and re.search(
+            r"(?:min-aspect-ratio:21/9|aspect-ratio>=21/9)", compact
+        )
+        is not None
+        and re.search(r"(?:min-width:2800px|width>=2800px)", compact) is not None
         and "zoom:" not in compact
         and "devicepixelratio" not in html.lower()
         and "devicepixelratio" not in source_text
         and re.search(r"\bzoom\s*:", source_text) is None
+        and re.search(r"innerheight\s*/\s*1080", source_text) is None
     )
 
 
@@ -1350,7 +1371,33 @@ def main():
             """,
             timeout=15,
         )
-        time.sleep(0.3)
+        marionette.script(
+            """
+            const frame = document.getElementById("wide-preview");
+            const win = frame.contentWindow;
+            Object.defineProperty(win, "screen", {
+              configurable: true,
+              value: { width: 1920, height: 1080, availWidth: 1920, availHeight: 1080 },
+            });
+            win.dispatchEvent(new Event("resize"));
+            """
+        )
+        marionette.wait_script(
+            """
+            const frame = document.getElementById("wide-preview");
+            const win = frame?.contentWindow;
+            const doc = frame?.contentDocument;
+            if (!win || !doc) return false;
+            const scale = Number.parseFloat(
+              win
+                .getComputedStyle(doc.documentElement)
+                .getPropertyValue("--ui-scale")
+                .trim()
+            );
+            return Math.abs(scale - 1) <= 0.002;
+            """,
+            timeout=5,
+        )
         wide_state = marionette.script(
             """
             const frame = document.getElementById("wide-preview");
@@ -3001,24 +3048,71 @@ def main():
             timeout=15,
         )
         time.sleep(0.2)
+        def expected_ui_scale(screen_w: int, screen_h: int, window_w: int) -> float:
+            display_scale = max(
+                0.9, min(6.0, min(screen_w / 1920, screen_h / 1080))
+            )
+            fit_scale = max(0.9, window_w / 1920)
+            ui_scale = min(display_scale, fit_scale)
+            if display_scale - ui_scale < 0.02:
+                ui_scale = display_scale
+            return ui_scale
+
+        scale_cases = (
+            # window width, window height, screen width, screen height
+            (1280, 720, 1280, 720),
+            (1920, 1080, 1920, 1080),
+            (1917, 920, 1920, 1080),
+            (2560, 1440, 2560, 1440),
+            (3440, 1440, 3440, 1440),
+            (5120, 1440, 5120, 1440),
+            (3840, 2160, 3840, 2160),
+            (10240, 5760, 10240, 5760),
+            (1920, 1080, 3840, 2160),
+            (960, 540, 3840, 2160),
+            (1920, 1080, 1366, 768),
+        )
         scale_results = []
-        for width, height in (
-            (1280, 720),
-            (1920, 1080),
-            (2560, 1440),
-            (3840, 2160),
-            (10240, 5760),
-        ):
+        for width, height, screen_w, screen_h in scale_cases:
             marionette.script(
                 """
                 const frame = document.getElementById("scale-preview");
                 frame.style.width = `${arguments[0]}px`;
                 frame.style.height = `${arguments[1]}px`;
-                frame.contentWindow.dispatchEvent(new Event("resize"));
+                const win = frame.contentWindow;
+                Object.defineProperty(win, "screen", {
+                  configurable: true,
+                  value: {
+                    width: arguments[2],
+                    height: arguments[3],
+                    availWidth: arguments[2],
+                    availHeight: arguments[3],
+                  },
+                });
+                win.dispatchEvent(new Event("resize"));
                 """,
-                [width, height],
+                [width, height, screen_w, screen_h],
             )
-            time.sleep(0.1)
+            expected_rounded = round(
+                expected_ui_scale(screen_w, screen_h, width), 3
+            )
+            marionette.wait_script(
+                """
+                const frame = document.getElementById("scale-preview");
+                const win = frame?.contentWindow;
+                const doc = frame?.contentDocument;
+                if (!win || !doc) return false;
+                const scale = Number.parseFloat(
+                  win
+                    .getComputedStyle(doc.documentElement)
+                    .getPropertyValue("--ui-scale")
+                    .trim()
+                );
+                return Math.abs(scale - arguments[0]) <= 0.002;
+                """,
+                [expected_rounded],
+                timeout=5,
+            )
             state = marionette.script(
                 """
                 const frame = document.getElementById("scale-preview");
@@ -3030,9 +3124,12 @@ def main():
                 const topbar = doc.querySelector(".topbar");
                 const sidebar = doc.querySelector(".sidebar");
                 const main = doc.querySelector(".main");
+                const workbench = doc.querySelector(".workbench-grid");
                 return {
                   requestedWidth: arguments[0],
                   requestedHeight: arguments[1],
+                  screenWidth: arguments[2],
+                  screenHeight: arguments[3],
                   innerWidth: win.innerWidth,
                   innerHeight: win.innerHeight,
                   scale: parseFloat(
@@ -3051,30 +3148,54 @@ def main():
                   mainPaddingLeft: main
                     ? parseFloat(win.getComputedStyle(main).paddingLeft)
                     : null,
-                  mainMaxWidth: main
-                    ? parseFloat(win.getComputedStyle(main).maxWidth)
+                  mainWidth: main
+                    ? main.getBoundingClientRect().width
+                    : null,
+                  workbenchColumns: workbench
+                    ? win
+                        .getComputedStyle(workbench)
+                        .gridTemplateColumns.trim()
+                        .split(/\\s+/)
+                        .filter(Boolean).length
                     : null,
                 };
                 """,
-                [width, height],
+                [width, height, screen_w, screen_h],
             )
             scale_results.append(state)
         marionette.script(
             'document.getElementById("scale-preview")?.remove();'
         )
-        resolution_scale_ok = len(scale_results) == 5
+
+        resolution_scale_ok = len(scale_results) == len(scale_cases)
         for state in scale_results:
-            expected_scale = max(
-                0.9,
-                min(
-                    6.0,
-                    min(
-                        state["requestedWidth"] / 1920,
-                        state["requestedHeight"] / 1080,
-                    ),
-                ),
+            expected_scale = expected_ui_scale(
+                state["screenWidth"],
+                state["screenHeight"],
+                state["requestedWidth"],
             )
             expected_rounded = round(expected_scale, 3)
+            sidebar_base = 204 if state["requestedWidth"] <= 1180 else 240
+            expected_sidebar = sidebar_base * expected_rounded
+            expected_max_width = max(
+                1440 * expected_rounded,
+                0.85 * state["requestedWidth"] - 0.85 * expected_sidebar,
+            )
+            expected_main_width = min(
+                state["requestedWidth"] - expected_sidebar,
+                expected_max_width,
+            )
+            is_ultrawide = (
+                state["requestedWidth"] >= 2800
+                and state["requestedWidth"] / state["requestedHeight"] >= 21 / 9
+            )
+            expected_columns = (
+                3
+                if is_ultrawide
+                else 1
+                if state["requestedWidth"] <= 1080
+                else 2
+            )
             resolution_scale_ok = resolution_scale_ok and (
                 abs(state["innerWidth"] - state["requestedWidth"]) <= 1
                 and abs(state["innerHeight"] - state["requestedHeight"]) <= 1
@@ -3085,14 +3206,15 @@ def main():
                 and state["topbarHeight"] is not None
                 and abs(state["topbarHeight"] - 54 * expected_rounded) <= 0.8
                 and state["sidebarWidth"] is not None
-                and abs(state["sidebarWidth"] - 240 * expected_rounded) <= 1.0
+                and abs(state["sidebarWidth"] - expected_sidebar) <= 1.0
                 and state["mainPaddingLeft"] is not None
                 and abs(
                     state["mainPaddingLeft"] - 24 * expected_rounded
                 )
                 <= 0.5
-                and state["mainMaxWidth"] is not None
-                and abs(state["mainMaxWidth"] - 1440 * expected_rounded) <= 1.5
+                and state["mainWidth"] is not None
+                and abs(state["mainWidth"] - expected_main_width) <= 2.0
+                and state["workbenchColumns"] == expected_columns
             )
         if not resolution_scale_ok:
             print(
@@ -3701,6 +3823,1125 @@ def main():
             """,
             timeout=10,
         )
+
+        def preview_size(width: int, height: int):
+            marionette.script(
+                """
+                const frame = document.getElementById("responsive-preview");
+                frame.style.width = `${arguments[0]}px`;
+                frame.style.height = `${arguments[1]}px`;
+                """,
+                [width, height],
+            )
+            time.sleep(0.25)
+
+        def preview_nav(text: str):
+            marionette.wait_script(
+                """
+                const frame = document.getElementById("responsive-preview");
+                const doc = frame?.contentDocument;
+                if (!doc) return false;
+                const button = Array.from(doc.querySelectorAll(".nav-item"))
+                  .find((candidate) => candidate.textContent.includes(arguments[0]));
+                if (!button) return false;
+                button.click();
+                return true;
+                """,
+                [text],
+            )
+
+        nav_states = []
+        for width in (800, 740, 390, 380):
+            preview_size(width, 720)
+            nav_states.append(
+                marionette.script(
+                    """
+                    const frame = document.getElementById("responsive-preview");
+                    const doc = frame.contentDocument;
+                    const win = frame.contentWindow;
+                    const display = (selector) => {
+                      const element = doc.querySelector(selector);
+                      return element ? win.getComputedStyle(element).display : null;
+                    };
+                    const items = Array.from(doc.querySelectorAll(".nav-item")).map(
+                      (element) => {
+                        const rect = element.getBoundingClientRect();
+                        return {
+                          label: element.getAttribute("aria-label") || "",
+                          title: element.getAttribute("title") || "",
+                          width: rect.width,
+                          height: rect.height,
+                        };
+                      }
+                    );
+                    return {
+                      requested: arguments[0],
+                      actual: win.innerWidth,
+                      overflow:
+                        Math.max(
+                          doc.documentElement.scrollWidth,
+                          doc.body.scrollWidth
+                        ) >
+                        win.innerWidth + 1,
+                      brandCopy: display(".brand-copy"),
+                      sidebarBrand: display(".sidebar-brand"),
+                      topbarCrumb: display(".topbar-crumb"),
+                      labels: Array.from(doc.querySelectorAll(".nav-label")).map(
+                        (element) => win.getComputedStyle(element).display
+                      ),
+                      items,
+                    };
+                    """,
+                    [width],
+                )
+            )
+        nav_by_width = {state["requested"]: state for state in nav_states}
+
+        def nav_items_ok(state):
+            return len(state["items"]) == 6 and all(
+                item["label"]
+                and item["title"]
+                and item["width"] > 0
+                and item["height"] > 0
+                for item in state["items"]
+            )
+
+        narrow_nav_ok = (
+            all(
+                abs(state["actual"] - state["requested"]) <= 1
+                and not state["overflow"]
+                and nav_items_ok(state)
+                for state in nav_states
+            )
+            and nav_by_width[800]["brandCopy"] == "none"
+            and nav_by_width[800]["sidebarBrand"] != "none"
+            and nav_by_width[800]["topbarCrumb"] != "none"
+            and all(value != "none" for value in nav_by_width[800]["labels"])
+            and all(value == "none" for value in nav_by_width[740]["labels"])
+            and all(
+                item["width"] >= 43.5 and item["height"] >= 43.5
+                for item in nav_by_width[740]["items"]
+            )
+            and nav_by_width[390]["brandCopy"] == "none"
+            and nav_by_width[390]["sidebarBrand"] != "none"
+            and nav_by_width[390]["topbarCrumb"] == "none"
+            and all(value == "none" for value in nav_by_width[390]["labels"])
+            and all(
+                item["width"] >= 43.5 and item["height"] >= 43.5
+                for item in nav_by_width[390]["items"]
+            )
+            and nav_by_width[380]["sidebarBrand"] == "none"
+            and nav_by_width[380]["topbarCrumb"] == "none"
+            and all(value == "none" for value in nav_by_width[380]["labels"])
+            and all(
+                item["width"] >= 43.5 and item["height"] >= 43.5
+                for item in nav_by_width[380]["items"]
+            )
+        )
+        if not narrow_nav_ok:
+            print(
+                "narrow nav debug: "
+                + json.dumps(nav_states, ensure_ascii=False),
+                file=sys.stderr,
+            )
+        checks.append(("narrow-nav-icons", narrow_nav_ok))
+
+        preview_size(1200, 260)
+        preview_nav("设置")
+        marionette.wait_script(
+            """
+            const frame = document.getElementById("responsive-preview");
+            const doc = frame?.contentDocument;
+            return Boolean(doc) &&
+              doc.body.innerText.includes("运行设置") &&
+              Boolean(doc.getElementById("settings-log-level"));
+            """,
+            timeout=10,
+        )
+        time.sleep(0.3)
+        marionette.script(
+            """
+            const frame = document.getElementById("responsive-preview");
+            const doc = frame.contentDocument;
+            const main = doc.querySelector(".main");
+            const trigger = doc.getElementById("settings-log-level");
+            if (!main || !trigger) return false;
+            for (let attempt = 0; attempt < 3; attempt += 1) {
+              main.scrollTop += trigger.getBoundingClientRect().top - 200;
+            }
+            return true;
+            """
+        )
+        time.sleep(0.15)
+        marionette.script(
+            """
+            const frame = document.getElementById("responsive-preview");
+            const doc = frame.contentDocument;
+            const trigger = doc.getElementById("settings-log-level");
+            if (!trigger) return false;
+            trigger.focus();
+            trigger.click();
+            return true;
+            """
+        )
+        time.sleep(0.25)
+        popover_state = marionette.script(
+            """
+            const frame = document.getElementById("responsive-preview");
+            const doc = frame.contentDocument;
+            const win = frame.contentWindow;
+            const trigger = doc.getElementById("settings-log-level");
+            const popup = doc.getElementById("settings-log-level-listbox");
+            if (!trigger || !popup) return null;
+            const tr = trigger.getBoundingClientRect();
+            const pr = popup.getBoundingClientRect();
+            const mainRect = doc.querySelector(".main").getBoundingClientRect();
+            const style = win.getComputedStyle(popup);
+            return {
+              expanded: trigger.getAttribute("aria-expanded"),
+              above: popup.classList.contains("is-above"),
+              triggerTop: tr.top,
+              triggerBottom: tr.bottom,
+              popupTop: pr.top,
+              popupBottom: pr.bottom,
+              popupHeight: pr.height,
+              mainTop: mainRect.top,
+              mainBottom: mainRect.bottom,
+              viewportHeight: win.innerHeight,
+              maxHeight: parseFloat(style.maxHeight),
+              scrollHeight: popup.scrollHeight,
+              clientHeight: popup.clientHeight,
+              overflowY: style.overflowY,
+              optionCount: popup.querySelectorAll('[role="option"]').length,
+            };
+            """
+        )
+        popover_padding = marionette.script(
+            """
+            const frame = document.getElementById("responsive-preview");
+            const doc = frame.contentDocument;
+            const trigger = doc.getElementById("settings-log-level");
+            const popup = doc.getElementById("settings-log-level-listbox");
+            if (!trigger || !popup) return null;
+            const pr = popup.getBoundingClientRect();
+            const target =
+              doc.elementFromPoint(pr.left + pr.width / 2, pr.top + 1.5) || popup;
+            target.dispatchEvent(
+              new PointerEvent("pointerdown", {
+                bubbles: true,
+                cancelable: true,
+                pointerType: "mouse",
+                button: 0,
+              })
+            );
+            target.dispatchEvent(
+              new PointerEvent("pointerup", {
+                bubbles: true,
+                cancelable: true,
+                pointerType: "mouse",
+                button: 0,
+              })
+            );
+            trigger.blur();
+            popup.scrollTop = popup.scrollHeight;
+            return {
+              targetInside: popup.contains(target),
+              scrollTop: popup.scrollTop,
+            };
+            """
+        )
+        time.sleep(0.15)
+        popover_still_open = marionette.script(
+            """
+            const frame = document.getElementById("responsive-preview");
+            const doc = frame.contentDocument;
+            const trigger = doc.getElementById("settings-log-level");
+            return {
+              open:
+                doc.getElementById("settings-log-level-listbox") !== null &&
+                trigger?.getAttribute("aria-expanded") === "true",
+              activeIsBody: doc.activeElement === doc.body,
+            };
+            """
+        )
+        popover_tab = marionette.script(
+            """
+            const frame = document.getElementById("responsive-preview");
+            const doc = frame.contentDocument;
+            const win = frame.contentWindow;
+            const trigger = doc.getElementById("settings-log-level");
+            const popup = doc.getElementById("settings-log-level-listbox");
+            if (!trigger || !popup) return null;
+            const selector =
+              'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+            const candidates = Array.from(doc.querySelectorAll(selector)).filter(
+              (element) =>
+                element.tabIndex >= 0 &&
+                element.getClientRects().length > 0 &&
+                !popup.contains(element) &&
+                element.getAttribute("aria-hidden") !== "true"
+            );
+            const index = candidates.indexOf(trigger);
+            const expected = candidates[index + 1] || trigger;
+            const event = new win.KeyboardEvent("keydown", {
+              key: "Tab",
+              bubbles: true,
+              cancelable: true,
+            });
+            (doc.activeElement || doc.body).dispatchEvent(event);
+            return {
+              defaultPrevented: event.defaultPrevented,
+              expectedTag: expected?.tagName || "",
+              expectedId: expected?.id || "",
+              activeTag: doc.activeElement?.tagName || "",
+              activeId: doc.activeElement?.id || "",
+              movedToExpected: doc.activeElement === expected,
+            };
+            """
+        )
+        time.sleep(0.15)
+        popover_tab_after = marionette.script(
+            """
+            const frame = document.getElementById("responsive-preview");
+            const doc = frame.contentDocument;
+            const trigger = doc.getElementById("settings-log-level");
+            return {
+              expanded: trigger?.getAttribute("aria-expanded"),
+              popupGone:
+                doc.getElementById("settings-log-level-listbox") === null,
+            };
+            """
+        )
+        marionette.script(
+            """
+            const frame = document.getElementById("responsive-preview");
+            const doc = frame.contentDocument;
+            const trigger = doc.getElementById("settings-log-level");
+            if (!trigger) return false;
+            trigger.focus();
+            trigger.click();
+            return true;
+            """
+        )
+        time.sleep(0.2)
+        popover_escape = marionette.script(
+            """
+            const frame = document.getElementById("responsive-preview");
+            const doc = frame.contentDocument;
+            const win = frame.contentWindow;
+            const trigger = doc.getElementById("settings-log-level");
+            const popup = doc.getElementById("settings-log-level-listbox");
+            if (!trigger || !popup) return null;
+            const target = popup.querySelector('[role="option"]') || trigger;
+            target.focus();
+            const event = new win.KeyboardEvent("keydown", {
+              key: "Escape",
+              bubbles: true,
+              cancelable: true,
+            });
+            target.dispatchEvent(event);
+            return {
+              defaultPrevented: event.defaultPrevented,
+              focusReturned: doc.activeElement === trigger,
+            };
+            """
+        )
+        time.sleep(0.15)
+        popover_escape_after = marionette.script(
+            """
+            const frame = document.getElementById("responsive-preview");
+            const doc = frame.contentDocument;
+            return {
+              expanded: doc
+                .getElementById("settings-log-level")
+                ?.getAttribute("aria-expanded"),
+              popupGone:
+                doc.getElementById("settings-log-level-listbox") === null,
+            };
+            """
+        )
+        popover_placement_ok = (
+            popover_state is not None
+            and popover_state["expanded"] == "true"
+            and popover_state["above"] is True
+            and popover_state["optionCount"] == 5
+            and popover_state["popupBottom"]
+            <= popover_state["triggerTop"] + 0.5
+            and popover_state["popupTop"] >= popover_state["mainTop"] - 1
+            and popover_state["popupBottom"]
+            <= popover_state["viewportHeight"] + 0.5
+            and 0 < popover_state["maxHeight"] < 320 * 0.9
+            and popover_state["popupHeight"] <= popover_state["maxHeight"] + 1
+            and popover_state["scrollHeight"]
+            > popover_state["clientHeight"] + 1
+            and popover_state["overflowY"] in ("auto", "scroll")
+            and popover_padding is not None
+            and popover_padding["scrollTop"] > 0
+            and popover_still_open is not None
+            and popover_still_open["open"]
+            and popover_tab is not None
+            and popover_tab["defaultPrevented"]
+            and popover_tab["movedToExpected"]
+            and popover_tab_after["expanded"] == "false"
+            and popover_tab_after["popupGone"]
+            and popover_escape is not None
+            and popover_escape["defaultPrevented"]
+            and popover_escape["focusReturned"]
+            and popover_escape_after["expanded"] == "false"
+            and popover_escape_after["popupGone"]
+        )
+        if not popover_placement_ok:
+            print(
+                "popover debug: "
+                + json.dumps(
+                    {
+                        "state": popover_state,
+                        "padding": popover_padding,
+                        "still_open": popover_still_open,
+                        "tab": popover_tab,
+                        "tab_after": popover_tab_after,
+                        "escape": popover_escape,
+                        "escape_after": popover_escape_after,
+                    },
+                    ensure_ascii=False,
+                ),
+                file=sys.stderr,
+            )
+        checks.append(("popover-placement", popover_placement_ok))
+
+        preview_size(1440, 900)
+        marionette.script(
+            """
+            const frame = document.getElementById("responsive-preview");
+            frame.contentDocument.documentElement.setAttribute("dir", "rtl");
+            """
+        )
+        preview_nav("概览")
+        marionette.wait_script(
+            """
+            const frame = document.getElementById("responsive-preview");
+            return Boolean(
+              frame?.contentDocument?.body?.innerText.includes("运行概览")
+            );
+            """,
+            timeout=10,
+        )
+        marionette.wait_script(
+            """
+            const frame = document.getElementById("responsive-preview");
+            return Boolean(
+              frame?.contentDocument?.querySelector(".meter")
+            );
+            """,
+            timeout=10,
+        )
+        time.sleep(0.35)
+        rtl_meter = marionette.script(
+            """
+            const frame = document.getElementById("responsive-preview");
+            const doc = frame.contentDocument;
+            const win = frame.contentWindow;
+            const meter = doc.querySelector(".meter");
+            const bar = doc.querySelector(".meter-bar");
+            if (!meter || !bar) return null;
+            const mr = meter.getBoundingClientRect();
+            const br = bar.getBoundingClientRect();
+            const style = win.getComputedStyle(bar);
+            const parts = style.transformOrigin.trim().split(/\\s+/);
+            let originX = parseFloat(parts[0] || "0");
+            if (String(parts[0]).endsWith("%")) {
+              originX = (originX / 100) * mr.width;
+            }
+            return {
+              direction: win.getComputedStyle(doc.documentElement).direction,
+              originX,
+              meterWidth: mr.width,
+              meterLeft: mr.left,
+              meterRight: mr.right,
+              barLeft: br.left,
+              barRight: br.right,
+              barWidth: br.width,
+              transform: style.transform,
+            };
+            """
+        )
+
+        preview_nav("运行")
+        marionette.wait_script(
+            """
+            const frame = document.getElementById("responsive-preview");
+            const doc = frame?.contentDocument;
+            const items = doc
+              ? Array.from(doc.querySelectorAll(".segmented-item"))
+              : [];
+            return Boolean(doc) &&
+              doc.body.innerText.includes("运行时工作台") &&
+              items.length === 3;
+            """,
+            timeout=10,
+        )
+        time.sleep(0.35)
+        marionette.script(
+            """
+            const frame = document.getElementById("responsive-preview");
+            const doc = frame.contentDocument;
+            const direct = Array.from(doc.querySelectorAll(".segmented-item"))
+              .find((item) => item.textContent.trim() === "direct");
+            if (direct && !direct.disabled) direct.click();
+            return Boolean(direct && !direct.disabled);
+            """
+        )
+        marionette.wait_script(
+            """
+            const frame = document.getElementById("responsive-preview");
+            const doc = frame.contentDocument;
+            const active = doc.querySelector('.segmented-item[aria-pressed="true"]');
+            const items = Array.from(doc.querySelectorAll(".segmented-item"));
+            return active?.textContent.trim() === "direct" &&
+              items.every((item) => !item.disabled);
+            """,
+            timeout=10,
+        )
+        time.sleep(0.25)
+        rtl_segmented = marionette.script(
+            """
+            const frame = document.getElementById("responsive-preview");
+            const doc = frame.contentDocument;
+            const win = frame.contentWindow;
+            const items = Array.from(doc.querySelectorAll(".segmented-item"));
+            const thumb = doc.querySelector(".segmented-thumb");
+            const active = items.find(
+              (item) => item.getAttribute("aria-pressed") === "true"
+            );
+            if (!thumb || !active) return null;
+            const ar = active.getBoundingClientRect();
+            const tr = thumb.getBoundingClientRect();
+            const matrix = new win.DOMMatrixReadOnly(
+              win.getComputedStyle(thumb).transform
+            );
+            return {
+              disabled: items.some((item) => item.disabled),
+              active: active.textContent.trim(),
+              activeIndex: items.indexOf(active),
+              centerDiff: Math.abs(
+                ar.left + ar.width / 2 - (tr.left + tr.width / 2)
+              ),
+              translateX: matrix.m41,
+              thumbWidth: tr.width,
+            };
+            """
+        )
+        marionette.script(
+            """
+            const frame = document.getElementById("responsive-preview");
+            const doc = frame.contentDocument;
+            const global = Array.from(doc.querySelectorAll(".segmented-item"))
+              .find((item) => item.textContent.trim() === "global");
+            if (global && !global.disabled) global.click();
+            """
+        )
+        marionette.wait_script(
+            """
+            const frame = document.getElementById("responsive-preview");
+            const doc = frame.contentDocument;
+            const active = doc.querySelector('.segmented-item[aria-pressed="true"]');
+            const items = Array.from(doc.querySelectorAll(".segmented-item"));
+            return active?.textContent.trim() === "global" &&
+              items.every((item) => !item.disabled);
+            """,
+            timeout=10,
+        )
+        marionette.script(
+            """
+            const frame = document.getElementById("responsive-preview");
+            const doc = frame.contentDocument;
+            const win = frame.contentWindow;
+            const active = doc.querySelector('.segmented-item[aria-pressed="true"]');
+            if (!active) return false;
+            active.focus();
+            active.dispatchEvent(
+              new win.KeyboardEvent("keydown", {
+                key: "ArrowRight",
+                bubbles: true,
+                cancelable: true,
+              })
+            );
+            return true;
+            """
+        )
+        rtl_arrow_right = marionette.wait_script(
+            """
+            const frame = document.getElementById("responsive-preview");
+            const doc = frame.contentDocument;
+            const active = doc.querySelector('.segmented-item[aria-pressed="true"]');
+            const items = Array.from(doc.querySelectorAll(".segmented-item"));
+            return active?.textContent.trim() === "rule" &&
+              items.every((item) => !item.disabled);
+            """,
+            timeout=10,
+        )
+        marionette.script(
+            """
+            const frame = document.getElementById("responsive-preview");
+            const doc = frame.contentDocument;
+            const win = frame.contentWindow;
+            const active = doc.querySelector('.segmented-item[aria-pressed="true"]');
+            if (!active) return false;
+            active.focus();
+            active.dispatchEvent(
+              new win.KeyboardEvent("keydown", {
+                key: "ArrowLeft",
+                bubbles: true,
+                cancelable: true,
+              })
+            );
+            return true;
+            """
+        )
+        rtl_arrow_left = marionette.wait_script(
+            """
+            const frame = document.getElementById("responsive-preview");
+            const doc = frame.contentDocument;
+            const active = doc.querySelector('.segmented-item[aria-pressed="true"]');
+            const items = Array.from(doc.querySelectorAll(".segmented-item"));
+            return active?.textContent.trim() === "global" &&
+              items.every((item) => !item.disabled);
+            """,
+            timeout=10,
+        )
+        time.sleep(0.25)
+        rtl_segmented_after = marionette.script(
+            """
+            const frame = document.getElementById("responsive-preview");
+            const doc = frame.contentDocument;
+            const win = frame.contentWindow;
+            const items = Array.from(doc.querySelectorAll(".segmented-item"));
+            const thumb = doc.querySelector(".segmented-thumb");
+            const active = items.find(
+              (item) => item.getAttribute("aria-pressed") === "true"
+            );
+            if (!thumb || !active) return null;
+            const ar = active.getBoundingClientRect();
+            const tr = thumb.getBoundingClientRect();
+            const matrix = new win.DOMMatrixReadOnly(
+              win.getComputedStyle(thumb).transform
+            );
+            return {
+              active: active.textContent.trim(),
+              centerDiff: Math.abs(
+                ar.left + ar.width / 2 - (tr.left + tr.width / 2)
+              ),
+              translateX: matrix.m41,
+            };
+            """
+        )
+
+        preview_nav("Profiles")
+        marionette.wait_script(
+            """
+            const frame = document.getElementById("responsive-preview");
+            return Boolean(
+              frame?.contentDocument?.body?.innerText.includes("Profile 与订阅")
+            );
+            """,
+            timeout=10,
+        )
+        time.sleep(0.3)
+        marionette.script(
+            """
+            const frame = document.getElementById("responsive-preview");
+            const doc = frame.contentDocument;
+            const button = Array.from(doc.querySelectorAll("button"))
+              .find((candidate) => candidate.textContent.trim() === "导入订阅");
+            if (button) button.click();
+            """
+        )
+        marionette.wait_script(
+            """
+            const frame = document.getElementById("responsive-preview");
+            const doc = frame?.contentDocument;
+            return Boolean(doc?.querySelector("dialog[open] .switch input:checked"));
+            """,
+            timeout=10,
+        )
+        time.sleep(0.35)
+        switch_checked = marionette.script(
+            """
+            const frame = document.getElementById("responsive-preview");
+            const doc = frame.contentDocument;
+            const win = frame.contentWindow;
+            const input = doc.querySelector("dialog[open] .switch input:checked");
+            if (!input) return null;
+            const row = input.closest(".toggle-row");
+            const track = row.querySelector(".switch-track");
+            const thumb = row.querySelector(".switch-thumb");
+            const tr = track.getBoundingClientRect();
+            const hr = thumb.getBoundingClientRect();
+            const matrix = new win.DOMMatrixReadOnly(
+              win.getComputedStyle(thumb).transform
+            );
+            return {
+              checked: input.checked,
+              trackCenter: tr.left + tr.width / 2,
+              thumbCenter: hr.left + hr.width / 2,
+              translateX: matrix.m41,
+            };
+            """
+        )
+        marionette.script(
+            """
+            const frame = document.getElementById("responsive-preview");
+            const doc = frame.contentDocument;
+            const input = doc.querySelector("dialog[open] .switch input:checked");
+            if (input) input.click();
+            """
+        )
+        time.sleep(0.25)
+        switch_unchecked = marionette.script(
+            """
+            const frame = document.getElementById("responsive-preview");
+            const doc = frame.contentDocument;
+            const win = frame.contentWindow;
+            const input = doc.querySelector(
+              "dialog[open] .switch input:not(:checked)"
+            );
+            if (!input) return null;
+            const row = input.closest(".toggle-row");
+            const track = row.querySelector(".switch-track");
+            const thumb = row.querySelector(".switch-thumb");
+            const tr = track.getBoundingClientRect();
+            const hr = thumb.getBoundingClientRect();
+            const matrix = new win.DOMMatrixReadOnly(
+              win.getComputedStyle(thumb).transform
+            );
+            return {
+              checked: input.checked,
+              trackCenter: tr.left + tr.width / 2,
+              thumbCenter: hr.left + hr.width / 2,
+              translateX: matrix.m41,
+            };
+            """
+        )
+        marionette.script(
+            """
+            const frame = document.getElementById("responsive-preview");
+            const doc = frame.contentDocument;
+            const input = doc.querySelector(
+              "dialog[open] .switch input:not(:checked)"
+            );
+            if (input) input.click();
+            """
+        )
+        time.sleep(0.25)
+        switch_rechecked = marionette.script(
+            """
+            const frame = document.getElementById("responsive-preview");
+            const doc = frame.contentDocument;
+            const win = frame.contentWindow;
+            const input = doc.querySelector("dialog[open] .switch input:checked");
+            if (!input) return null;
+            const row = input.closest(".toggle-row");
+            const track = row.querySelector(".switch-track");
+            const thumb = row.querySelector(".switch-thumb");
+            const tr = track.getBoundingClientRect();
+            const hr = thumb.getBoundingClientRect();
+            const matrix = new win.DOMMatrixReadOnly(
+              win.getComputedStyle(thumb).transform
+            );
+            return {
+              checked: input.checked,
+              trackCenter: tr.left + tr.width / 2,
+              thumbCenter: hr.left + hr.width / 2,
+              translateX: matrix.m41,
+            };
+            """
+        )
+        marionette.script(
+            """
+            const frame = document.getElementById("responsive-preview");
+            const doc = frame.contentDocument;
+            const dialog = doc.querySelector("dialog[open]");
+            const cancel = Array.from(dialog?.querySelectorAll("button") ?? [])
+              .find((candidate) => candidate.textContent.trim() === "取消");
+            if (cancel) cancel.click();
+            """
+        )
+        marionette.wait_script(
+            """
+            const frame = document.getElementById("responsive-preview");
+            return Boolean(frame?.contentDocument) &&
+              !frame.contentDocument.querySelector("dialog[open]");
+            """,
+            timeout=10,
+        )
+        time.sleep(0.2)
+        marionette.script(
+            """
+            const frame = document.getElementById("responsive-preview");
+            const doc = frame.contentDocument;
+            const button = Array.from(doc.querySelectorAll("button"))
+              .find((candidate) => candidate.textContent.trim() === "新建 profile");
+            if (button) button.click();
+            """
+        )
+        marionette.wait_script(
+            """
+            const frame = document.getElementById("responsive-preview");
+            const doc = frame?.contentDocument;
+            return Boolean(doc?.querySelector("dialog[open]")) &&
+              Boolean(doc.getElementById("profile-kind"));
+            """,
+            timeout=10,
+        )
+        time.sleep(0.35)
+        marionette.script(
+            """
+            const frame = document.getElementById("responsive-preview");
+            const doc = frame.contentDocument;
+            const trigger = doc.getElementById("profile-kind");
+            if (!trigger) return false;
+            trigger.focus();
+            trigger.click();
+            return true;
+            """
+        )
+        time.sleep(0.2)
+        rtl_select = marionette.script(
+            """
+            const frame = document.getElementById("responsive-preview");
+            const doc = frame.contentDocument;
+            const win = frame.contentWindow;
+            const trigger = doc.getElementById("profile-kind");
+            const popup = doc.getElementById("profile-kind-listbox");
+            if (!trigger || !popup) return null;
+            const tr = trigger.getBoundingClientRect();
+            const pr = popup.getBoundingClientRect();
+            return {
+              direction: win.getComputedStyle(doc.documentElement).direction,
+              popupAlignsTrigger:
+                Math.abs(pr.left - tr.left) <= 1.5 &&
+                Math.abs(pr.right - tr.right) <= 1.5,
+              popupInside:
+                pr.left >= -0.5 && pr.right <= win.innerWidth + 0.5,
+            };
+            """
+        )
+        marionette.script(
+            """
+            const frame = document.getElementById("responsive-preview");
+            const doc = frame.contentDocument;
+            const win = frame.contentWindow;
+            const trigger = doc.getElementById("profile-kind");
+            if (!trigger) return false;
+            trigger.dispatchEvent(
+              new win.KeyboardEvent("keydown", {
+                key: "Escape",
+                bubbles: true,
+                cancelable: true,
+              })
+            );
+            return true;
+            """
+        )
+        marionette.wait_script(
+            """
+            const frame = document.getElementById("responsive-preview");
+            const doc = frame?.contentDocument;
+            return Boolean(doc) &&
+              doc.getElementById("profile-kind-listbox") === null;
+            """,
+            timeout=10,
+        )
+        marionette.script(
+            """
+            const frame = document.getElementById("responsive-preview");
+            const doc = frame.contentDocument;
+            const dialog = doc.querySelector("dialog[open]");
+            const cancel = Array.from(dialog?.querySelectorAll("button") ?? [])
+              .find((candidate) => candidate.textContent.trim() === "取消");
+            if (cancel) cancel.click();
+            """
+        )
+        marionette.wait_script(
+            """
+            const frame = document.getElementById("responsive-preview");
+            return Boolean(frame?.contentDocument) &&
+              !frame.contentDocument.querySelector("dialog[open]");
+            """,
+            timeout=10,
+        )
+        rtl_ok = (
+            rtl_meter is not None
+            and rtl_meter["direction"] == "rtl"
+            and abs(rtl_meter["originX"] - rtl_meter["meterWidth"]) <= 1
+            and abs(rtl_meter["barRight"] - rtl_meter["meterRight"]) <= 1
+            and rtl_meter["barWidth"] < rtl_meter["meterWidth"]
+            and rtl_meter["barLeft"] > rtl_meter["meterLeft"]
+            and rtl_segmented is not None
+            and not rtl_segmented["disabled"]
+            and rtl_segmented["active"] == "direct"
+            and rtl_segmented["activeIndex"] == 2
+            and rtl_segmented["centerDiff"] <= 2
+            and rtl_segmented["translateX"] < 0
+            and rtl_arrow_right is True
+            and rtl_arrow_left is True
+            and rtl_segmented_after is not None
+            and rtl_segmented_after["active"] == "global"
+            and rtl_segmented_after["centerDiff"] <= 2
+            and rtl_segmented_after["translateX"] < 0
+            and all(
+                state is not None
+                and state["checked"] is expected_checked
+                and (
+                    state["thumbCenter"] < state["trackCenter"]
+                    if expected_checked
+                    else state["thumbCenter"] > state["trackCenter"]
+                )
+                and (
+                    state["translateX"] < 0
+                    if expected_checked
+                    else abs(state["translateX"]) <= 0.5
+                )
+                for state, expected_checked in zip(
+                    (switch_checked, switch_unchecked, switch_rechecked),
+                    (True, False, True),
+                )
+            )
+            and rtl_select is not None
+            and rtl_select["direction"] == "rtl"
+            and rtl_select["popupAlignsTrigger"]
+            and rtl_select["popupInside"]
+        )
+        if not rtl_ok:
+            print(
+                "rtl debug: "
+                + json.dumps(
+                    {
+                        "meter": rtl_meter,
+                        "segmented": rtl_segmented,
+                        "arrow_right": rtl_arrow_right,
+                        "arrow_left": rtl_arrow_left,
+                        "segmented_after": rtl_segmented_after,
+                        "switch_checked": switch_checked,
+                        "switch_unchecked": switch_unchecked,
+                        "switch_rechecked": switch_rechecked,
+                        "select": rtl_select,
+                    },
+                    ensure_ascii=False,
+                ),
+                file=sys.stderr,
+            )
+        checks.append(("rtl-mirroring", rtl_ok))
+
+        preview_size(1200, 320)
+        marionette.script(
+            """
+            const frame = document.getElementById("responsive-preview");
+            frame.contentDocument.documentElement.removeAttribute("dir");
+            """
+        )
+        time.sleep(0.2)
+        marionette.script(
+            """
+            const frame = document.getElementById("responsive-preview");
+            const doc = frame.contentDocument;
+            const button = Array.from(doc.querySelectorAll("button"))
+              .find((candidate) => candidate.textContent.trim() === "新建 profile");
+            if (button) button.click();
+            """
+        )
+        marionette.wait_script(
+            """
+            const frame = document.getElementById("responsive-preview");
+            const doc = frame?.contentDocument;
+            return Boolean(doc?.querySelector("dialog[open]")) &&
+              Boolean(doc.getElementById("profile-name"));
+            """,
+            timeout=10,
+        )
+        time.sleep(0.4)
+        modal_state = marionette.script(
+            """
+            const frame = document.getElementById("responsive-preview");
+            const doc = frame.contentDocument;
+            const win = frame.contentWindow;
+            const dialog = doc.querySelector("dialog[open]");
+            if (!dialog) return null;
+            const head = dialog.querySelector(".dialog-head");
+            const body = dialog.querySelector(".dialog-body");
+            const foot = dialog.querySelector(".dialog-foot");
+            const rect = (element) => {
+              const value = element.getBoundingClientRect();
+              return {
+                top: value.top,
+                bottom: value.bottom,
+                left: value.left,
+                right: value.right,
+                width: value.width,
+                height: value.height,
+              };
+            };
+            const selector =
+              'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+            const focusables = Array.from(dialog.querySelectorAll(selector)).filter(
+              (element) =>
+                element.tabIndex >= 0 &&
+                element.getClientRects().length > 0 &&
+                element.getAttribute("aria-hidden") !== "true" &&
+                !element.hasAttribute("hidden")
+            );
+            const style = win.getComputedStyle(body);
+            return {
+              viewportHeight: win.innerHeight,
+              dialog: rect(dialog),
+              head: rect(head),
+              body: rect(body),
+              foot: rect(foot),
+              bodyOverflowY: style.overflowY,
+              bodyScrollHeight: body.scrollHeight,
+              bodyClientHeight: body.clientHeight,
+              focusCount: focusables.length,
+              firstFocusable:
+                focusables[0]?.id ||
+                focusables[0]?.className ||
+                focusables[0]?.tagName ||
+                "",
+              lastFocusableText:
+                focusables[focusables.length - 1]?.textContent.trim() || "",
+            };
+            """
+        )
+        modal_scrolled = marionette.script(
+            """
+            const frame = document.getElementById("responsive-preview");
+            const doc = frame.contentDocument;
+            const dialog = doc.querySelector("dialog[open]");
+            if (!dialog) return null;
+            const head = dialog.querySelector(".dialog-head");
+            const body = dialog.querySelector(".dialog-body");
+            const foot = dialog.querySelector(".dialog-foot");
+            body.scrollTop = body.scrollHeight;
+            const dialogRect = dialog.getBoundingClientRect();
+            const headRect = head.getBoundingClientRect();
+            const footRect = foot.getBoundingClientRect();
+            return {
+              scrollTop: body.scrollTop,
+              headTop: headRect.top,
+              headBottom: headRect.bottom,
+              footTop: footRect.top,
+              footBottom: footRect.bottom,
+              dialogTop: dialogRect.top,
+              dialogBottom: dialogRect.bottom,
+            };
+            """
+        )
+        modal_trap = marionette.script(
+            """
+            const frame = document.getElementById("responsive-preview");
+            const doc = frame.contentDocument;
+            const win = frame.contentWindow;
+            const dialog = doc.querySelector("dialog[open]");
+            if (!dialog) return null;
+            const selector =
+              'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+            const focusables = Array.from(dialog.querySelectorAll(selector)).filter(
+              (element) =>
+                element.tabIndex >= 0 &&
+                element.getClientRects().length > 0 &&
+                element.getAttribute("aria-hidden") !== "true" &&
+                !element.hasAttribute("hidden")
+            );
+            const first = focusables[0];
+            const last = focusables[focusables.length - 1];
+            if (!first || !last) return null;
+            last.focus();
+            const forward = new win.KeyboardEvent("keydown", {
+              key: "Tab",
+              bubbles: true,
+              cancelable: true,
+            });
+            last.dispatchEvent(forward);
+            const wrappedForward =
+              doc.activeElement === first && forward.defaultPrevented;
+            first.focus();
+            const backward = new win.KeyboardEvent("keydown", {
+              key: "Tab",
+              bubbles: true,
+              cancelable: true,
+              shiftKey: true,
+            });
+            first.dispatchEvent(backward);
+            const wrappedBackward =
+              doc.activeElement === last && backward.defaultPrevented;
+            return { wrappedForward, wrappedBackward };
+            """
+        )
+        modal_scroll_focus_ok = (
+            modal_state is not None
+            and modal_state["dialog"]["top"] >= -0.5
+            and modal_state["dialog"]["bottom"]
+            <= modal_state["viewportHeight"] + 0.5
+            and modal_state["head"]["height"] > 0
+            and modal_state["foot"]["height"] > 0
+            and modal_state["head"]["top"]
+            >= modal_state["dialog"]["top"] - 0.5
+            and modal_state["foot"]["bottom"]
+            <= modal_state["dialog"]["bottom"] + 0.5
+            and modal_state["bodyOverflowY"] in ("auto", "scroll")
+            and modal_state["bodyScrollHeight"]
+            > modal_state["bodyClientHeight"] + 1
+            and modal_state["focusCount"] >= 3
+            and modal_scrolled is not None
+            and modal_scrolled["scrollTop"] > 0
+            and abs(modal_scrolled["headTop"] - modal_state["head"]["top"]) <= 1
+            and abs(modal_scrolled["headBottom"] - modal_state["head"]["bottom"])
+            <= 1
+            and abs(modal_scrolled["footTop"] - modal_state["foot"]["top"]) <= 1
+            and abs(modal_scrolled["footBottom"] - modal_state["foot"]["bottom"])
+            <= 1
+            and abs(modal_scrolled["dialogTop"] - modal_state["dialog"]["top"])
+            <= 1
+            and abs(
+                modal_scrolled["dialogBottom"] - modal_state["dialog"]["bottom"]
+            )
+            <= 1
+            and modal_trap is not None
+            and modal_trap["wrappedForward"]
+            and modal_trap["wrappedBackward"]
+        )
+        if not modal_scroll_focus_ok:
+            print(
+                "modal scroll focus debug: "
+                + json.dumps(
+                    {
+                        "state": modal_state,
+                        "scrolled": modal_scrolled,
+                        "trap": modal_trap,
+                    },
+                    ensure_ascii=False,
+                ),
+                file=sys.stderr,
+            )
+        checks.append(("modal-scroll-focus", modal_scroll_focus_ok))
+        marionette.script(
+            """
+            const frame = document.getElementById("responsive-preview");
+            const doc = frame.contentDocument;
+            const dialog = doc.querySelector("dialog[open]");
+            const cancel = Array.from(dialog?.querySelectorAll("button") ?? [])
+              .find((candidate) => candidate.textContent.trim() === "取消");
+            if (cancel) cancel.click();
+            """
+        )
+        marionette.wait_script(
+            """
+            const frame = document.getElementById("responsive-preview");
+            return Boolean(frame?.contentDocument) &&
+              !frame.contentDocument.querySelector("dialog[open]");
+            """,
+            timeout=10,
+        )
+        preview_size(320, 720)
         marionette.wait_script(
             """
             const frame = document.getElementById("responsive-preview");
