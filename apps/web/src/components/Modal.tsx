@@ -137,6 +137,7 @@ export function ConfirmDialog({
 
   return (
     <dialog
+      aria-busy={busy || undefined}
       aria-describedby={description ? descriptionId : undefined}
       aria-labelledby={titleId}
       className="dialog dialog-confirm motion-dialog"

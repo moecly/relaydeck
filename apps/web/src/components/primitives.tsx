@@ -1,4 +1,12 @@
-import { cloneElement, isValidElement, useEffect, useId, useRef, useState } from "react";
+import {
+  Children,
+  cloneElement,
+  isValidElement,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from "react";
 import type {
   ButtonHTMLAttributes,
   CSSProperties,
@@ -401,10 +409,12 @@ export function KpiStrip({
   className?: string;
   children: ReactNode;
 }) {
+  const count = Children.count(children);
   return (
     <section
       aria-label={label}
       className={cx("kpi-strip", className)}
+      data-count={count}
       style={
         columns
           ? ({ "--kpi-columns": columns } as CSSProperties)
@@ -559,7 +569,7 @@ export function SegmentedControl<T extends string>({
       }
     >
       <span aria-hidden="true" className="segmented-thumb" />
-      {options.map((option) => (
+      {options.map((option, index) => (
         <button
           aria-pressed={option.value === value}
           className="segmented-item"
@@ -568,6 +578,7 @@ export function SegmentedControl<T extends string>({
           onClick={() => {
             if (option.value !== value) onChange(option.value);
           }}
+          tabIndex={index === selectedIndex ? 0 : -1}
           title={option.title}
           type="button"
         >

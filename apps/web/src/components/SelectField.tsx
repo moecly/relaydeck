@@ -120,6 +120,8 @@ export function SelectField<T extends string>({
   }, [open]);
 
   const selected = options.find((option) => option.value === value);
+  const selectedTitle =
+    typeof selected?.label === "string" ? selected.label : undefined;
 
   return (
     <div
@@ -141,6 +143,7 @@ export function SelectField<T extends string>({
         onKeyDown={onKeyDown}
         ref={triggerRef}
         role="combobox"
+        title={selectedTitle ?? placeholder}
         type="button"
       >
         <span className={selected ? "select-value" : "select-placeholder"}>

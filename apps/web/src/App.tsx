@@ -505,7 +505,6 @@ export default function App() {
     );
   }
 
-  const current = pageItems.find((item) => item.key === page) ?? pageItems[0];
   const navIndex = Math.max(
     pageItems.findIndex((item) => item.key === page),
     0,
@@ -584,9 +583,7 @@ export default function App() {
       <div className="workspace">
         <header className="topbar">
           <div className="topbar-context">
-            <span className="topbar-crumb">
-              {t("Control plane", "控制面")} / {current.label}
-            </span>
+            <span className="topbar-crumb">{t("Control plane", "控制面")}</span>
           </div>
           <div className="topbar-actions">
             {loadError && (
