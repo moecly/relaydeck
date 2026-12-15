@@ -367,8 +367,10 @@ impl Daemon {
                 "system proxy changes must use system_proxy.update so the helper applies them",
             ));
         }
-        relaydeck_config::validate_dns(&incoming.dns)
-            .map_err(|error| ApiError::bad_request(error.to_string()))?;
+        if incoming.dns.enabled || incoming.tun.enabled {
+            relaydeck_config::validate_dns_fields(&incoming.dns)
+                .map_err(|error| ApiError::bad_request(error.to_string()))?;
+        }
         relaydeck_config::validate_geo(&incoming.geo)
             .map_err(|error| ApiError::bad_request(error.to_string()))?;
         let mut effects = Vec::new();

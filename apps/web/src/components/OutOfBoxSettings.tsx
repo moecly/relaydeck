@@ -428,18 +428,21 @@ function StringListEditor({
 
 export function DnsSettingsCard({
   value,
+  tunEnabled = false,
   dirty,
   disabled,
   onReset,
   onChange,
 }: {
   value: DnsConfig;
+  tunEnabled?: boolean;
   dirty: boolean;
   disabled: boolean;
   onReset: () => void;
   onChange: (updater: (current: DnsConfig) => DnsConfig) => void;
 }) {
   const { t } = useI18n();
+  const effectiveManaged = value.enabled || tunEnabled;
   const [policyText, setPolicyText] = useState(() =>
     formatPolicy(value.nameserver_policy),
   );
@@ -470,8 +473,8 @@ export function DnsSettingsCard({
       }
       icon="server"
       subtitle={t(
-        "When disabled, the profile DNS is preserved; when enabled, the daemon overrides it after Merge/Script.",
-        "关闭时保留 profile 原有 DNS；启用后由 daemon 在 Merge/Script 之后覆盖。",
+        "When TUN is enabled or DNS management is on, the daemon overrides the profile DNS after Merge/Script. Otherwise the profile DNS is preserved.",
+        "TUN 开启或启用接管时，由 daemon 在 Merge/Script 之后覆盖 profile DNS；否则保留 profile 原有 DNS。",
       )}
       title="DNS"
     >
@@ -483,10 +486,18 @@ export function DnsSettingsCard({
             onChange((current) => ({ ...current, enabled: checked }))
           }
         />
-        <Badge tone={value.enabled ? "success" : "neutral"}>
-          {value.enabled ? t("managed", "托管") : t("profile", "profile")}
+        <Badge tone={effectiveManaged ? "success" : "neutral"}>
+          {effectiveManaged ? t("managed", "托管") : t("profile", "profile")}
         </Badge>
       </div>
+      {tunEnabled && !value.enabled && (
+        <p className="section-note">
+          {t(
+            "TUN is enabled, so DNS is managed automatically to keep fake-IP and node resolution working.",
+            "TUN 已开启，DNS 会自动托管，确保 fake-IP 与节点域名解析正常工作。",
+          )}
+        </p>
+      )}
       <fieldset className="settings-fieldset" disabled={disabled}>
         <div className="form-grid three">
           <Field htmlFor="settings-dns-listen" label="Listen">

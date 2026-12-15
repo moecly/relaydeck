@@ -1238,6 +1238,7 @@ export function SettingsPage({
         disabled={saving === "all"}
         onChange={dnsDraft.update}
         onReset={dnsDraft.reset}
+        tunEnabled={tunDraft.value.enabled}
         value={dnsDraft.value}
       />
 

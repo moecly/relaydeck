@@ -8,7 +8,10 @@ pub mod render;
 pub mod store;
 
 pub use paths::Paths;
-pub use render::{RenderInputs, RenderedConfig, render_mihomo_config, validate_dns, validate_geo};
+pub use render::{
+    RenderInputs, RenderedConfig, render_mihomo_config, validate_dns, validate_dns_fields,
+    validate_geo,
+};
 pub use store::ConfigStore;
 
 use thiserror::Error;
