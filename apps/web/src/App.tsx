@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { CSSProperties } from "react";
 import { api } from "./api/client";
 import { notify } from "./notifications";
 import type {
@@ -26,8 +27,10 @@ import {
   Banner,
   Button,
   Card,
+  ContrastToggle,
   EmptyState,
   LanguageToggle,
+  PaletteToggle,
   Spinner,
   ThemeToggle,
 } from "./components/primitives";
@@ -127,7 +130,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!notice) return;
+    if (!notice || notice.kind !== "ok") return;
     if (noticeTimer.current) window.clearTimeout(noticeTimer.current);
     noticeTimer.current = window.setTimeout(() => setNotice(null), 5000);
     return () => {
@@ -486,6 +489,10 @@ export default function App() {
   }
 
   const current = pageItems.find((item) => item.key === page) ?? pageItems[0];
+  const navIndex = Math.max(
+    pageItems.findIndex((item) => item.key === page),
+    0,
+  );
 
   return (
     <div className="app-shell">
@@ -503,20 +510,23 @@ export default function App() {
           </span>
         </div>
 
-        <nav aria-label={t("Main navigation", "主导航")} className="nav">
+        <nav
+          aria-label={t("Main navigation", "主导航")}
+          className="nav"
+          style={{ "--nav-index": navIndex } as CSSProperties}
+        >
+          <span aria-hidden="true" className="nav-indicator" />
           {pageItems.map((item) => (
             <button
               aria-current={page === item.key ? "page" : undefined}
               className="nav-item"
               key={item.key}
               onClick={() => navigate(item.key)}
+              title={item.hint}
               type="button"
             >
-              <Icon className="nav-icon" name={item.icon} size={17} />
-              <span className="nav-copy">
-                <span className="nav-label">{item.label}</span>
-                <span className="nav-hint">{item.hint}</span>
-              </span>
+              <Icon className="nav-icon" name={item.icon} size={16} />
+              <span className="nav-label">{item.label}</span>
             </button>
           ))}
         </nav>
@@ -539,6 +549,8 @@ export default function App() {
           <div className="sidebar-actions">
             <LanguageToggle />
             <ThemeToggle />
+            <PaletteToggle />
+            <ContrastToggle />
             <Button
               aria-label={t("Sign out", "退出登录")}
               icon={<Icon name="logout" size={15} />}
@@ -558,7 +570,6 @@ export default function App() {
             <span className="topbar-crumb">
               {t("Control plane", "控制面")} / {current.label}
             </span>
-            <span className="topbar-hint">{current.hint}</span>
           </div>
           <div className="topbar-actions">
             {loadError && (
@@ -597,6 +608,15 @@ export default function App() {
             )}
             {loadError && (
               <Banner
+                action={
+                  <Button
+                    onClick={() => void manualRefresh()}
+                    size="sm"
+                    variant="secondary"
+                  >
+                    {t("Retry", "重试")}
+                  </Button>
+                }
                 onDismiss={() => setLoadError(null)}
                 title={
                   status

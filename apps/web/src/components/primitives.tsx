@@ -316,11 +316,13 @@ export function Banner({
   title,
   children,
   onDismiss,
+  action,
 }: {
   tone?: "danger" | "success" | "warning" | "info";
   title?: ReactNode;
   children: ReactNode;
   onDismiss?: () => void;
+  action?: ReactNode;
 }) {
   const { t } = useI18n();
   return (
@@ -336,6 +338,7 @@ export function Banner({
         {title && <strong>{title}</strong>}
         <div>{children}</div>
       </div>
+      {action && <div className="banner-action">{action}</div>}
       {onDismiss && (
         <IconButton
           label={t("Dismiss notification", "关闭提示")}
@@ -531,9 +534,11 @@ export function SegmentedControl<T extends string>({
         <button
           aria-pressed={option.value === value}
           className="segmented-item"
-          disabled={disabled || option.value === value}
+          disabled={disabled}
           key={option.value}
-          onClick={() => onChange(option.value)}
+          onClick={() => {
+            if (option.value !== value) onChange(option.value);
+          }}
           title={option.title}
           type="button"
         >

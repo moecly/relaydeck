@@ -752,6 +752,7 @@ dialog {
   [data-motion="value-flash"],
   [data-motion="pulse"],
   [data-motion="flow"],
+  .live-state.is-on .live-dot::after,
   .status-dot--live::after,
   .activity-path.is-active {
     animation: none !important;
@@ -774,6 +775,10 @@ dialog {
 
   .nav-indicator,
   .segmented-thumb {
+    transition: none !important;
+  }
+
+  .meter-bar {
     transition: none !important;
   }
 

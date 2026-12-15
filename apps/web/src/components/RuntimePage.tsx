@@ -11,13 +11,19 @@ import type {
 } from "../api/types";
 import { errorMessage, type Tone } from "../format";
 import { useI18n } from "../i18n";
+import { ConfirmDialog } from "./Modal";
+import { Icon } from "./icons";
+import { SelectField } from "./SelectField";
 import {
   Badge,
   Banner,
   Button,
   Card,
   EmptyState,
+  KpiItem,
+  KpiStrip,
   PageHeader,
+  SegmentedControl,
   Spinner,
 } from "./primitives";
 
@@ -75,6 +81,7 @@ export function RuntimePage({
   const [error, setError] = useState<string | null>(null);
   const [trafficLive, setTrafficLive] = useState(false);
   const [logsLive, setLogsLive] = useState(false);
+  const [confirmCloseAll, setConfirmCloseAll] = useState(false);
   const pausedRef = useRef(logsPaused);
 
   useEffect(() => {
@@ -203,13 +210,6 @@ export function RuntimePage({
   }
 
   async function closeAll() {
-    if (
-      !window.confirm(
-        t("Close all active connections?", "关闭全部活动连接？"),
-      )
-    ) {
-      return;
-    }
     setBusy("close-all");
     try {
       const result = await api.closeAllRuntimeConnections();
@@ -223,6 +223,7 @@ export function RuntimePage({
       setError(errorMessage(nextError));
     } finally {
       setBusy(null);
+      setConfirmCloseAll(false);
     }
   }
 
@@ -318,7 +319,7 @@ export function RuntimePage({
     }
   }
 
-  if (error && !proxies && offline) {
+  if (error && !proxies) {
     return (
       <Card>
         <EmptyState
@@ -335,7 +336,16 @@ export function RuntimePage({
               : "mihomo 未启动或 external-controller 未就绪；请在设置中启动 core，并检查控制器地址和 secret。",
           )}
         />
-        <Banner tone="danger">{error}</Banner>
+        <Banner
+          action={
+            <Button onClick={() => void load()} size="sm" variant="secondary">
+              {t("Retry", "重试")}
+            </Button>
+          }
+          tone="danger"
+        >
+          {error}
+        </Banner>
       </Card>
     );
   }
@@ -375,9 +385,10 @@ export function RuntimePage({
       ? true
       : entry.payload.toLowerCase().includes(logFilter.trim().toLowerCase()),
   );
+  const coreVersion = health?.version ?? proxies?.version;
 
   return (
-    <div className="page-stack">
+    <div className="page-stack motion-view-in">
       {offline && (
         <Banner title={t("Offline preview", "离线预览")} tone="warning">
           {t(
@@ -386,7 +397,19 @@ export function RuntimePage({
           )}
         </Banner>
       )}
-      {error && <Banner tone="danger">{error}</Banner>}
+      {error && (
+        <Banner
+          action={
+            <Button onClick={() => void load()} size="sm" variant="secondary">
+              {t("Retry", "重试")}
+            </Button>
+          }
+          onDismiss={() => setError(null)}
+          tone="danger"
+        >
+          {error}
+        </Banner>
+      )}
       <PageHeader
         actions={
           <div className="button-row">
@@ -413,53 +436,49 @@ export function RuntimePage({
         title={t("Runtime workbench", "运行时工作台")}
       />
 
-      <div className="stat-grid">
-        <Card className="stat-card">
-          <span className="stat-label">Mode</span>
-          <strong className="stat-value">{mode}</strong>
-          <div className="button-row">
-            {["rule", "global", "direct"].map((candidate) => (
-              <Button
-                key={candidate}
-                disabled={offline || busy === "mode" || mode === candidate}
-                onClick={() => void changeMode(candidate)}
-                size="sm"
-                variant={mode === candidate ? "primary" : "secondary"}
-              >
-                {candidate}
-              </Button>
-            ))}
-          </div>
-        </Card>
-        <Card className="stat-card">
-          <span className="stat-label">Traffic</span>
-          <strong className="stat-value">
-            ↓ {formatBytes(traffic.down)}/s
-          </strong>
-          <span className="muted">↑ {formatBytes(traffic.up)}/s</span>
-        </Card>
-        <Card className="stat-card">
-          <span className="stat-label">Connections</span>
-          <strong className="stat-value">{activeConnections.length}</strong>
-          <span className="muted">
-            ↓ {formatBytes(connections?.downloadTotal ?? 0)} · ↑{" "}
-            {formatBytes(connections?.uploadTotal ?? 0)}
-          </span>
-        </Card>
-        <Card className="stat-card">
-          <span className="stat-label">Core</span>
-          <strong className="stat-value">
-            {offline
+      <KpiStrip columns={4} label={t("Runtime metrics", "运行指标")}>
+        <KpiItem
+          label={t("Mode", "模式")}
+          note={
+            offline
               ? t("profile preview", "profile 预览")
-              : health?.version ?? proxies?.version
-                ? `mihomo ${health?.version ?? proxies?.version}`
-                : "mihomo"}
-          </strong>
-          <span className="muted">
-            {health?.mode ?? mode} · {visibleGroups.length} {t("groups", "个组")}
-          </span>
-        </Card>
-      </div>
+              : t("Switch through daemon", "通过 daemon 切换")
+          }
+        >
+          <SegmentedControl
+            disabled={offline || busy === "mode"}
+            label={t("Runtime mode", "运行模式")}
+            onChange={(next) => void changeMode(next)}
+            options={[
+              { value: "rule", label: "rule" },
+              { value: "global", label: "global" },
+              { value: "direct", label: "direct" },
+            ]}
+            value={mode}
+          />
+        </KpiItem>
+        <KpiItem
+          label="Traffic"
+          note={`↑ ${formatBytes(traffic.up)}/s`}
+          value={`↓ ${formatBytes(traffic.down)}/s`}
+        />
+        <KpiItem
+          label={t("Connections", "连接")}
+          note={`↓ ${formatBytes(connections?.downloadTotal ?? 0)} · ↑ ${formatBytes(connections?.uploadTotal ?? 0)}`}
+          value={activeConnections.length}
+        />
+        <KpiItem
+          label="Core"
+          note={`${health?.mode ?? mode} · ${visibleGroups.length} ${t("groups", "个组")}`}
+          value={
+            offline
+              ? t("profile preview", "profile 预览")
+              : coreVersion
+                ? `mihomo ${coreVersion}`
+                : "mihomo"
+          }
+        />
+      </KpiStrip>
 
       <Card
         title={t("Proxy groups", "代理组")}
@@ -526,12 +545,18 @@ export function RuntimePage({
                         return (
                           <span className="chip-wrap" key={member}>
                             <button
+                              aria-busy={
+                                busy === `select:${group.name}:${member}` ||
+                                undefined
+                              }
+                              aria-pressed={current}
                               className={`chip ${current ? "chip-active" : ""}`}
                               disabled={
                                 offline || busy === `select:${group.name}:${member}`
                               }
                               onClick={() => void selectNode(group.name, member)}
                               title={node?.type}
+                              type="button"
                             >
                               <span>{member}</span>
                               {delay !== undefined && (
@@ -547,14 +572,23 @@ export function RuntimePage({
                               )}
                             </button>
                             <button
+                              aria-busy={
+                                busy === `delay:${member}` || undefined
+                              }
+                              aria-label={t(
+                                "Test {name} delay",
+                                "测试 {name} 延迟",
+                                { name: member },
+                              )}
                               className="chip-delay"
                               disabled={offline || busy === `delay:${member}`}
                               onClick={() => void testDelay(member, false)}
                               title={t("Test {name} delay", "测试 {name} 延迟", {
                                 name: member,
                               })}
+                              type="button"
                             >
-                              ⚡
+                              <Icon name="zap" size={14} />
                             </button>
                           </span>
                         );
@@ -578,14 +612,21 @@ export function RuntimePage({
                             )}
                           </span>
                           <button
+                            aria-busy={busy === `delay:${member}` || undefined}
+                            aria-label={t(
+                              "Test {name} delay",
+                              "测试 {name} 延迟",
+                              { name: member },
+                            )}
                             className="chip-delay"
                             disabled={offline || busy === `delay:${member}`}
                             onClick={() => void testDelay(member, false)}
                             title={t("Test {name} delay", "测试 {name} 延迟", {
                               name: member,
                             })}
+                            type="button"
                           >
-                            ⚡
+                            <Icon name="zap" size={14} />
                           </button>
                         </span>
                       ))}
@@ -628,14 +669,21 @@ export function RuntimePage({
         ) : (
           <div className="table-wrap">
             <table className="data-table">
+              <caption className="sr-only">
+                {t("Proxy and rule providers", "代理与规则 provider")}
+              </caption>
               <thead>
                 <tr>
-                  <th>{t("Type", "类型")}</th>
-                  <th>{t("Name", "名称")}</th>
-                  <th>vehicle</th>
-                  <th>{t("Items", "条目")}</th>
-                  <th>{t("Updated", "更新时间")}</th>
-                  <th />
+                  <th scope="col">{t("Type", "类型")}</th>
+                  <th scope="col">{t("Name", "名称")}</th>
+                  <th scope="col">vehicle</th>
+                  <th className="num" scope="col">
+                    {t("Items", "条目")}
+                  </th>
+                  <th scope="col">{t("Updated", "更新时间")}</th>
+                  <th scope="col">
+                    <span className="sr-only">{t("Actions", "操作")}</span>
+                  </th>
                 </tr>
               </thead>
               <tbody>
@@ -648,7 +696,7 @@ export function RuntimePage({
                     </td>
                     <td className="mono">{provider.name}</td>
                     <td className="mono">{provider.vehicle_type || "—"}</td>
-                    <td className="mono">{provider.item_count}</td>
+                    <td className="mono num">{provider.item_count}</td>
                     <td className="mono">{provider.updated_at ?? "—"}</td>
                     <td>
                       <Button
@@ -682,9 +730,11 @@ export function RuntimePage({
         actions={
           <div className="button-row">
             <input
+              aria-label={t("Search connections", "搜索连接")}
               className="input input-compact"
               onChange={(event) => setConnectionQuery(event.target.value)}
               placeholder={t("Search host / rule / chain", "搜索 host / rule / chain")}
+              type="search"
               value={connectionQuery}
             />
             <Button
@@ -696,7 +746,7 @@ export function RuntimePage({
             </Button>
             <Button
               disabled={busy === "close-all" || activeConnections.length === 0}
-              onClick={() => void closeAll()}
+              onClick={() => setConfirmCloseAll(true)}
               size="sm"
               variant="danger"
             >
@@ -716,13 +766,20 @@ export function RuntimePage({
         ) : (
           <div className="table-wrap">
             <table className="data-table">
+              <caption className="sr-only">
+                {t("Active connections", "活动连接")}
+              </caption>
               <thead>
                 <tr>
-                  <th>{t("Destination", "目标")}</th>
-                  <th>{t("Chain", "链路")}</th>
-                  <th>{t("Rule", "规则")}</th>
-                  <th>{t("Traffic", "流量")}</th>
-                  <th />
+                  <th scope="col">{t("Destination", "目标")}</th>
+                  <th scope="col">{t("Chain", "链路")}</th>
+                  <th scope="col">{t("Rule", "规则")}</th>
+                  <th className="num" scope="col">
+                    {t("Traffic", "流量")}
+                  </th>
+                  <th scope="col">
+                    <span className="sr-only">{t("Actions", "操作")}</span>
+                  </th>
                 </tr>
               </thead>
               <tbody>
@@ -745,7 +802,7 @@ export function RuntimePage({
                         <span className="muted"> {connection.rulePayload}</span>
                       )}
                     </td>
-                    <td className="mono">
+                    <td className="mono num">
                       ↓ {formatBytes(connection.download)} · ↑ {formatBytes(connection.upload)}
                     </td>
                     <td>
@@ -777,12 +834,17 @@ export function RuntimePage({
             ) : (
               <div className="table-wrap">
                 <table className="data-table">
+                  <caption className="sr-only">
+                    {t("Connection history", "连接历史")}
+                  </caption>
                   <thead>
                     <tr>
-                      <th>{t("Destination", "目标")}</th>
-                      <th>{t("Chain", "链路")}</th>
-                      <th>{t("Rule", "规则")}</th>
-                      <th>{t("Traffic", "流量")}</th>
+                      <th scope="col">{t("Destination", "目标")}</th>
+                      <th scope="col">{t("Chain", "链路")}</th>
+                      <th scope="col">{t("Rule", "规则")}</th>
+                      <th className="num" scope="col">
+                        {t("Traffic", "流量")}
+                      </th>
                     </tr>
                   </thead>
                   <tbody>
@@ -812,7 +874,7 @@ export function RuntimePage({
                             {connection.chains.join(" → ") || "DIRECT"}
                           </td>
                           <td className="mono">{connection.rule || "—"}</td>
-                          <td className="mono">
+                          <td className="mono num">
                             ↓ {formatBytes(connection.download)} · ↑{" "}
                             {formatBytes(connection.upload)}
                           </td>
@@ -835,9 +897,11 @@ export function RuntimePage({
         actions={
           <div className="button-row">
             <input
+              aria-label={t("Filter logs", "过滤日志")}
               className="input input-compact"
               onChange={(event) => setLogFilter(event.target.value)}
               placeholder={t("Filter logs", "过滤日志")}
+              type="search"
               value={logFilter}
             />
             <Button
@@ -850,16 +914,18 @@ export function RuntimePage({
             <Button onClick={() => setLogs([])} size="sm" variant="secondary">
               {t("Clear", "清空")}
             </Button>
-            <select
-              className="input input-compact"
+            <SelectField
+              ariaLabel={t("Log level", "日志级别")}
+              className="select-field-compact"
+              onChange={setLevel}
+              options={[
+                { value: "error", label: "error" },
+                { value: "warning", label: "warning" },
+                { value: "info", label: "info" },
+                { value: "debug", label: "debug" },
+              ]}
               value={level}
-              onChange={(event) => setLevel(event.target.value)}
-            >
-              <option value="error">error</option>
-              <option value="warning">warning</option>
-              <option value="info">info</option>
-              <option value="debug">debug</option>
-            </select>
+            />
           </div>
         }
       >
@@ -895,6 +961,21 @@ export function RuntimePage({
           </ul>
         )}
       </Card>
+      <ConfirmDialog
+        busy={busy === "close-all"}
+        confirmLabel={t("Close all", "关闭全部")}
+        description={t(
+          "Close {count} active connection(s)? Existing streams will be interrupted.",
+          "关闭 {count} 条活动连接？现有连接会被中断。",
+          { count: activeConnections.length },
+        )}
+        onCancel={() => {
+          if (busy !== "close-all") setConfirmCloseAll(false);
+        }}
+        onConfirm={() => void closeAll()}
+        open={confirmCloseAll}
+        title={t("Close all connections?", "关闭全部连接？")}
+      />
     </div>
   );
 }

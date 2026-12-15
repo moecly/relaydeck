@@ -19,6 +19,7 @@ export function SelectField<T extends string>({
   ariaLabel,
   ariaDescribedBy,
   ariaInvalid = false,
+  className,
 }: {
   id?: string;
   value: T;
@@ -29,6 +30,7 @@ export function SelectField<T extends string>({
   ariaLabel?: string;
   ariaDescribedBy?: string;
   ariaInvalid?: boolean;
+  className?: string;
 }) {
   const { t } = useI18n();
   const generatedId = useId();
@@ -120,7 +122,10 @@ export function SelectField<T extends string>({
   const selected = options.find((option) => option.value === value);
 
   return (
-    <div className={`select-field${open ? " is-open" : ""}`} ref={wrapperRef}>
+    <div
+      className={`select-field${open ? " is-open" : ""}${className ? ` ${className}` : ""}`}
+      ref={wrapperRef}
+    >
       <button
         aria-activedescendant={open ? optionId(activeIndex) : undefined}
         aria-controls={listId}
