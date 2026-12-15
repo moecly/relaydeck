@@ -64,6 +64,26 @@ def api(url: str, token: str, method: str = "GET", body=None):
         raise RuntimeError(f"{method} {url} -> HTTP {error.code}: {detail}") from error
 
 
+def create_local_profile(port: int, token: str, content: str) -> dict:
+    profile = api(
+        f"http://127.0.0.1:{port}/api/v1/profiles",
+        token,
+        "POST",
+        {
+            "name": "tun-smoke",
+            "kind": "local",
+            "content": content,
+        },
+    )
+    api(
+        f"http://127.0.0.1:{port}/api/v1/profiles/{profile['id']}/select",
+        token,
+        "POST",
+        {},
+    )
+    return profile
+
+
 def link_exists(device: str) -> bool:
     return (
         subprocess.run(
@@ -137,6 +157,29 @@ def main():
             }
         )
         api(config_url, token, "PUT", config)
+        profile = create_local_profile(
+            args.port,
+            token,
+            """mixed-port: 7890
+allow-lan: false
+mode: rule
+log-level: info
+proxies: []
+proxy-groups:
+  - name: PROXY
+    type: select
+    proxies:
+      - DIRECT
+rules:
+  - MATCH,DIRECT
+""",
+        )
+        checks.append(
+            (
+                "profile-selected",
+                api(config_url, token)["active_profile"] == profile["id"],
+            )
+        )
         helper_status = api(
             f"http://127.0.0.1:{args.port}/api/v1/helper",
             token,

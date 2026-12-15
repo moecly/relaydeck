@@ -4,6 +4,8 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
+pub const CURRENT_CONFIG_VERSION: u32 = 2;
+
 fn null_as_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
 where
     D: Deserializer<'de>,
@@ -37,7 +39,7 @@ fn default_interval() -> u64 {
 }
 
 fn default_version() -> u32 {
-    1
+    CURRENT_CONFIG_VERSION
 }
 
 fn default_core_kind() -> CoreKind {
@@ -82,10 +84,6 @@ fn default_core_auto_install() -> bool {
 
 fn default_manifest_url() -> String {
     String::new()
-}
-
-fn default_profile_name() -> String {
-    "Default".to_string()
 }
 
 fn default_pac_content() -> String {
@@ -757,13 +755,22 @@ pub struct RulesConfig {
     pub mode: String,
     #[serde(default)]
     pub rules: Vec<Rule>,
+    #[serde(default)]
+    pub prepend: Vec<Rule>,
+    #[serde(default)]
+    pub append: Vec<Rule>,
+    #[serde(default)]
+    pub delete: Vec<String>,
 }
 
 impl Default for RulesConfig {
     fn default() -> Self {
         Self {
             mode: "rule".to_string(),
-            rules: vec![Rule::new("MATCH,DIRECT")],
+            rules: Vec::new(),
+            prepend: Vec::new(),
+            append: Vec::new(),
+            delete: Vec::new(),
         }
     }
 }
@@ -793,48 +800,6 @@ pub struct AppConfig {
 
 impl Default for AppConfig {
     fn default() -> Self {
-        let default_profile = Profile {
-            id: uuid::Uuid::new_v4().to_string(),
-            name: default_profile_name(),
-            kind: ProfileKind::Local,
-            url: None,
-            file: Some("default.yaml".to_string()),
-            updated_at: None,
-            etag: None,
-            last_modified: None,
-            interval_minutes: default_interval(),
-            auto_update: false,
-            selected: true,
-            subscription_userinfo: None,
-        };
-        let merge = Profile {
-            id: uuid::Uuid::new_v4().to_string(),
-            name: "Merge".to_string(),
-            kind: ProfileKind::Merge,
-            url: None,
-            file: Some("merge.yaml".to_string()),
-            updated_at: None,
-            etag: None,
-            last_modified: None,
-            interval_minutes: 0,
-            auto_update: false,
-            selected: false,
-            subscription_userinfo: None,
-        };
-        let script = Profile {
-            id: uuid::Uuid::new_v4().to_string(),
-            name: "Script".to_string(),
-            kind: ProfileKind::Script,
-            url: None,
-            file: Some("script.rhai".to_string()),
-            updated_at: None,
-            etag: None,
-            last_modified: None,
-            interval_minutes: 0,
-            auto_update: false,
-            selected: false,
-            subscription_userinfo: None,
-        };
         Self {
             version: default_version(),
             core: CoreConfig::default(),
@@ -848,7 +813,7 @@ impl Default for AppConfig {
             updates: UpdateConfig::default(),
             rules: RulesConfig::default(),
             proxy_selections: BTreeMap::new(),
-            profiles: vec![default_profile, merge, script],
+            profiles: Vec::new(),
             active_profile: None,
             last_subscription_update: None,
             extra: BTreeMap::new(),
@@ -935,10 +900,24 @@ mod tests {
     #[test]
     fn select_profile_updates_flags() {
         let mut config = AppConfig::default();
-        let id = config.profiles[0].id.clone();
+        let profile = Profile::local("local", "local.yaml");
+        let id = profile.id.clone();
+        config.profiles.push(profile);
         assert!(config.select_profile(&id));
         assert_eq!(config.active_profile.as_deref(), Some(id.as_str()));
         assert!(config.profiles[0].selected);
+    }
+
+    #[test]
+    fn default_config_has_no_profiles_or_implicit_rules() {
+        let config = AppConfig::default();
+        assert!(config.profiles.is_empty());
+        assert!(config.active_profile.is_none());
+        assert!(config.rules.rules.is_empty());
+        assert!(config.rules.prepend.is_empty());
+        assert!(config.rules.append.is_empty());
+        assert!(config.rules.delete.is_empty());
+        assert_eq!(config.version, CURRENT_CONFIG_VERSION);
     }
 
     #[test]
@@ -1586,9 +1565,16 @@ pub struct ProfileImportResult {
     pub warnings: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RulesUpdateRequest {
+    #[serde(default)]
     pub rules: Vec<Rule>,
+    #[serde(default)]
+    pub prepend: Vec<Rule>,
+    #[serde(default)]
+    pub append: Vec<Rule>,
+    #[serde(default)]
+    pub delete: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

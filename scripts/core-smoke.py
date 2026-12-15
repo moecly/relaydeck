@@ -51,6 +51,26 @@ def api(url: str, token: str, method: str = "GET", body=None):
         return json.loads(response.read())
 
 
+def create_local_profile(port: int, token: str, content: str) -> dict:
+    profile = api(
+        f"http://127.0.0.1:{port}/api/v1/profiles",
+        token,
+        "POST",
+        {
+            "name": "core-smoke",
+            "kind": "local",
+            "content": content,
+        },
+    )
+    api(
+        f"http://127.0.0.1:{port}/api/v1/profiles/{profile['id']}/select",
+        token,
+        "POST",
+        {},
+    )
+    return profile
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--daemon", default="target/debug/relaydeck")
@@ -92,6 +112,37 @@ def main():
         config = updated["config"]
         checks.append(("config-mihomo", config["core"]["kind"] == "mihomo"))
         checks.append(("config-dns", config["dns"]["enabled"] is True))
+        checks.append(
+            (
+                "profiles-empty-on-first-start",
+                api(f"http://127.0.0.1:{args.port}/api/v1/profiles", token) == [],
+            )
+        )
+        profile = create_local_profile(
+            args.port,
+            token,
+            """mixed-port: 7890
+allow-lan: false
+mode: rule
+log-level: info
+proxies: []
+proxy-groups:
+  - name: PROXY
+    type: select
+    proxies:
+      - DIRECT
+rules:
+  - DOMAIN-SUFFIX,google.com,DIRECT
+  - MATCH,DIRECT
+""",
+        )
+        selected_config = api(config_url, token)
+        checks.append(
+            (
+                "profile-selected",
+                selected_config["active_profile"] == profile["id"],
+            )
+        )
 
         core_start = api(
             f"http://127.0.0.1:{args.port}/api/v1/core/start",
@@ -126,6 +177,12 @@ def main():
                 and "listen: 127.0.0.1:11053" in rendered["yaml"],
             )
         )
+        checks.append(
+            (
+                "profile-rules-preserved",
+                "DOMAIN-SUFFIX,google.com,DIRECT" in rendered["yaml"],
+            )
+        )
         mihomo = find_mihomo(args.mihomo)
         test = subprocess.run(
             [mihomo, "-d", str(core_home), "-t", "-f", str(runtime)],
@@ -138,6 +195,7 @@ def main():
             print(test.stdout)
             print(test.stderr, file=sys.stderr)
 
+        config = api(config_url, token)
         config["dns"]["listen"] = "127.0.0.1:11054"
         reload_result = api(config_url, token, "PUT", config)
         checks.append(

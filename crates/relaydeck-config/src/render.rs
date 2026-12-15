@@ -1,6 +1,6 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
-use relaydeck_protocol::{AppConfig, DnsConfig, GeoConfig, Profile};
+use relaydeck_protocol::{AppConfig, DnsConfig, GeoConfig, Profile, Rule};
 use rhai::{Dynamic, Engine, Map, Scope};
 use serde_yaml_ng::{Mapping, Value};
 
@@ -24,8 +24,13 @@ pub struct RenderedConfig {
 
 pub fn render_mihomo_config(inputs: &RenderInputs) -> Result<RenderedConfig> {
     let mut warnings = Vec::new();
-    let base = parse_mapping("profile", &inputs.base_yaml)?;
-    let mut config = base;
+    let mut config = parse_mapping("profile", &inputs.base_yaml)?;
+
+    apply_rules(&mut config, &inputs.app);
+    apply_control_plane(&mut config, &inputs.app);
+    apply_dns(&mut config, &inputs.app)?;
+    apply_geo(&mut config, &inputs.app)?;
+    apply_tun(&mut config, &inputs.app)?;
 
     if !inputs.merge_yaml.trim().is_empty() {
         let merge = parse_mapping("merge profile", &inputs.merge_yaml)?;
@@ -36,7 +41,9 @@ pub fn render_mihomo_config(inputs: &RenderInputs) -> Result<RenderedConfig> {
         config = run_script(config, &inputs.script, &inputs.profile.name, &mut warnings)?;
     }
 
-    apply_rules(&mut config, &inputs.app);
+    // CVR applies Merge/Script after TUN/DNS defaults and then re-enforces the
+    // daemon-owned fields, so scripts can edit rules/proxies but never the
+    // control plane.
     apply_control_plane(&mut config, &inputs.app);
     apply_dns(&mut config, &inputs.app)?;
     apply_geo(&mut config, &inputs.app)?;
@@ -132,16 +139,47 @@ fn run_script(
 }
 
 fn apply_rules(config: &mut Mapping, app: &AppConfig) {
-    let rules: Vec<Value> = app
+    let override_rules = enabled_rule_values(&app.rules.rules);
+    let prepend = enabled_rule_values(&app.rules.prepend);
+    let append = enabled_rule_values(&app.rules.append);
+    let delete = app
         .rules
-        .rules
+        .delete
+        .iter()
+        .map(|value| value.trim())
+        .filter(|value| !value.is_empty())
+        .collect::<HashSet<_>>();
+    if override_rules.is_empty() && prepend.is_empty() && append.is_empty() && delete.is_empty() {
+        return;
+    }
+
+    let mut rules = if !override_rules.is_empty() {
+        override_rules
+    } else {
+        match config.remove(&Value::String("rules".into())) {
+            Some(Value::Sequence(items)) => items,
+            _ => Vec::new(),
+        }
+    };
+    if !delete.is_empty() {
+        rules.retain(|item| match item {
+            Value::String(rule) => !delete.contains(rule.as_str()),
+            _ => true,
+        });
+    }
+    let mut next = Vec::with_capacity(prepend.len() + rules.len() + append.len());
+    next.extend(prepend);
+    next.extend(rules);
+    next.extend(append);
+    config.insert(Value::String("rules".into()), Value::Sequence(next));
+}
+
+fn enabled_rule_values(rules: &[Rule]) -> Vec<Value> {
+    rules
         .iter()
         .filter(|rule| rule.enabled && !rule.value.trim().is_empty())
         .map(|rule| Value::String(rule.value.clone()))
-        .collect();
-    if !rules.is_empty() {
-        config.insert(Value::String("rules".into()), Value::Sequence(rules));
-    }
+        .collect()
 }
 
 fn apply_control_plane(config: &mut Mapping, app: &AppConfig) {
@@ -666,7 +704,113 @@ mod tests {
         .expect("render succeeds");
         let value: Value = serde_yaml_ng::from_str(&rendered.yaml).expect("valid yaml");
         assert_eq!(value["dns"]["enable"], Value::Bool(true));
-        assert_eq!(value["rules"][0], Value::String("MATCH,DIRECT".into()));
+        assert_eq!(value["rules"][0], Value::String("NEW".into()));
+    }
+
+    #[test]
+    fn default_app_keeps_profile_rules() {
+        let app = AppConfig::default();
+        let rendered = render_from_parts(
+            &app,
+            &profile(),
+            "proxies: []\nrules:\n  - DOMAIN-SUFFIX,google.com,PROXY\n  - MATCH,DIRECT\n",
+            "",
+            "",
+        )
+        .expect("render succeeds");
+        let value: Value = serde_yaml_ng::from_str(&rendered.yaml).expect("valid yaml");
+        assert_eq!(
+            value["rules"][0],
+            Value::String("DOMAIN-SUFFIX,google.com,PROXY".into())
+        );
+        assert_eq!(value["rules"][1], Value::String("MATCH,DIRECT".into()));
+    }
+
+    #[test]
+    fn rule_extensions_prepend_append_and_delete_before_merge() {
+        let mut app = AppConfig::default();
+        app.rules.prepend = vec![Rule::new("DOMAIN-SUFFIX,prepend.example,PROXY")];
+        app.rules.append = vec![Rule::new("MATCH,PROXY")];
+        app.rules.delete = vec!["DOMAIN-SUFFIX,old.example,DIRECT".into()];
+        let rendered = render_from_parts(
+            &app,
+            &profile(),
+            "proxies: []\nrules:\n  - DOMAIN-SUFFIX,old.example,DIRECT\n  - DOMAIN-SUFFIX,kept.example,PROXY\n",
+            "",
+            "",
+        )
+        .expect("render succeeds");
+        let value: Value = serde_yaml_ng::from_str(&rendered.yaml).expect("valid yaml");
+        let rules = value["rules"].as_sequence().expect("rules sequence");
+        assert_eq!(
+            rules,
+            &vec![
+                Value::String("DOMAIN-SUFFIX,prepend.example,PROXY".into()),
+                Value::String("DOMAIN-SUFFIX,kept.example,PROXY".into()),
+                Value::String("MATCH,PROXY".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn explicit_rules_replace_profile_rules_before_extensions() {
+        let mut app = AppConfig::default();
+        app.rules.rules = vec![Rule::new("DOMAIN-SUFFIX,override.example,PROXY")];
+        app.rules.append = vec![Rule::new("MATCH,PROXY")];
+        let rendered = render_from_parts(
+            &app,
+            &profile(),
+            "proxies: []\nrules:\n  - MATCH,DIRECT\n",
+            "",
+            "",
+        )
+        .expect("render succeeds");
+        let value: Value = serde_yaml_ng::from_str(&rendered.yaml).expect("valid yaml");
+        assert_eq!(
+            value["rules"],
+            Value::Sequence(vec![
+                Value::String("DOMAIN-SUFFIX,override.example,PROXY".into()),
+                Value::String("MATCH,PROXY".into()),
+            ])
+        );
+    }
+
+    #[test]
+    fn disabled_rule_extensions_leave_profile_rules_untouched() {
+        let mut app = AppConfig::default();
+        let mut disabled = Rule::new("DOMAIN-SUFFIX,disabled.example,PROXY");
+        disabled.enabled = false;
+        app.rules.prepend = vec![disabled];
+        let rendered = render_from_parts(
+            &app,
+            &profile(),
+            "proxies: []\nrules:\n  - MATCH,DIRECT\n",
+            "",
+            "",
+        )
+        .expect("render succeeds");
+        let value: Value = serde_yaml_ng::from_str(&rendered.yaml).expect("valid yaml");
+        assert_eq!(
+            value["rules"],
+            Value::Sequence(vec![Value::String("MATCH,DIRECT".into())])
+        );
+    }
+
+    #[test]
+    fn merge_can_replace_rules_after_rule_extensions() {
+        let mut app = AppConfig::default();
+        app.rules.prepend = vec![Rule::new("DOMAIN-SUFFIX,prepend.example,PROXY")];
+        let rendered = render_from_parts(
+            &app,
+            &profile(),
+            "proxies: []\nrules:\n  - MATCH,DIRECT\n",
+            "rules:\n  - MATCH,PROXY\n",
+            "",
+        )
+        .expect("render succeeds");
+        let value: Value = serde_yaml_ng::from_str(&rendered.yaml).expect("valid yaml");
+        assert_eq!(value["rules"][0], Value::String("MATCH,PROXY".into()));
+        assert_eq!(value["rules"].as_sequence().expect("rules").len(), 1);
     }
 
     #[test]

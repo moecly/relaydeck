@@ -151,6 +151,34 @@ def main():
         config["core"]["kind"] = "fake"
         config["core"]["auto_start"] = False
         api_json(args.port, token, "PUT", "/api/v1/config", config)
+        profile = api_json(
+            args.port,
+            token,
+            "POST",
+            "/api/v1/profiles",
+            {
+                "name": "perf-core",
+                "kind": "local",
+                "content": (
+                    "mixed-port: 7890\n"
+                    "proxies: []\n"
+                    "proxy-groups:\n"
+                    "  - name: PROXY\n"
+                    "    type: select\n"
+                    "    proxies:\n"
+                    "      - DIRECT\n"
+                    "rules:\n"
+                    "  - MATCH,DIRECT\n"
+                ),
+            },
+        )
+        api_json(
+            args.port,
+            token,
+            "POST",
+            f"/api/v1/profiles/{profile['id']}/select",
+            {},
+        )
         api_json(args.port, token, "POST", "/api/v1/core/start", {})
         time.sleep(10)
         rss = rss_mib(process.pid)

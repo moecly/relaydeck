@@ -827,7 +827,13 @@ async fn handle_rules(
                 )
             })?;
             let result: Value = client
-                .call(method::RULES_UPDATE, &RulesUpdateRequest { rules })
+                .call(
+                    method::RULES_UPDATE,
+                    &RulesUpdateRequest {
+                        rules,
+                        ..Default::default()
+                    },
+                )
                 .await?;
             print_json(json, &result)?;
         }

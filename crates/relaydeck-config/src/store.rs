@@ -3,13 +3,39 @@ use std::io::{Read, Write};
 use std::path::Path;
 
 use fs2::FileExt;
-use relaydeck_protocol::AppConfig;
+use relaydeck_protocol::{AppConfig, CURRENT_CONFIG_VERSION, Profile, ProfileKind};
 use tempfile::NamedTempFile;
 
 use crate::paths::Paths;
 use crate::{ConfigError, Result};
 
 const LOCK_FILE: &str = ".relaydeck.lock";
+const LEGACY_DEFAULT_FILE: &str = "default.yaml";
+const LEGACY_MERGE_FILE: &str = "merge.yaml";
+const LEGACY_SCRIPT_FILE: &str = "script.rhai";
+const LEGACY_DEFAULT_CONTENT: &str = r#"# RelayDeck starter profile.
+mixed-port: 7890
+allow-lan: false
+mode: rule
+log-level: info
+proxies: []
+proxy-groups:
+  - name: PROXY
+    type: select
+    proxies:
+      - DIRECT
+rules:
+  - MATCH,DIRECT
+"#;
+const LEGACY_MERGE_CONTENT: &str = "{}\n";
+const LEGACY_SCRIPT_CONTENT: &str = r#"// RelayDeck script profile (Rhai).
+// The variable `config` is the YAML mapping after Merge has been applied.
+// Use set_path/remove_path/merge_value for deterministic transformations.
+//
+// Example:
+//   set_path(config, "dns.enable", true);
+//   set_path(config, "profile.store-selected", true);
+"#;
 
 pub struct ConfigStore {
     paths: Paths,
@@ -26,9 +52,23 @@ impl ConfigStore {
 
     pub fn load_or_create(&self) -> Result<AppConfig> {
         self.paths.ensure()?;
-        self.ensure_default_files()?;
         if self.paths.config_file.exists() {
-            self.load()
+            let mut config = self.load()?;
+            let mut cleanup = Vec::new();
+            if self.migrate(&mut config, &mut cleanup)? {
+                self.save(&config)?;
+            }
+            for file in cleanup {
+                if !config
+                    .profiles
+                    .iter()
+                    .any(|profile| profile.file.as_deref() == Some(file.as_str()))
+                    && let Err(error) = self.delete_profile(&file)
+                {
+                    tracing::warn!(%error, file, "failed to remove migrated default profile file");
+                }
+            }
+            Ok(config)
         } else {
             let config = AppConfig::default();
             self.save(&config)?;
@@ -41,12 +81,11 @@ impl ConfigStore {
         let mut content = String::new();
         file.read_to_string(&mut content)?;
         let mut config: AppConfig = serde_yaml_ng::from_str(&content)?;
-        if config.profiles.is_empty() {
-            return Err(ConfigError::Invalid(
-                "configuration has no profiles; refusing to start".into(),
-            ));
-        }
-        if config.active_profile.is_none() {
+        let active_valid = config
+            .active_profile
+            .as_ref()
+            .is_some_and(|id| config.profiles.iter().any(|profile| &profile.id == id));
+        if !active_valid {
             config.active_profile = config
                 .profiles
                 .iter()
@@ -181,46 +220,59 @@ impl ConfigStore {
         Ok(())
     }
 
-    fn ensure_default_files(&self) -> Result<()> {
-        self.paths.ensure()?;
-        let defaults = [
-            (
-                "default.yaml",
-                r#"# RelayDeck starter profile.
-mixed-port: 7890
-allow-lan: false
-mode: rule
-log-level: info
-proxies: []
-proxy-groups:
-  - name: PROXY
-    type: select
-    proxies:
-      - DIRECT
-rules:
-  - MATCH,DIRECT
-"#,
-            ),
-            ("merge.yaml", "{}\n"),
-            (
-                "script.rhai",
-                r#"// RelayDeck script profile (Rhai).
-// The variable `config` is the YAML mapping after Merge has been applied.
-// Use set_path/remove_path/merge_value for deterministic transformations.
-//
-// Example:
-//   set_path(config, "dns.enable", true);
-//   set_path(config, "profile.store-selected", true);
-"#,
-            ),
-        ];
-        for (file, content) in defaults {
-            let path = self.paths.profile_path(file)?;
-            if !path.exists() {
-                atomic_write(&path, content.as_bytes())?;
-            }
+    fn migrate(&self, config: &mut AppConfig, cleanup: &mut Vec<String>) -> Result<bool> {
+        if config.version >= CURRENT_CONFIG_VERSION {
+            return Ok(false);
         }
-        Ok(())
+
+        if config.rules.rules.len() == 1
+            && config.rules.rules[0].enabled
+            && config.rules.rules[0].value.trim() == "MATCH,DIRECT"
+            && config.rules.prepend.is_empty()
+            && config.rules.append.is_empty()
+            && config.rules.delete.is_empty()
+        {
+            config.rules.rules.clear();
+        }
+
+        let mut retained = Vec::with_capacity(config.profiles.len());
+        for profile in config.profiles.drain(..) {
+            if let Some(file) = legacy_generated_profile_file(&profile) {
+                if self.profile_matches_legacy(file, legacy_template(file)) {
+                    cleanup.push(file.to_string());
+                    continue;
+                }
+            }
+            retained.push(profile);
+        }
+        config.profiles = retained;
+
+        let active_valid = config
+            .active_profile
+            .as_ref()
+            .is_some_and(|id| config.profiles.iter().any(|profile| &profile.id == id));
+        if !active_valid {
+            config.active_profile = config
+                .profiles
+                .iter()
+                .find(|profile| profile.selected)
+                .or_else(|| config.profiles.first())
+                .map(|profile| profile.id.clone());
+        }
+
+        config.version = CURRENT_CONFIG_VERSION;
+        Ok(true)
+    }
+
+    fn profile_matches_legacy(&self, file: &str, expected: &str) -> bool {
+        let Ok(path) = self.paths.profile_path(file) else {
+            return false;
+        };
+        match fs::read_to_string(path) {
+            Ok(content) => content.trim() == expected.trim(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+            Err(_) => false,
+        }
     }
 
     fn lock_exclusive(&self) -> Result<File> {
@@ -233,6 +285,31 @@ rules:
             .open(path)?;
         file.lock_exclusive()?;
         Ok(file)
+    }
+}
+
+fn legacy_generated_profile_file(profile: &Profile) -> Option<&'static str> {
+    match (
+        profile.kind,
+        profile.name.as_str(),
+        profile.file.as_deref(),
+        profile.url.as_deref(),
+    ) {
+        (ProfileKind::Local, "Default", Some(LEGACY_DEFAULT_FILE), None) => {
+            Some(LEGACY_DEFAULT_FILE)
+        }
+        (ProfileKind::Merge, "Merge", Some(LEGACY_MERGE_FILE), None) => Some(LEGACY_MERGE_FILE),
+        (ProfileKind::Script, "Script", Some(LEGACY_SCRIPT_FILE), None) => Some(LEGACY_SCRIPT_FILE),
+        _ => None,
+    }
+}
+
+fn legacy_template(file: &str) -> &'static str {
+    match file {
+        LEGACY_DEFAULT_FILE => LEGACY_DEFAULT_CONTENT,
+        LEGACY_MERGE_FILE => LEGACY_MERGE_CONTENT,
+        LEGACY_SCRIPT_FILE => LEGACY_SCRIPT_CONTENT,
+        _ => "",
     }
 }
 
@@ -292,11 +369,86 @@ mod tests {
     #[test]
     fn save_and_load_roundtrip() {
         let (_root, store) = test_store();
-        let config = AppConfig::default();
+        let mut config = AppConfig::default();
+        let profile = Profile::local("local", "local.yaml");
+        let id = profile.id.clone();
+        config.profiles.push(profile);
+        config.select_profile(&id);
         store.save(&config).expect("save config");
         let loaded = store.load().expect("load config");
         assert_eq!(loaded.profiles.len(), config.profiles.len());
         assert!(loaded.active_profile.is_some());
+    }
+
+    #[test]
+    fn load_or_create_starts_without_default_profiles() {
+        let (_root, store) = test_store();
+        let config = store.load_or_create().expect("create config");
+        assert!(config.profiles.is_empty());
+        assert!(config.active_profile.is_none());
+        assert!(store.profile_files().expect("profile files").is_empty());
+    }
+
+    #[test]
+    fn migrates_untouched_legacy_defaults_and_rules() {
+        let (_root, store) = test_store();
+        store.paths().ensure().expect("ensure paths");
+        store
+            .write_profile(LEGACY_DEFAULT_FILE, LEGACY_DEFAULT_CONTENT)
+            .expect("write default");
+        store
+            .write_profile(LEGACY_MERGE_FILE, LEGACY_MERGE_CONTENT)
+            .expect("write merge");
+        store
+            .write_profile(LEGACY_SCRIPT_FILE, LEGACY_SCRIPT_CONTENT)
+            .expect("write script");
+        let mut legacy = AppConfig::default();
+        legacy.version = 1;
+        legacy.rules.rules = vec![relaydeck_protocol::Rule::new("MATCH,DIRECT")];
+        let default = Profile::local("Default", LEGACY_DEFAULT_FILE);
+        let mut merge = Profile::local("Merge", LEGACY_MERGE_FILE);
+        merge.kind = ProfileKind::Merge;
+        let mut script = Profile::local("Script", LEGACY_SCRIPT_FILE);
+        script.kind = ProfileKind::Script;
+        legacy.select_profile(&default.id);
+        legacy.profiles = vec![default, merge, script];
+        store.save(&legacy).expect("save legacy");
+
+        let migrated = store.load_or_create().expect("migrate");
+        assert_eq!(migrated.version, CURRENT_CONFIG_VERSION);
+        assert!(migrated.profiles.is_empty());
+        assert!(migrated.active_profile.is_none());
+        assert!(migrated.rules.rules.is_empty());
+        assert!(store.profile_files().expect("profile files").is_empty());
+    }
+
+    #[test]
+    fn keeps_customized_legacy_profile_during_migration() {
+        let (_root, store) = test_store();
+        store.paths().ensure().expect("ensure paths");
+        let custom = "mixed-port: 7890\nproxies:\n  - name: node\n    type: socks5\n";
+        store
+            .write_profile(LEGACY_DEFAULT_FILE, custom)
+            .expect("write custom default");
+        let mut legacy = AppConfig::default();
+        legacy.version = 1;
+        let default = Profile::local("Default", LEGACY_DEFAULT_FILE);
+        legacy.select_profile(&default.id);
+        legacy.profiles = vec![default];
+        store.save(&legacy).expect("save legacy");
+
+        let migrated = store.load_or_create().expect("migrate");
+        assert_eq!(migrated.profiles.len(), 1);
+        assert_eq!(
+            migrated.profiles[0].file.as_deref(),
+            Some(LEGACY_DEFAULT_FILE)
+        );
+        assert_eq!(
+            store
+                .read_profile(LEGACY_DEFAULT_FILE)
+                .expect("read custom default"),
+            custom
+        );
     }
 
     #[test]

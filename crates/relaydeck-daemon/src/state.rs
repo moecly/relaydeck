@@ -169,15 +169,16 @@ impl Daemon {
     }
 
     pub async fn start_auto(&self) {
-        let (auto_start, proxy, kind) = {
+        let (auto_start, proxy, kind, has_profile) = {
             let config = self.config.read().await;
             (
                 config.core.auto_start,
                 config.system_proxy.clone(),
                 config.core.kind,
+                config.selected_profile().is_some(),
             )
         };
-        if auto_start {
+        if auto_start && has_profile {
             let available = {
                 let config = self.config.read().await;
                 kind == CoreKind::Fake
@@ -329,12 +330,11 @@ impl Daemon {
         let previous = current.clone();
         let mut incoming = incoming;
         incoming.preserve_local_secrets(&current);
-        if incoming.profiles.is_empty() {
-            return Err(ApiError::bad_request(
-                "configuration must contain at least one profile",
-            ));
-        }
-        if incoming.active_profile.is_none() {
+        let active_valid = incoming
+            .active_profile
+            .as_ref()
+            .is_some_and(|id| incoming.profiles.iter().any(|profile| &profile.id == id));
+        if !active_valid {
             incoming.active_profile = incoming
                 .profiles
                 .iter()
@@ -539,10 +539,9 @@ impl Daemon {
                 .find(|profile| profile.id == id)
                 .cloned()
                 .ok_or_else(|| ApiError::not_found(format!("profile {id}")))?,
-            None => config
-                .selected_profile()
-                .cloned()
-                .ok_or_else(|| ApiError::bad_request("no active profile is selected"))?,
+            None => config.selected_profile().cloned().ok_or_else(|| {
+                ApiError::bad_request("no active profile is selected; import a subscription first")
+            })?,
         };
         if matches!(profile.kind, ProfileKind::Merge | ProfileKind::Script) {
             return Err(ApiError::bad_request(
@@ -811,7 +810,7 @@ impl Daemon {
     ) -> ApiResult<relaydeck_protocol::Profile> {
         if matches!(request.kind, ProfileKind::Merge | ProfileKind::Script) {
             return Err(ApiError::bad_request(
-                "Merge and Script profiles are created with the default configuration",
+                "only local and subscription profiles can be created",
             ));
         }
         if request.name.trim().is_empty() {
@@ -1034,22 +1033,38 @@ impl Daemon {
         if request
             .rules
             .iter()
+            .chain(&request.prepend)
+            .chain(&request.append)
             .any(|rule| rule.value.trim().is_empty())
         {
             return Err(ApiError::bad_request("rule value must not be empty"));
         }
+        if request.delete.iter().any(|value| value.trim().is_empty()) {
+            return Err(ApiError::bad_request(
+                "deleted rule value must not be empty",
+            ));
+        }
         let mut config = self.config.write().await;
         config.rules.rules = request.rules.clone();
+        config.rules.prepend = request.prepend;
+        config.rules.append = request.append;
+        config.rules.delete = request
+            .delete
+            .iter()
+            .map(|value| value.trim().to_string())
+            .collect();
+        let total = config.rules.rules.len()
+            + config.rules.prepend.len()
+            + config.rules.append.len()
+            + config.rules.delete.len();
+        let updated_rules = config.rules.rules.clone();
         self.store
             .save(&config)
             .map_err(|error| ApiError::internal(error.to_string()))?;
         drop(config);
         let applied = self.apply_runtime_config_with_effect().await?;
         self.request_backup();
-        self.emit(
-            "rules.updated",
-            serde_json::json!({"count": request.rules.len()}),
-        );
+        self.emit("rules.updated", serde_json::json!({"count": total}));
         self.record_apply(
             "rules.update",
             vec![ConfigEffect {
@@ -1060,7 +1075,7 @@ impl Daemon {
             Vec::new(),
         )
         .await;
-        Ok(request.rules)
+        Ok(updated_rules)
     }
 
     pub async fn update_tun(&self, request: TunUpdateRequest) -> ApiResult<TunConfig> {
@@ -1589,6 +1604,72 @@ mod tests {
         (root, daemon)
     }
 
+    async fn add_test_profile(daemon: &Arc<Daemon>, content: &str) -> String {
+        let profile = daemon
+            .create_profile(ProfileCreateRequest {
+                name: "test".to_string(),
+                kind: ProfileKind::Local,
+                url: None,
+                content: Some(content.to_string()),
+                interval_minutes: None,
+            })
+            .await
+            .expect("create profile");
+        daemon
+            .select_profile(&profile.id)
+            .await
+            .expect("select profile");
+        profile.id
+    }
+
+    #[tokio::test]
+    async fn fresh_daemon_starts_without_profiles_or_core() {
+        let (_root, daemon) = test_daemon().await;
+        let mut config = daemon.raw_config().await;
+        config.core.kind = CoreKind::Fake;
+        config.core.auto_start = true;
+        daemon
+            .update_config(config)
+            .await
+            .expect("select fake core");
+
+        daemon.start_auto().await;
+
+        assert!(daemon.list_profiles().await.is_empty());
+        assert_eq!(daemon.core_status().await.state, CoreState::Stopped);
+    }
+
+    #[tokio::test]
+    async fn start_auto_starts_after_a_profile_is_selected() {
+        let (_root, daemon) = test_daemon().await;
+        let mut config = daemon.raw_config().await;
+        config.core.kind = CoreKind::Fake;
+        config.core.auto_start = true;
+        daemon
+            .update_config(config)
+            .await
+            .expect("select fake core");
+        add_test_profile(&daemon, "proxies: []\nrules:\n  - MATCH,DIRECT\n").await;
+
+        daemon.start_auto().await;
+
+        assert_eq!(daemon.core_status().await.state, CoreState::Running);
+    }
+
+    #[tokio::test]
+    async fn update_config_accepts_an_empty_profile_list() {
+        let (_root, daemon) = test_daemon().await;
+        let mut incoming = daemon.raw_config().await;
+        incoming.profiles.clear();
+        incoming.active_profile = Some("missing".to_string());
+
+        let updated = daemon.update_config(incoming).await.expect("update config");
+
+        assert!(updated.config.profiles.is_empty());
+        assert!(updated.config.active_profile.is_none());
+        assert!(daemon.raw_config().await.profiles.is_empty());
+    }
+
     #[tokio::test]
     async fn core_service_uses_fixed_binary_and_disables_managed_updates() {
         let root = tempfile::tempdir().expect("temp dir");
@@ -1761,6 +1842,7 @@ mod tests {
     #[tokio::test]
     async fn core_kind_switch_restarts_and_rolls_back_failed_engine() {
         let (_root, daemon) = test_daemon().await;
+        add_test_profile(&daemon, "proxies: []\nrules:\n  - MATCH,DIRECT\n").await;
         let mut config = daemon.raw_config().await;
         config.core.kind = CoreKind::Fake;
         daemon
@@ -1782,6 +1864,88 @@ mod tests {
         let restored = daemon.raw_config().await;
         assert_eq!(restored.core.kind, CoreKind::Fake);
         assert_eq!(daemon.core_status().await.state, CoreState::Running);
+    }
+
+    #[tokio::test]
+    async fn update_rules_persists_extensions_and_deletes_matching_profile_rules() {
+        let (_root, daemon) = test_daemon().await;
+        add_test_profile(
+            &daemon,
+            "proxies: []\nrules:\n  - DOMAIN-SUFFIX,old.example,DIRECT\n  - DOMAIN-SUFFIX,kept.example,PROXY\n",
+        )
+        .await;
+        let prepend = Rule::new("DOMAIN-SUFFIX,prepend.example,PROXY");
+        let append = Rule::new("MATCH,PROXY");
+
+        let updated = daemon
+            .update_rules(RulesUpdateRequest {
+                prepend: vec![prepend.clone()],
+                append: vec![append.clone()],
+                delete: vec!["DOMAIN-SUFFIX,old.example,DIRECT".to_string()],
+                ..Default::default()
+            })
+            .await
+            .expect("update rules");
+
+        assert!(updated.is_empty());
+        let config = daemon.raw_config().await;
+        assert_eq!(config.rules.prepend, vec![prepend]);
+        assert_eq!(config.rules.append, vec![append.clone()]);
+        assert_eq!(
+            config.rules.delete,
+            vec!["DOMAIN-SUFFIX,old.example,DIRECT".to_string()]
+        );
+        let persisted = ConfigStore::new(daemon.paths.clone())
+            .load()
+            .expect("reload config");
+        assert_eq!(persisted.rules, config.rules);
+
+        let rendered = daemon
+            .render(RenderRequest {
+                profile_id: None,
+                include_content: false,
+            })
+            .await
+            .expect("render rules");
+        let value: serde_yaml_ng::Value =
+            serde_yaml_ng::from_str(&rendered.yaml).expect("rendered YAML");
+        assert_eq!(
+            value["rules"],
+            serde_yaml_ng::Value::Sequence(vec![
+                serde_yaml_ng::Value::String("DOMAIN-SUFFIX,prepend.example,PROXY".into()),
+                serde_yaml_ng::Value::String("DOMAIN-SUFFIX,kept.example,PROXY".into()),
+                serde_yaml_ng::Value::String(append.value),
+            ])
+        );
+    }
+
+    #[tokio::test]
+    async fn default_rules_do_not_override_profile_rules() {
+        let (_root, daemon) = test_daemon().await;
+        add_test_profile(
+            &daemon,
+            "proxies: []\nrules:\n  - DOMAIN-SUFFIX,google.com,PROXY\n  - MATCH,DIRECT\n",
+        )
+        .await;
+
+        assert!(daemon.get_rules().await.is_empty());
+        let rendered = daemon
+            .render(RenderRequest {
+                profile_id: None,
+                include_content: false,
+            })
+            .await
+            .expect("render profile rules");
+        let value: serde_yaml_ng::Value =
+            serde_yaml_ng::from_str(&rendered.yaml).expect("rendered YAML");
+        assert_eq!(
+            value["rules"][0],
+            serde_yaml_ng::Value::String("DOMAIN-SUFFIX,google.com,PROXY".into())
+        );
+        assert_eq!(
+            value["rules"][1],
+            serde_yaml_ng::Value::String("MATCH,DIRECT".into())
+        );
     }
 
     #[tokio::test]

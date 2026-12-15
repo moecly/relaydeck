@@ -579,6 +579,32 @@ def main():
         config["core"]["kind"] = "fake"
         config["core"]["auto_start"] = False
         json_api(config_url, token, "PUT", config)
+        core_profile = json_api(
+            f"http://127.0.0.1:{args.port}/api/v1/profiles",
+            token,
+            "POST",
+            {
+                "name": "browser-core-smoke",
+                "kind": "local",
+                "content": (
+                    "mixed-port: 7890\\n"
+                    "proxies: []\\n"
+                    "proxy-groups:\\n"
+                    "  - name: PROXY\\n"
+                    "    type: select\\n"
+                    "    proxies:\\n"
+                    "      - DIRECT\\n"
+                    "rules:\\n"
+                    "  - MATCH,DIRECT\\n"
+                ),
+            },
+        )
+        json_api(
+            f"http://127.0.0.1:{args.port}/api/v1/profiles/{core_profile['id']}/select",
+            token,
+            "POST",
+            {},
+        )
 
         firefox_bin = find_firefox(args.firefox)
         env = os.environ.copy()
