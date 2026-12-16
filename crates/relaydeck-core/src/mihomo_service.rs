@@ -377,6 +377,8 @@ mod tests {
 
     use super::*;
 
+    static TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
     fn write_fake_systemctl(root: &Path) -> PathBuf {
         let path = root.join("systemctl");
         let script = r#"#!/bin/sh
@@ -445,6 +447,7 @@ exit 1
 
     #[tokio::test]
     async fn starts_stops_and_reports_the_systemd_unit() {
+        let _guard = TEST_LOCK.lock().await;
         let root = TempDir::new().expect("tempdir");
         let systemctl = write_fake_systemctl(root.path());
         let (mut core, _binary) = options(root.path(), systemctl);
@@ -467,6 +470,7 @@ exit 1
 
     #[tokio::test]
     async fn reload_restarts_the_unit() {
+        let _guard = TEST_LOCK.lock().await;
         let root = TempDir::new().expect("tempdir");
         let systemctl = write_fake_systemctl(root.path());
         let (mut core, _binary) = options(root.path(), systemctl);
@@ -484,6 +488,7 @@ exit 1
 
     #[tokio::test]
     async fn start_restarts_an_active_unit_to_apply_the_runtime_config() {
+        let _guard = TEST_LOCK.lock().await;
         let root = TempDir::new().expect("tempdir");
         let systemctl = write_fake_systemctl(root.path());
         let actions = systemctl.with_extension("actions");
@@ -511,6 +516,7 @@ exit 1
 
     #[tokio::test]
     async fn validate_uses_the_non_capability_binary() {
+        let _guard = TEST_LOCK.lock().await;
         let root = TempDir::new().expect("tempdir");
         let systemctl = write_fake_systemctl(root.path());
         let wrapper = root.path().join("mihomo-wrapper");

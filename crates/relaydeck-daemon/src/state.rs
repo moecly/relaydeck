@@ -2745,6 +2745,7 @@ mod tests {
         config.system_proxy.enabled = true;
         daemon.store.save(&config).expect("persist proxy fixture");
         *daemon.config.write().await = config;
+        daemon.replace_engine(CoreKind::Fake).await;
         add_test_profile(&daemon, "proxies: []\nrules:\n  - MATCH,DIRECT\n").await;
 
         daemon.start_auto().await;
