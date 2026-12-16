@@ -457,8 +457,13 @@ export function RuntimePage({
               {t("controller", "控制器")}{" "}
               {health?.ready ? t("ready", "就绪") : t("offline", "离线")}
             </Badge>
-            <Button onClick={() => void load()} size="sm">
-              {t("Refresh", "刷新")}
+            <Button
+              icon={<Icon name="refresh" size={15} />}
+              onClick={() => void load()}
+              size="sm"
+              variant="secondary"
+            >
+              {t("Reload runtime", "重新加载运行时")}
             </Button>
           </div>
         }

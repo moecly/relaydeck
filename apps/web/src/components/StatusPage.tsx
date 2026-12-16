@@ -72,7 +72,7 @@ export function StatusPage({
     override?: SystemProxyConfig,
   ) => Promise<boolean>;
   onToggleTun: (enabled: boolean, override?: TunConfig) => Promise<boolean>;
-  onNavigate: (page: "profiles" | "settings") => void;
+  onNavigate: (page: "runtime" | "profiles" | "settings") => void;
   onRefresh: () => Promise<void>;
   onNotice: (message: string) => void;
   onError: (message: string) => void;
@@ -271,6 +271,16 @@ export function StatusPage({
   return (
     <div className="page-stack motion-view-in">
       <PageHeader
+        actions={
+          <Button
+            icon={<Icon name="activity" size={15} />}
+            onClick={() => onNavigate("runtime")}
+            size="sm"
+            variant="secondary"
+          >
+            {t("Open runtime", "打开运行页")}
+          </Button>
+        }
         description={t(
           "Daily proxy controls, mode and traffic. Core lifecycle and diagnostics live in Settings.",
           "日常代理开关、模式与流量；内核生命周期与诊断信息位于设置页。",

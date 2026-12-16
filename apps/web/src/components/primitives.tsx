@@ -662,11 +662,43 @@ export function KpiStrip({
 }) {
   const count = Children.count(children);
   const resolvedColumns = Math.max(columns ?? count, 1);
+  const stripRef = useRef<HTMLElement>(null);
+  const [fiveColumns, setFiveColumns] = useState(true);
+
+  useLayoutEffect(() => {
+    if (count !== 5) return;
+    const node = stripRef.current;
+    if (!node) return;
+    const measure = () => {
+      const scale =
+        Number.parseFloat(
+          window
+            .getComputedStyle(document.documentElement)
+            .getPropertyValue("--ui-scale"),
+        ) || 1;
+      const width = node.getBoundingClientRect().width;
+      setFiveColumns(width / 5 >= 200 * scale);
+    };
+    measure();
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined") {
+      observer = new ResizeObserver(measure);
+      observer.observe(node);
+    }
+    window.addEventListener("resize", measure);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  }, [count]);
+
   return (
     <section
       aria-label={label}
       className={cx("kpi-strip", className)}
       data-count={count}
+      data-layout={count === 5 ? (fiveColumns ? "5" : "3-2") : undefined}
+      ref={stripRef}
       style={{ "--kpi-columns": resolvedColumns } as CSSProperties}
     >
       {children}

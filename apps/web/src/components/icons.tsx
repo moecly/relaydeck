@@ -24,6 +24,7 @@ export type IconName =
   | "profiles"
   | "refresh"
   | "rules"
+  | "search"
   | "server"
   | "settings"
   | "shield"
@@ -141,6 +142,12 @@ const paths: Record<IconName, ReactNode> = {
     <>
       <path d="M9 6h11M9 12h11M9 18h11" />
       <path d="M4 6h.01M4 12h.01M4 18h.01" />
+    </>
+  ),
+  search: (
+    <>
+      <circle cx="11" cy="11" r="7" />
+      <path d="m20 20-3.5-3.5" />
     </>
   ),
   server: (
