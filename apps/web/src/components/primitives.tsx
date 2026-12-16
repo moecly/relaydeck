@@ -317,10 +317,10 @@ export function IconButton({
         type={type}
       >
         {children}
-        <span className="sr-only" id={descriptionId}>
-          {summary}
-        </span>
       </button>
+      <span className="sr-only" id={descriptionId}>
+        {summary}
+      </span>
       {portalTarget &&
         createPortal(
           <div

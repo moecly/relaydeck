@@ -35,10 +35,9 @@ function readStored(key: string): string | null {
   }
 }
 
-function writeStored(key: string, value: string | null) {
+function writeStored(key: string, value: string) {
   try {
-    if (value === null) window.localStorage.removeItem(key);
-    else window.localStorage.setItem(key, value);
+    window.localStorage.setItem(key, value);
   } catch {
     // The in-memory preference still applies for this session.
   }
@@ -207,7 +206,7 @@ function getSnapshot() {
 
 function updatePreference(
   key: string,
-  value: string | null,
+  value: string,
   patch: Partial<AppearanceState>,
 ) {
   state = { ...state, ...patch };
@@ -217,7 +216,7 @@ function updatePreference(
 
 function setTheme(theme: ThemePreference) {
   if (theme === state.theme) return;
-  updatePreference(THEME_KEY, theme === "system" ? null : theme, {
+  updatePreference(THEME_KEY, theme, {
     theme,
     resolvedTheme: theme === "system" ? systemTheme() : theme,
   });
@@ -225,14 +224,12 @@ function setTheme(theme: ThemePreference) {
 
 function setDensity(density: DensityPreference) {
   if (density === state.density) return;
-  updatePreference(DENSITY_KEY, density === "workbench" ? null : density, {
-    density,
-  });
+  updatePreference(DENSITY_KEY, density, { density });
 }
 
 function setContrast(contrast: ContrastPreference) {
   if (contrast === state.contrast) return;
-  updatePreference(CONTRAST_KEY, contrast === "system" ? null : contrast, {
+  updatePreference(CONTRAST_KEY, contrast, {
     contrast,
     resolvedContrast: resolveContrast(contrast, systemContrast()),
   });
@@ -240,14 +237,12 @@ function setContrast(contrast: ContrastPreference) {
 
 function setPalette(palette: PalettePreference) {
   if (palette === state.palette) return;
-  updatePreference(PALETTE_KEY, palette === "default" ? null : palette, {
-    palette,
-  });
+  updatePreference(PALETTE_KEY, palette, { palette });
 }
 
 function setMotion(motion: MotionPreference) {
   if (motion === state.motion) return;
-  updatePreference(MOTION_KEY, motion === "system" ? null : motion, {
+  updatePreference(MOTION_KEY, motion, {
     motion,
     resolvedMotion: resolveMotion(motion, systemMotion()),
   });
@@ -264,11 +259,11 @@ function resetAppearance() {
     resolvedContrast: systemContrast(),
     resolvedMotion: systemMotion(),
   };
-  writeStored(THEME_KEY, null);
-  writeStored(DENSITY_KEY, null);
-  writeStored(CONTRAST_KEY, null);
-  writeStored(PALETTE_KEY, null);
-  writeStored(MOTION_KEY, null);
+  writeStored(THEME_KEY, "system");
+  writeStored(DENSITY_KEY, "workbench");
+  writeStored(CONTRAST_KEY, "system");
+  writeStored(PALETTE_KEY, "default");
+  writeStored(MOTION_KEY, "system");
   notify();
 }
 

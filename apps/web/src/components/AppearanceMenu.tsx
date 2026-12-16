@@ -235,7 +235,7 @@ export function AppearanceMenu({ className }: { className?: string }) {
     const margin = 8 * scale;
     const gap = 6 * scale;
     const triggerRect = anchor.getBoundingClientRect();
-    const popoverRect = popover.getBoundingClientRect();
+    const popoverWidth = popover.offsetWidth;
     const naturalHeight = popover.scrollHeight;
     const desiredMaxHeight = Math.min(
       calcScale(430, scale),
@@ -259,10 +259,10 @@ export function AppearanceMenu({ className }: { className?: string }) {
       window.getComputedStyle(anchor).direction === "rtl";
     let left = isRtl
       ? triggerRect.left
-      : triggerRect.right - popoverRect.width;
+      : triggerRect.right - popoverWidth;
     left = Math.min(
       Math.max(left, margin),
-      Math.max(margin, window.innerWidth - margin - popoverRect.width),
+      Math.max(margin, window.innerWidth - margin - popoverWidth),
     );
     let top = placeAbove
       ? triggerRect.top - gap - height

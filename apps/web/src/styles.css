@@ -973,7 +973,11 @@ textarea.input {
   z-index: 50;
   display: flex;
   width: max-content;
-  min-width: 100%;
+  min-width: min(
+    100%,
+    calc(360px * var(--ui-scale)),
+    calc(100vw - calc(16px * var(--ui-scale)))
+  );
   max-width: min(
     calc(360px * var(--ui-scale)),
     calc(100vw - calc(16px * var(--ui-scale)))
@@ -1044,6 +1048,13 @@ textarea.input {
   font-size: var(--text-sm);
   line-height: var(--leading-body);
   text-align: center;
+}
+
+.select-options {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: var(--space-1);
 }
 
 .select-option {

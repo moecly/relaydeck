@@ -306,6 +306,7 @@ export function SelectField<T extends string>({
   const selected = options.find((option) => option.value === value);
   const selectedTitle =
     typeof selected?.label === "string" ? selected.label : undefined;
+  const listLabel = ariaLabel ?? t("Options", "选项");
 
   return (
     <div
@@ -315,7 +316,11 @@ export function SelectField<T extends string>({
       ref={wrapperRef}
     >
       <button
-        aria-activedescendant={open && activeEntry ? optionId(activeEntry.index) : undefined}
+        aria-activedescendant={
+          open && !showSearch && activeEntry
+            ? optionId(activeEntry.index)
+            : undefined
+        }
         aria-controls={listId}
         aria-describedby={ariaDescribedBy}
         aria-expanded={open}
@@ -343,9 +348,7 @@ export function SelectField<T extends string>({
       {open && (
         <div
           className={`select-popup motion-pop-in${above ? " is-above" : ""}`}
-          id={listId}
           ref={popupRef}
-          role="listbox"
           style={maxHeight === null ? undefined : { maxHeight: `${maxHeight}px` }}
         >
           {showSearch && (
@@ -356,7 +359,6 @@ export function SelectField<T extends string>({
                   activeEntry ? optionId(activeEntry.index) : undefined
                 }
                 aria-controls={listId}
-                aria-expanded="true"
                 aria-label={t("Search options", "搜索选项")}
                 className="select-search-input"
                 onChange={(event) => {
@@ -366,18 +368,24 @@ export function SelectField<T extends string>({
                 onKeyDown={onSearchKeyDown}
                 placeholder={t("Search…", "搜索…")}
                 ref={searchRef}
-                role="combobox"
-                type="text"
+                spellCheck={false}
+                type="search"
                 value={query}
               />
             </div>
           )}
-          {visibleOptions.length === 0 ? (
+          {visibleOptions.length === 0 && (
             <div className="select-empty" role="status">
               {t("No matching options", "没有匹配的选项")}
             </div>
-          ) : (
-            visibleOptions.map(({ option, index }, visibleIndex) => (
+          )}
+          <div
+            aria-label={listLabel}
+            className="select-options"
+            id={listId}
+            role="listbox"
+          >
+            {visibleOptions.map(({ option, index }, visibleIndex) => (
               <button
                 aria-selected={option.value === value}
                 className={`select-option${visibleIndex === safeActiveIndex ? " is-active" : ""}`}
@@ -401,8 +409,8 @@ export function SelectField<T extends string>({
                 </span>
                 {option.value === value && <Icon name="check" size={16} />}
               </button>
-            ))
-          )}
+            ))}
+          </div>
         </div>
       )}
     </div>

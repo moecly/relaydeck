@@ -39,7 +39,8 @@ function menuPosition(
     ) || 1;
   const margin = 8 * scale;
   const gap = 4 * scale;
-  const rect = menu.getBoundingClientRect();
+  const width = menu.offsetWidth;
+  const height = menu.offsetHeight;
   const viewportWidth = window.innerWidth;
   const viewportHeight = window.innerHeight;
   let left: number;
@@ -49,29 +50,29 @@ function menuPosition(
     const trigger = anchor.element.getBoundingClientRect();
     const isRtl =
       window.getComputedStyle(anchor.element).direction === "rtl";
-    left = isRtl ? trigger.left : trigger.right - rect.width;
+    left = isRtl ? trigger.left : trigger.right - width;
     top = trigger.bottom + gap;
     if (
-      top + rect.height > viewportHeight - margin &&
-      trigger.top - gap - rect.height >= margin
+      top + height > viewportHeight - margin &&
+      trigger.top - gap - height >= margin
     ) {
-      top = trigger.top - gap - rect.height;
+      top = trigger.top - gap - height;
     }
   } else {
     left = anchor.x;
     top = anchor.y;
-    if (top + rect.height > viewportHeight - margin) {
-      top = anchor.y - rect.height;
+    if (top + height > viewportHeight - margin) {
+      top = anchor.y - height;
     }
   }
 
   left = Math.min(
     Math.max(left, margin),
-    Math.max(margin, viewportWidth - margin - rect.width),
+    Math.max(margin, viewportWidth - margin - width),
   );
   top = Math.min(
     Math.max(top, margin),
-    Math.max(margin, viewportHeight - margin - rect.height),
+    Math.max(margin, viewportHeight - margin - height),
   );
   return { left, top };
 }
