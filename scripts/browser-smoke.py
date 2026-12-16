@@ -794,7 +794,7 @@ class FakeController:
                         "node-a": {
                             "name": "node-a",
                             "type": "Shadowsocks",
-                            "history": [{"time": "", "delay": 42}],
+                            "history": [{"time": "", "delay": 420}],
                         },
                         "node-b": {
                             "name": "node-b",
@@ -2350,6 +2350,54 @@ def main():
                 is True,
             )
         )
+        tun_auth_kv = marionette.wait_script(
+            """
+            const row = Array.from(
+              document.querySelectorAll(".kv > div")
+            ).find(
+              (candidate) =>
+                candidate.querySelector("dt")?.textContent.trim() ===
+                "CAP_NET_ADMIN"
+            );
+            if (!row) return false;
+            const label = row.querySelector("dt");
+            const value = row.querySelector("dd");
+            if (!label || !value) return false;
+            const range = document.createRange();
+            range.selectNodeContents(label);
+            const labelRect = range.getBoundingClientRect();
+            const valueRect = value.getBoundingClientRect();
+            const rowRect = row.getBoundingClientRect();
+            const labelStyle = getComputedStyle(label);
+            return {
+              label: label.textContent.trim(),
+              value: value.textContent.trim(),
+              overlapX: labelRect.right > valueRect.left + 0.5,
+              labelOverflow: label.scrollWidth > label.clientWidth + 1,
+              labelWithinRow: labelRect.right <= rowRect.right + 1,
+              overflowWrap: labelStyle.overflowWrap,
+              visible: row.getClientRects().length > 0,
+            };
+            """,
+            timeout=15,
+        )
+        tun_auth_ok = (
+            tun_auth_kv is not False
+            and tun_auth_kv["label"] == "CAP_NET_ADMIN"
+            and tun_auth_kv["value"] in ("yes", "no")
+            and tun_auth_kv["overlapX"] is False
+            and tun_auth_kv["labelOverflow"] is False
+            and tun_auth_kv["labelWithinRow"] is True
+            and tun_auth_kv["overflowWrap"] == "anywhere"
+            and tun_auth_kv["visible"] is True
+        )
+        if not tun_auth_ok:
+            print(
+                "tun authorization debug: "
+                + json.dumps(tun_auth_kv, ensure_ascii=False),
+                file=sys.stderr,
+            )
+        checks.append(("tun-authorization-kv", tun_auth_ok))
         marionette.click_text("启动", exact=True)
         marionette.wait_button_enabled("重载配置")
         marionette.wait_text("内核已启动")
@@ -2616,8 +2664,8 @@ def main():
               card.getAttribute("data-source") === "connection" &&
               card.querySelector(".home-current-node-name")
                 ?.textContent.trim() === "node-a" &&
-              card.innerText.includes("活动连接") &&
-              card.innerText.includes("1 条连接");
+              card.textContent.includes("活动连接") &&
+              card.textContent.includes("1 条连接");
             """,
             timeout=5,
         )
@@ -2641,7 +2689,7 @@ def main():
             const current = document.querySelector(
               ".home-proxy-card .proxy-node-row.is-current"
             );
-            return Boolean(current) && current.innerText.includes("node-a");
+            return Boolean(current) && current.textContent.includes("node-a");
             """,
             timeout=5,
         )
@@ -2662,7 +2710,7 @@ def main():
             const current = document.querySelector(
               ".home-proxy-card .proxy-node-row.is-current"
             );
-            return Boolean(current) && current.innerText.includes("node-b");
+            return Boolean(current) && current.textContent.includes("node-b");
             """,
             timeout=5,
         )
@@ -2724,10 +2772,10 @@ def main():
               card.getAttribute("data-kind") === "multiple" &&
               card.querySelector(".home-current-node-name")
                 ?.textContent.trim() === "多个出口" &&
-              card.innerText.includes("2 个出口") &&
-              card.innerText.includes("2 条连接") &&
-              card.innerText.includes("node-a") &&
-              card.innerText.includes("node-b");
+              card.textContent.includes("2 个出口") &&
+              card.textContent.includes("2 条连接") &&
+              card.textContent.includes("node-a") &&
+              card.textContent.includes("node-b");
             """,
             timeout=10,
         )
@@ -2949,6 +2997,11 @@ def main():
             const currentLabel = document.querySelector(
               ".proxy-node-row.is-current .proxy-node-current"
             );
+            const list = document.querySelector(
+              ".proxy-groups .proxy-node-list"
+            );
+            const head = document.querySelector(".proxy-group-head");
+            const copy = row?.querySelector(".proxy-node-copy");
             const reload = Array.from(
               document.querySelectorAll(".page-header .btn-secondary")
             ).find((button) => button.textContent.trim() === "重新加载运行时");
@@ -2973,6 +3026,25 @@ def main():
                 : null,
               currentFontSize: currentLabel
                 ? getComputedStyle(currentLabel).fontSize
+                : null,
+              columns: list
+                ? getComputedStyle(list)
+                    .gridTemplateColumns.trim()
+                    .split(/\\s+/)
+                    .filter(Boolean).length
+                : null,
+              gap: list ? getComputedStyle(list).gap : null,
+              contentVisibility: row
+                ? getComputedStyle(row).contentVisibility
+                : null,
+              containIntrinsicSize: row
+                ? getComputedStyle(row).containIntrinsicSize
+                : null,
+              copyDirection: copy ? getComputedStyle(copy).flexDirection : null,
+              headPosition: head ? getComputedStyle(head).position : null,
+              headTop: head ? getComputedStyle(head).top : null,
+              headBackground: head
+                ? getComputedStyle(head).backgroundColor
                 : null,
               hasReloadButton:
                 Boolean(reload) &&
@@ -3020,6 +3092,35 @@ def main():
             """,
             timeout=5,
         )
+        sticky_state = marionette.script(
+            """
+            const main = document.querySelector(".main");
+            const group = document.querySelector(".proxy-group");
+            const head = group?.querySelector(".proxy-group-head");
+            if (!main || !group || !head) return null;
+            const style = getComputedStyle(head);
+            const scrollBefore = main.scrollTop;
+            const filler = document.createElement("div");
+            filler.style.height = "1200px";
+            filler.style.flex = "none";
+            group.appendChild(filler);
+            const mainTop = main.getBoundingClientRect().top;
+            const groupTop = group.getBoundingClientRect().top;
+            main.scrollTop = scrollBefore + (groupTop - mainTop) + 60;
+            const result = {
+              position: style.position,
+              top: style.top,
+              background: style.backgroundColor,
+              scrollTop: main.scrollTop,
+              headTop:
+                head.getBoundingClientRect().top -
+                main.getBoundingClientRect().top,
+            };
+            filler.remove();
+            main.scrollTop = scrollBefore;
+            return result;
+            """
+        )
         checks.append(
             (
                 "runtime-proxy-groups",
@@ -3029,6 +3130,18 @@ def main():
                 and proxy_group_state["rowHeight"] is not None
                 and proxy_group_state["rowHeight"]
                 >= 48 * proxy_group_state["scale"] - 0.5
+                and proxy_group_state["rowHeight"]
+                <= 48 * proxy_group_state["scale"] + 1.5
+                and proxy_group_state["columns"] == 2
+                and proxy_group_state["gap"] in ("1px", "1px 1px")
+                and proxy_group_state["contentVisibility"] == "auto"
+                and proxy_group_state["containIntrinsicSize"]
+                not in (None, "none")
+                and proxy_group_state["copyDirection"] == "row"
+                and proxy_group_state["headPosition"] == "sticky"
+                and proxy_group_state["headTop"] == "0px"
+                and proxy_group_state["headBackground"] not in
+                (None, "transparent", "rgba(0, 0, 0, 0)")
                 and close_px(
                     proxy_group_state["nameFontSize"],
                     16 * proxy_group_state["scale"],
@@ -3054,7 +3167,14 @@ def main():
                 and proxy_group_state["modeCount"] == 3
                 and collapse_clicked is True
                 and collapsed is True
-                and expanded is True,
+                and expanded is True
+                and sticky_state is not None
+                and sticky_state["position"] == "sticky"
+                and sticky_state["top"] == "0px"
+                and sticky_state["background"] not in
+                (None, "transparent", "rgba(0, 0, 0, 0)")
+                and sticky_state["scrollTop"] > 0
+                and abs(sticky_state["headTop"]) <= 1.5,
             )
         )
         marionette.set_value(
@@ -3065,7 +3185,7 @@ def main():
             const rows = Array.from(document.querySelectorAll(".proxy-node-row"));
             const toggle = document.querySelector(".proxy-group-toggle");
             return rows.length === 1 &&
-              rows[0].innerText.includes("dead") &&
+              rows[0].textContent.includes("dead") &&
               toggle?.disabled === true;
             """,
             timeout=5,
@@ -3102,6 +3222,427 @@ def main():
                 and proxy_search_restored is True,
             )
         )
+        marionette.script(
+            """
+            const trigger = document.querySelector(
+              '[role="combobox"][aria-label="节点类型"]'
+            );
+            if (!trigger || trigger.disabled) return false;
+            trigger.click();
+            return true;
+            """
+        )
+        marionette.wait_script(
+            """
+            return Array.from(
+              document.querySelectorAll(".select-popup .select-option")
+            ).some((option) => option.textContent.trim() === "Selector");
+            """,
+            timeout=5,
+        )
+        marionette.script(
+            """
+            const option = Array.from(
+              document.querySelectorAll(".select-popup .select-option")
+            ).find((candidate) => candidate.textContent.trim() === "Selector");
+            if (!option) return false;
+            option.click();
+            return true;
+            """
+        )
+        marionette.wait_text("没有匹配的代理组或节点")
+        type_filter_cleared = marionette.wait_script(
+            """
+            const button = Array.from(document.querySelectorAll("button"))
+              .find((candidate) => candidate.textContent.trim() === "清除筛选");
+            if (!button) return false;
+            button.click();
+            return true;
+            """,
+            timeout=5,
+        )
+        type_filter_restored = marionette.wait_script(
+            """
+            const trigger = document.querySelector(
+              '[role="combobox"][aria-label="节点类型"]'
+            );
+            return document.querySelectorAll(".proxy-node-row").length === 3 &&
+              !document.body.innerText.includes("没有匹配的代理组或节点") &&
+              Boolean(trigger?.textContent.includes("全部类型"));
+            """,
+            timeout=5,
+        )
+        marionette.script(
+            """
+            const trigger = document.querySelector(
+              '[role="combobox"][aria-label="节点类型"]'
+            );
+            if (!trigger || trigger.disabled) return false;
+            trigger.click();
+            return true;
+            """
+        )
+        marionette.wait_script(
+            """
+            return Array.from(
+              document.querySelectorAll(".select-popup .select-option")
+            ).some((option) => option.textContent.trim() === "Shadowsocks");
+            """,
+            timeout=5,
+        )
+        marionette.script(
+            """
+            const option = Array.from(
+              document.querySelectorAll(".select-popup .select-option")
+            ).find((candidate) => candidate.textContent.trim() === "Shadowsocks");
+            if (!option) return false;
+            option.click();
+            return true;
+            """
+        )
+        type_filter_applied = marionette.wait_script(
+            """
+            const rows = Array.from(document.querySelectorAll(".proxy-node-row"));
+            const trigger = document.querySelector(
+              '[role="combobox"][aria-label="节点类型"]'
+            );
+            const toggle = document.querySelector(".proxy-group-toggle");
+            return rows.length === 3 &&
+              rows.every(
+                (row) =>
+                  row.querySelector(".proxy-node-type")?.textContent.trim() ===
+                  "Shadowsocks"
+              ) &&
+              toggle?.disabled === true &&
+              Boolean(trigger?.textContent.includes("Shadowsocks"));
+            """,
+            timeout=5,
+        )
+        marionette.set_value(
+            'input[aria-label="搜索代理组或节点"]', "node"
+        )
+        type_filter_combined = marionette.wait_script(
+            """
+            const names = Array.from(
+              document.querySelectorAll(".proxy-node-row .proxy-node-name")
+            ).map((element) => element.textContent.trim());
+            const toggle = document.querySelector(".proxy-group-toggle");
+            return JSON.stringify(names) === JSON.stringify(["node-a", "node-b"]) &&
+              toggle?.disabled === true;
+            """,
+            timeout=5,
+        )
+        marionette.set_value(
+            'input[aria-label="搜索代理组或节点"]', ""
+        )
+        type_filter_still_active = marionette.wait_script(
+            """
+            const rows = document.querySelectorAll(".proxy-node-row");
+            const trigger = document.querySelector(
+              '[role="combobox"][aria-label="节点类型"]'
+            );
+            return rows.length === 3 &&
+              Boolean(trigger?.textContent.includes("Shadowsocks"));
+            """,
+            timeout=5,
+        )
+        sort_name_clicked = marionette.click_segmented("名称", "排序")
+        sort_name_filtered = marionette.wait_script(
+            """
+            const names = Array.from(
+              document.querySelectorAll(".proxy-node-row .proxy-node-name")
+            ).map((element) => element.textContent.trim());
+            return JSON.stringify(names) ===
+              JSON.stringify(["dead", "node-a", "node-b"]);
+            """,
+            timeout=5,
+        )
+        marionette.script(
+            """
+            const trigger = document.querySelector(
+              '[role="combobox"][aria-label="节点类型"]'
+            );
+            if (!trigger || trigger.disabled) return false;
+            trigger.click();
+            return true;
+            """
+        )
+        marionette.wait_script(
+            """
+            return Array.from(
+              document.querySelectorAll(".select-popup .select-option")
+            ).some((option) => option.textContent.trim() === "全部类型");
+            """,
+            timeout=5,
+        )
+        marionette.script(
+            """
+            const option = Array.from(
+              document.querySelectorAll(".select-popup .select-option")
+            ).find((candidate) => candidate.textContent.trim() === "全部类型");
+            if (!option) return false;
+            option.click();
+            return true;
+            """
+        )
+        sort_filter_cleared = marionette.wait_script(
+            """
+            const names = Array.from(
+              document.querySelectorAll(".proxy-node-row .proxy-node-name")
+            ).map((element) => element.textContent.trim());
+            const toggle = document.querySelector(".proxy-group-toggle");
+            return JSON.stringify(names) ===
+              JSON.stringify(["dead", "node-a", "node-b"]) &&
+              toggle?.disabled === false;
+            """,
+            timeout=5,
+        )
+        sort_delay_clicked = marionette.click_segmented("延迟", "排序")
+        sort_delay_history = marionette.wait_script(
+            """
+            const names = Array.from(
+              document.querySelectorAll(".proxy-node-row .proxy-node-name")
+            ).map((element) => element.textContent.trim());
+            return JSON.stringify(names) ===
+              JSON.stringify(["node-b", "node-a", "dead"]);
+            """,
+            timeout=5,
+        )
+        sort_default_clicked = marionette.click_segmented("默认", "排序")
+        sort_default_restored = marionette.wait_script(
+            """
+            const names = Array.from(
+              document.querySelectorAll(".proxy-node-row .proxy-node-name")
+            ).map((element) => element.textContent.trim());
+            return JSON.stringify(names) ===
+              JSON.stringify(["node-a", "node-b", "dead"]);
+            """,
+            timeout=5,
+        )
+        checks.append(
+            (
+                "runtime-proxy-type-filter-sort",
+                type_filter_cleared is True
+                and type_filter_restored is True
+                and type_filter_applied is True
+                and type_filter_combined is True
+                and type_filter_still_active is True
+                and sort_name_clicked is True
+                and sort_name_filtered is True
+                and sort_filter_cleared is True
+                and sort_delay_clicked is True
+                and sort_delay_history is True
+                and sort_default_clicked is True
+                and sort_default_restored is True,
+            )
+        )
+        marionette.script(
+            """
+            const existing = document.getElementById("grid-preview");
+            if (existing) existing.remove();
+            const frame = document.createElement("iframe");
+            frame.id = "grid-preview";
+            frame.src = "/";
+            frame.style.cssText =
+              "position:fixed;left:-12000px;top:0;width:3000px;height:1280px;border:0;";
+            document.body.appendChild(frame);
+            """
+        )
+        marionette.wait_script(
+            """
+            const frame = document.getElementById("grid-preview");
+            const doc = frame?.contentDocument;
+            if (!doc || !doc.body?.innerText.includes("运行概览")) return false;
+            const nav = Array.from(doc.querySelectorAll(".nav-item"))
+              .find((element) => element.textContent.includes("运行"));
+            if (!nav) return false;
+            nav.click();
+            return true;
+            """,
+            timeout=20,
+        )
+        grid_ultrawide = marionette.wait_script(
+            """
+            const frame = document.getElementById("grid-preview");
+            const doc = frame?.contentDocument;
+            const win = frame?.contentWindow;
+            const list = doc?.querySelector(".proxy-groups .proxy-node-list");
+            if (!doc || !win || !list) return false;
+            if (!doc.body.innerText.includes("运行时工作台")) return false;
+            if (list.querySelectorAll(".proxy-node-row").length === 0) return false;
+            return {
+              width: win.innerWidth,
+              height: win.innerHeight,
+              columns: win
+                .getComputedStyle(list)
+                .gridTemplateColumns.trim()
+                .split(/\\s+/)
+                .filter(Boolean).length,
+            };
+            """,
+            timeout=20,
+        )
+        marionette.script(
+            """
+            document.getElementById("grid-preview").style.width = "1600px";
+            return true;
+            """
+        )
+        grid_two = marionette.wait_script(
+            """
+            const frame = document.getElementById("grid-preview");
+            const doc = frame?.contentDocument;
+            const win = frame?.contentWindow;
+            const list = doc?.querySelector(".proxy-groups .proxy-node-list");
+            if (!doc || !win || !list || Math.abs(win.innerWidth - 1600) > 1) {
+              return false;
+            }
+            const columns = win
+              .getComputedStyle(list)
+              .gridTemplateColumns.trim()
+              .split(/\\s+/)
+              .filter(Boolean).length;
+            return columns === 2 ? { width: win.innerWidth, columns } : false;
+            """,
+            timeout=5,
+        )
+        marionette.script(
+            """
+            document.getElementById("grid-preview").style.width = "800px";
+            return true;
+            """
+        )
+        grid_one = marionette.wait_script(
+            """
+            const frame = document.getElementById("grid-preview");
+            const doc = frame?.contentDocument;
+            const win = frame?.contentWindow;
+            const list = doc?.querySelector(".proxy-groups .proxy-node-list");
+            if (!doc || !win || !list || Math.abs(win.innerWidth - 800) > 1) {
+              return false;
+            }
+            const columns = win
+              .getComputedStyle(list)
+              .gridTemplateColumns.trim()
+              .split(/\\s+/)
+              .filter(Boolean).length;
+            return columns === 1 ? { width: win.innerWidth, columns } : false;
+            """,
+            timeout=5,
+        )
+        marionette.script(
+            """
+            const frame = document.getElementById("grid-preview");
+            frame.style.width = "1600px";
+            const doc = frame.contentDocument;
+            const nav = Array.from(doc.querySelectorAll(".nav-item"))
+              .find((element) => element.textContent.includes("概览"));
+            if (!nav) return false;
+            nav.click();
+            return true;
+            """
+        )
+        home_grid_wide = marionette.wait_script(
+            """
+            const frame = document.getElementById("grid-preview");
+            const doc = frame?.contentDocument;
+            const win = frame?.contentWindow;
+            const list = doc?.querySelector(
+              ".home-proxy-card .proxy-node-list"
+            );
+            if (!doc || !win || !list) return false;
+            if (!doc.body.innerText.includes("运行概览")) return false;
+            const columns = win
+              .getComputedStyle(list)
+              .gridTemplateColumns.trim()
+              .split(/\\s+/)
+              .filter(Boolean).length;
+            if (columns !== 2) return false;
+            const listStyle = win.getComputedStyle(list);
+            const nested = Array.from(
+              doc.querySelectorAll(".main-content *")
+            )
+              .filter((element) => {
+                const style = win.getComputedStyle(element);
+                return (
+                  ["auto", "scroll"].includes(style.overflowY) &&
+                  element.scrollHeight > element.clientHeight + 1
+                );
+              })
+              .map((element) => String(element.className).slice(0, 80));
+            return {
+              columns,
+              overflowY: listStyle.overflowY,
+              maxHeight: listStyle.maxHeight,
+              scrollDelta: list.scrollHeight - list.clientHeight,
+              nested,
+            };
+            """,
+            timeout=20,
+        )
+        marionette.script(
+            """
+            document.getElementById("grid-preview").style.width = "1200px";
+            return true;
+            """
+        )
+        home_grid_one = marionette.wait_script(
+            """
+            const frame = document.getElementById("grid-preview");
+            const doc = frame?.contentDocument;
+            const win = frame?.contentWindow;
+            const list = doc?.querySelector(
+              ".home-proxy-card .proxy-node-list"
+            );
+            if (!doc || !win || !list || Math.abs(win.innerWidth - 1200) > 1) {
+              return false;
+            }
+            const columns = win
+              .getComputedStyle(list)
+              .gridTemplateColumns.trim()
+              .split(/\\s+/)
+              .filter(Boolean).length;
+            return columns === 1 ? { columns } : false;
+            """,
+            timeout=5,
+        )
+        marionette.script(
+            'document.getElementById("grid-preview")?.remove();'
+        )
+        grid_layout_ok = (
+            grid_ultrawide is not False
+            and grid_ultrawide["columns"] == 3
+            and abs(grid_ultrawide["width"] - 3000) <= 1
+            and grid_ultrawide["height"] >= 1200
+            and grid_two is not False
+            and grid_two["columns"] == 2
+            and grid_one is not False
+            and grid_one["columns"] == 1
+            and home_grid_wide is not False
+            and home_grid_wide["columns"] == 2
+            and home_grid_wide["overflowY"] not in ("auto", "scroll")
+            and home_grid_wide["maxHeight"] == "none"
+            and home_grid_wide["scrollDelta"] <= 1
+            and home_grid_wide["nested"] == []
+            and home_grid_one is not False
+            and home_grid_one["columns"] == 1
+        )
+        if not grid_layout_ok:
+            print(
+                "node grid debug: "
+                + json.dumps(
+                    {
+                        "ultrawide": grid_ultrawide,
+                        "two": grid_two,
+                        "one": grid_one,
+                        "homeWide": home_grid_wide,
+                        "homeOne": home_grid_one,
+                    },
+                    ensure_ascii=False,
+                ),
+                file=sys.stderr,
+            )
+        checks.append(("node-grid-layout", grid_layout_ok))
         node_a_clicked = marionette.wait_script(
             """
             const button = Array.from(document.querySelectorAll(".proxy-node-main"))
@@ -3178,10 +3719,10 @@ def main():
         group_delay_progress = marionette.wait_script(
             """
             const rows = Array.from(document.querySelectorAll(".proxy-node-row"));
-            const nodeA = rows.find((row) => row.innerText.includes("node-a"));
+            const nodeA = rows.find((row) => row.textContent.includes("node-a"));
             const head = document.querySelector(".proxy-group-head");
             return Boolean(nodeA) &&
-              nodeA.innerText.includes("111 ms") &&
+              nodeA.textContent.includes("111 ms") &&
               !nodeA.querySelector(".proxy-node-test")
                 ?.hasAttribute("aria-busy") &&
               Boolean(head) &&
@@ -3223,6 +3764,39 @@ def main():
                 and controller.group_delay_requests == [],
             )
         )
+        sort_delay_latest_clicked = marionette.click_segmented("延迟", "排序")
+        sort_delay_latest = marionette.wait_script(
+            """
+            const names = Array.from(
+              document.querySelectorAll(".proxy-node-row .proxy-node-name")
+            ).map((element) => element.textContent.trim());
+            return JSON.stringify(names) ===
+              JSON.stringify(["node-a", "node-b", "dead"]);
+            """,
+            timeout=5,
+        )
+        sort_default_after_delay = marionette.click_segmented(
+            "默认", "排序"
+        )
+        sort_default_after_delay_ok = marionette.wait_script(
+            """
+            const names = Array.from(
+              document.querySelectorAll(".proxy-node-row .proxy-node-name")
+            ).map((element) => element.textContent.trim());
+            return JSON.stringify(names) ===
+              JSON.stringify(["node-a", "node-b", "dead"]);
+            """,
+            timeout=5,
+        )
+        checks.append(
+            (
+                "runtime-proxy-delay-sort",
+                sort_delay_latest_clicked is True
+                and sort_delay_latest is True
+                and sort_default_after_delay is True
+                and sort_default_after_delay_ok is True,
+            )
+        )
         node_b_before = sum(
             1 for item in controller.delay_requests if item["name"] == "node-b"
         )
@@ -3239,10 +3813,10 @@ def main():
         single_delay_pending = marionette.wait_script(
             """
             const row = Array.from(document.querySelectorAll(".proxy-node-row"))
-              .find((candidate) => candidate.innerText.includes("node-b"));
+              .find((candidate) => candidate.textContent.includes("node-b"));
             const button = row?.querySelector(".proxy-node-test");
             return Boolean(row) &&
-              row.innerText.includes("测速中…") &&
+              row.textContent.includes("测速中…") &&
               button?.getAttribute("aria-busy") === "true" &&
               button?.disabled === true;
             """,

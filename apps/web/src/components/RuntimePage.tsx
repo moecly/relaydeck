@@ -7,6 +7,7 @@ import type {
   RuntimeHealth,
   RuntimeLogEntry,
   RuntimeProxies,
+  RuntimeProxyNode,
   RuntimeProviders,
   RuntimeTraffic,
 } from "../api/types";
@@ -17,6 +18,7 @@ import { Icon } from "./icons";
 import {
   ProxyNodeList,
   delayTone,
+  lastDelay,
   type DelayDisplay,
 } from "./ProxyControls";
 import { SelectField } from "./SelectField";
@@ -34,6 +36,7 @@ import {
 } from "./primitives";
 
 type RuntimeTab = "proxies" | "connections" | "logs";
+type ProxySort = "default" | "delay" | "name";
 
 function matchesConnection(connection: RuntimeConnection, query: string) {
   if (!query) return true;
@@ -46,6 +49,37 @@ function matchesConnection(connection: RuntimeConnection, query: string) {
     .join(" ")
     .toLowerCase()
     .includes(query);
+}
+
+function displayedDelayMs(display: DelayDisplay | undefined) {
+  if (!display) return undefined;
+  const match = /^(\d+)\s*ms$/.exec(display.label.trim());
+  return match ? Number(match[1]) : undefined;
+}
+
+function sortProxyMembers(
+  members: string[],
+  nodes: Record<string, RuntimeProxyNode>,
+  delays: Record<string, DelayDisplay>,
+  sort: ProxySort,
+) {
+  if (sort === "default") return members;
+  const sorted = [...members];
+  if (sort === "name") {
+    return sorted.sort((left, right) =>
+      left.localeCompare(right, undefined, { numeric: true }),
+    );
+  }
+  const delayOf = (name: string) =>
+    displayedDelayMs(delays[name]) ?? lastDelay(nodes[name]?.history ?? []);
+  return sorted.sort((left, right) => {
+    const leftDelay = delayOf(left);
+    const rightDelay = delayOf(right);
+    if (leftDelay === undefined && rightDelay === undefined) return 0;
+    if (leftDelay === undefined) return 1;
+    if (rightDelay === undefined) return -1;
+    return leftDelay - rightDelay;
+  });
 }
 
 export function RuntimePage({
@@ -72,6 +106,8 @@ export function RuntimePage({
   const [pendingNodes, setPendingNodes] = useState<Record<string, boolean>>({});
   const [tab, setTab] = useState<RuntimeTab>("proxies");
   const [proxyQuery, setProxyQuery] = useState("");
+  const [nodeTypeFilter, setNodeTypeFilter] = useState("all");
+  const [proxySort, setProxySort] = useState<ProxySort>("default");
   const [groupOverrides, setGroupOverrides] = useState<Record<string, boolean>>({});
   const [providersOpen, setProvidersOpen] = useState(false);
   const [connectionQuery, setConnectionQuery] = useState("");
@@ -440,25 +476,43 @@ export function RuntimePage({
   );
   const coreVersion = health?.version ?? proxies?.version;
   const proxySearch = proxyQuery.trim().toLowerCase();
+  const filterActive =
+    Boolean(proxySearch) || nodeTypeFilter !== "all";
+  const nodeTypes = Array.from(
+    new Set(
+      Object.values(proxies?.nodes ?? {})
+        .map((node) => node.type)
+        .filter(Boolean),
+    ),
+  ).sort((left, right) =>
+    left.localeCompare(right, undefined, { numeric: true }),
+  );
   const filteredProxyGroups = visibleGroups.flatMap((group) => {
     const groupMatches =
       !proxySearch ||
       group.name.toLowerCase().includes(proxySearch) ||
       group.kind.toLowerCase().includes(proxySearch);
-    const members =
-      proxySearch && !groupMatches
-        ? group.members.filter((member) => {
-            const node = proxies?.nodes[member];
-            return (
-              member.toLowerCase().includes(proxySearch) ||
-              Boolean(node?.type.toLowerCase().includes(proxySearch))
-            );
-          })
-        : group.members;
-    if (proxySearch && !groupMatches && members.length === 0) return [];
+    const members = sortProxyMembers(
+      group.members.filter((member) => {
+        const node = proxies?.nodes[member];
+        if (nodeTypeFilter !== "all" && node?.type !== nodeTypeFilter) {
+          return false;
+        }
+        if (!proxySearch || groupMatches) return true;
+        return (
+          member.toLowerCase().includes(proxySearch) ||
+          Boolean(node?.type.toLowerCase().includes(proxySearch))
+        );
+      }),
+      proxies?.nodes ?? {},
+      delays,
+      proxySort,
+    );
+    if (filterActive && members.length === 0) return [];
     const defaultExpanded =
       visibleGroups.findIndex((item) => item.name === group.name) === 0;
-    const expanded = Boolean(proxySearch) || (groupOverrides[group.name] ?? defaultExpanded);
+    const expanded =
+      filterActive || (groupOverrides[group.name] ?? defaultExpanded);
     return [{ group, members, expanded, defaultExpanded }];
   });
   const totalNodes = visibleGroups.reduce(
@@ -622,20 +676,48 @@ export function RuntimePage({
 
           <Card
             actions={
-              <input
-                aria-label={t(
-                  "Search proxy groups or nodes",
-                  "搜索代理组或节点",
-                )}
-                className="input input-compact"
-                onChange={(event) => setProxyQuery(event.target.value)}
-                placeholder={t(
-                  "Search groups or nodes",
-                  "搜索组或节点",
-                )}
-                type="search"
-                value={proxyQuery}
-              />
+              <div className="proxy-filters">
+                <input
+                  aria-label={t(
+                    "Search proxy groups or nodes",
+                    "搜索代理组或节点",
+                  )}
+                  className="input input-compact"
+                  onChange={(event) => setProxyQuery(event.target.value)}
+                  placeholder={t(
+                    "Search groups or nodes",
+                    "搜索组或节点",
+                  )}
+                  type="search"
+                  value={proxyQuery}
+                />
+                <SelectField
+                  ariaLabel={t("Node type", "节点类型")}
+                  label={t("Type", "类型")}
+                  onChange={setNodeTypeFilter}
+                  options={[
+                    {
+                      value: "all",
+                      label: t("All types", "全部类型"),
+                    },
+                    ...nodeTypes.map((type) => ({
+                      value: type,
+                      label: type,
+                    })),
+                  ]}
+                  value={nodeTypeFilter}
+                />
+                <SegmentedControl<ProxySort>
+                  label={t("Sort", "排序")}
+                  onChange={setProxySort}
+                  options={[
+                    { value: "default", label: t("Default", "默认") },
+                    { value: "delay", label: t("Latency", "延迟") },
+                    { value: "name", label: t("Name", "名称") },
+                  ]}
+                  value={proxySort}
+                />
+              </div>
             }
             title={t("Proxy groups", "代理组")}
             subtitle={t(
@@ -655,16 +737,21 @@ export function RuntimePage({
               <EmptyState
                 action={
                   <Button
-                    onClick={() => setProxyQuery("")}
+                    onClick={() => {
+                      setProxyQuery("");
+                      setNodeTypeFilter("all");
+                    }}
                     size="sm"
                     variant="secondary"
                   >
-                    {t("Clear search", "清除搜索")}
+                    {proxySearch
+                      ? t("Clear search", "清除搜索")
+                      : t("Clear filters", "清除筛选")}
                   </Button>
                 }
                 hint={t(
-                  "Try a different group or node name, or clear the search.",
-                  "请尝试其他代理组或节点名称，或清除搜索。",
+                  "Try a different group, node, or type filter, or clear the filters.",
+                  "请尝试其他代理组、节点或类型筛选，或清除筛选。",
                 )}
                 title={t(
                   "No proxy groups match the search",
@@ -686,7 +773,7 @@ export function RuntimePage({
                           aria-controls={panelId}
                           aria-expanded={expanded}
                           className="proxy-group-toggle"
-                          disabled={Boolean(proxySearch)}
+                          disabled={filterActive}
                           onClick={() =>
                             setGroupOverrides((current) => ({
                               ...current,
@@ -694,10 +781,10 @@ export function RuntimePage({
                             }))
                           }
                           title={
-                            proxySearch
+                            filterActive
                               ? t(
-                                  "Clear search to collapse groups.",
-                                  "清除搜索后可折叠代理组。",
+                                  "Clear search and filters to collapse groups.",
+                                  "清除搜索和筛选后可折叠代理组。",
                                 )
                               : expanded
                                 ? t("Collapse group", "折叠代理组")
@@ -716,7 +803,7 @@ export function RuntimePage({
                             <strong>{group.name}</strong>
                             <span className="muted">
                               {group.kind} · {members.length}
-                              {proxySearch &&
+                              {filterActive &&
                               members.length !== group.members.length
                                 ? `/${group.members.length}`
                                 : ""}{" "}
