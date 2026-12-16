@@ -2609,6 +2609,31 @@ def main():
                 .some((button) => button.textContent.includes("node-a"));
             """
         )
+        home_rule_summary = marionette.wait_script(
+            """
+            const card = document.querySelector(".home-current-node");
+            return Boolean(card) &&
+              card.getAttribute("data-source") === "connection" &&
+              card.querySelector(".home-current-node-name")
+                ?.textContent.trim() === "node-a" &&
+              card.innerText.includes("活动连接") &&
+              card.innerText.includes("1 条连接");
+            """,
+            timeout=5,
+        )
+        home_mode_direct = marionette.click_segmented("direct", "代理模式")
+        marionette.wait_text("代理模式：direct")
+        home_direct_summary = marionette.wait_script(
+            """
+            const card = document.querySelector(".home-current-node");
+            return Boolean(card) &&
+              card.getAttribute("data-source") === "direct" &&
+              card.getAttribute("data-kind") === "direct" &&
+              card.querySelector(".home-current-node-name")
+                ?.textContent.trim() === "DIRECT";
+            """,
+            timeout=5,
+        )
         home_mode_clicked = marionette.click_segmented("global", "代理模式")
         marionette.wait_text("代理模式：global")
         marionette.wait_script(
@@ -2641,6 +2666,18 @@ def main():
             """,
             timeout=5,
         )
+        home_global_summary = marionette.wait_script(
+            """
+            const card = document.querySelector(".home-current-node");
+            return Boolean(card) &&
+              card.getAttribute("data-source") === "global" &&
+              card.querySelector(".home-current-node-name")
+                ?.textContent.trim() === "node-b" &&
+              card.querySelector(".home-current-node-chain")
+                ?.textContent.trim() === "GLOBAL → Proxy → node-b";
+            """,
+            timeout=5,
+        )
         home_live = marionette.script(
             """
             const card = document.querySelector(".home-traffic-card");
@@ -2653,11 +2690,56 @@ def main():
             (
                 "overview-proxy-switching",
                 home_proxy_ready is True
+                and home_rule_summary is True
+                and home_mode_direct is True
+                and home_direct_summary is True
                 and home_mode_clicked is True
                 and home_node_clicked is True
+                and home_global_summary is True
                 and controller.mode == "global"
                 and controller.selection == "node-b"
                 and home_live is True,
+            )
+        )
+        home_connections = controller.connections
+        controller.connections = [
+            home_connections[0],
+            {
+                **home_connections[0],
+                "id": "conn-2",
+                "chains": ["node-b"],
+                "metadata": {
+                    **home_connections[0]["metadata"],
+                    "host": "example.net",
+                },
+            },
+        ]
+        home_rule_clicked = marionette.click_segmented("rule", "代理模式")
+        marionette.wait_text("代理模式：rule")
+        home_multiple_summary = marionette.wait_script(
+            """
+            const card = document.querySelector(".home-current-node");
+            return Boolean(card) &&
+              card.getAttribute("data-source") === "connection" &&
+              card.getAttribute("data-kind") === "multiple" &&
+              card.querySelector(".home-current-node-name")
+                ?.textContent.trim() === "多个出口" &&
+              card.innerText.includes("2 个出口") &&
+              card.innerText.includes("2 条连接") &&
+              card.innerText.includes("node-a") &&
+              card.innerText.includes("node-b");
+            """,
+            timeout=10,
+        )
+        controller.connections = home_connections
+        home_global_restore = marionette.click_segmented("global", "代理模式")
+        marionette.wait_text("代理模式：global")
+        checks.append(
+            (
+                "overview-current-node-multiple",
+                home_rule_clicked is True
+                and home_multiple_summary is True
+                and home_global_restore is True,
             )
         )
 

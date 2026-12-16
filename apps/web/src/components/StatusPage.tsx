@@ -9,6 +9,7 @@ import type {
   RuntimeConnections,
   RuntimeHealth,
   RuntimeProxies,
+  RuntimeRules,
   SystemProxyConfig,
   TunConfig,
   UpdateStatus,
@@ -38,7 +39,9 @@ import {
 } from "./primitives";
 import {
   ProxyControlSwitches,
+  CurrentProxySummary,
   ProxyNodeList,
+  resolveCurrentProxyExit,
   TrafficPanel,
 } from "./ProxyControls";
 import { SelectField } from "./SelectField";
@@ -82,6 +85,7 @@ export function StatusPage({
   const [runtimeProxies, setRuntimeProxies] = useState<RuntimeProxies | null>(null);
   const [runtimeConnections, setRuntimeConnections] =
     useState<RuntimeConnections | null>(null);
+  const [runtimeRules, setRuntimeRules] = useState<RuntimeRules | null>(null);
   const [runtimeLoading, setRuntimeLoading] = useState(true);
   const [runtimeError, setRuntimeError] = useState<string | null>(null);
   const [selectedGroupName, setSelectedGroupName] = useState("");
@@ -121,15 +125,23 @@ export function StatusPage({
         healthResult.status === "fulfilled" &&
         healthResult.value.ready
       ) {
-        try {
-          const connections = await api.runtimeConnections();
-          if (mountedRef.current) setRuntimeConnections(connections);
-        } catch (connectionError) {
-          if (mountedRef.current) setRuntimeConnections(null);
-          nextError ??= errorMessage(connectionError);
+        const [connectionsResult, rulesResult] = await Promise.allSettled([
+          api.runtimeConnections(),
+          api.runtimeRules(),
+        ]);
+        if (!mountedRef.current) return;
+        if (connectionsResult.status === "fulfilled") {
+          setRuntimeConnections(connectionsResult.value);
+        } else {
+          setRuntimeConnections(null);
+          nextError ??= errorMessage(connectionsResult.reason);
         }
+        setRuntimeRules(
+          rulesResult.status === "fulfilled" ? rulesResult.value : null,
+        );
       } else {
         setRuntimeConnections(null);
+        setRuntimeRules(null);
       }
 
       setRuntimeError(nextError);
@@ -182,6 +194,13 @@ export function StatusPage({
     visibleGroups[0] ??
     null;
   const mode = runtimeProxies?.mode ?? config?.network.mode ?? "rule";
+  const currentExit = resolveCurrentProxyExit(
+    mode,
+    runtimeProxies,
+    runtimeConnections,
+    runtimeRules,
+    activeGroup,
+  );
   const runtimeReady = runtimeHealth?.ready === true;
   const canAutoStart =
     config?.core.kind === "mihomo" &&
@@ -536,6 +555,7 @@ export function StatusPage({
           )}
           title={t("Proxy controls", "代理控制")}
         >
+          <CurrentProxySummary exit={currentExit} mode={mode} />
           <ProxyControlSwitches
             busy={busy}
             onToggleSystemProxy={(enabled) =>

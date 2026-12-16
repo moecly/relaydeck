@@ -5,6 +5,8 @@ import type {
   RuntimeConnections,
   RuntimeProxyGroup,
   RuntimeProxyNode,
+  RuntimeProxies,
+  RuntimeRules,
   RuntimeTraffic,
 } from "../api/types";
 import { formatBytes } from "../format";
@@ -31,6 +33,231 @@ export function lastDelay(history: { delay: number }[]) {
     if (history[index].delay > 0) return history[index].delay;
   }
   return undefined;
+}
+
+export interface CurrentProxyExit {
+  kind: "node" | "direct" | "multiple";
+  names: string[];
+  chain: string[];
+  node: RuntimeProxyNode | null;
+  delay?: number;
+  source: "global" | "connection" | "rule" | "group" | "direct";
+  connectionCount: number;
+}
+
+function isDirectExit(name: string | null | undefined) {
+  return !name || name.trim().toUpperCase() === "DIRECT";
+}
+
+function expandProxyChain(
+  start: string,
+  groups: Map<string, RuntimeProxyGroup>,
+) {
+  const chain = [start];
+  const seen = new Set([start]);
+  let current = groups.get(start)?.now ?? null;
+  while (current) {
+    const nextGroup = groups.get(current);
+    if (nextGroup && !seen.has(current)) {
+      seen.add(current);
+      chain.push(current);
+      current = nextGroup.now;
+      continue;
+    }
+    chain.push(current);
+    return { exitName: current, chain };
+  }
+  return { exitName: "", chain };
+}
+
+export function resolveCurrentProxyExit(
+  mode: string,
+  proxies: RuntimeProxies | null,
+  connections: RuntimeConnections | null,
+  rules: RuntimeRules | null,
+  selectedGroup: RuntimeProxyGroup | null,
+): CurrentProxyExit | null {
+  if (!proxies) return null;
+  const groups = new Map<string, RuntimeProxyGroup>();
+  for (const group of proxies.groups) groups.set(group.name, group);
+  if (proxies.global && !groups.has(proxies.global.name)) {
+    groups.set(proxies.global.name, proxies.global);
+  }
+  const connectionCount = connections?.connections.length ?? 0;
+  const makeExit = (
+    exitName: string,
+    chain: string[],
+    source: CurrentProxyExit["source"],
+  ): CurrentProxyExit => {
+    if (isDirectExit(exitName)) {
+      return {
+        kind: "direct",
+        names: [],
+        chain: chain.length > 0 ? chain : ["DIRECT"],
+        node: null,
+        source,
+        connectionCount,
+      };
+    }
+    const node = proxies.nodes[exitName] ?? null;
+    return {
+      kind: "node",
+      names: [exitName],
+      chain,
+      node,
+      delay: node ? lastDelay(node.history) : undefined,
+      source,
+      connectionCount,
+    };
+  };
+  const normalizedMode = mode.toLowerCase();
+
+  if (normalizedMode === "direct") {
+    return {
+      kind: "direct",
+      names: [],
+      chain: ["DIRECT"],
+      node: null,
+      source: "direct",
+      connectionCount,
+    };
+  }
+
+  if (normalizedMode === "global") {
+    const global = proxies.global ?? groups.get("GLOBAL") ?? null;
+    if (global) {
+      const { exitName, chain } = expandProxyChain(global.name, groups);
+      if (exitName) return makeExit(exitName, chain, "global");
+    }
+  }
+
+  if (normalizedMode !== "global" && connectionCount > 0) {
+    const exits = new Map<string, string[]>();
+    for (const connection of connections?.connections ?? []) {
+      const chain = connection.chains.filter((name) => name.trim().length > 0);
+      const exitName = chain.length > 0 ? chain[chain.length - 1] : "DIRECT";
+      const key = exitName.toUpperCase();
+      if (!exits.has(key)) exits.set(key, chain.length > 0 ? chain : ["DIRECT"]);
+    }
+    if (exits.size === 1) {
+      const chain = [...exits.values()][0];
+      return makeExit(chain[chain.length - 1], chain, "connection");
+    }
+    if (exits.size > 1) {
+      return {
+        kind: "multiple",
+        names: [...exits.values()]
+          .map((chain) => chain[chain.length - 1])
+          .sort((left, right) =>
+            left.localeCompare(right, undefined, { numeric: true }),
+          ),
+        chain: [],
+        node: null,
+        source: "connection",
+        connectionCount,
+      };
+    }
+  }
+
+  const matchTarget =
+    rules?.rules
+      .find((rule) => rule.type.trim().toUpperCase() === "MATCH")
+      ?.proxy.trim() ?? "";
+  if (matchTarget && !isDirectExit(matchTarget)) {
+    const { exitName, chain } = expandProxyChain(matchTarget, groups);
+    if (exitName) return makeExit(exitName, chain, "rule");
+  }
+  if (selectedGroup) {
+    const { exitName, chain } = expandProxyChain(selectedGroup.name, groups);
+    if (exitName) return makeExit(exitName, chain, "group");
+  }
+  if (isDirectExit(matchTarget)) {
+    return makeExit("DIRECT", ["DIRECT"], "rule");
+  }
+  return null;
+}
+
+export function CurrentProxySummary({
+  mode,
+  exit,
+}: {
+  mode: string;
+  exit: CurrentProxyExit | null;
+}) {
+  const { t } = useI18n();
+  if (!exit) return null;
+  const multiple = exit.kind === "multiple";
+  const name = multiple
+    ? t("Multiple exits", "多个出口")
+    : exit.kind === "direct"
+      ? "DIRECT"
+      : exit.names[0];
+  const chain = multiple ? exit.names.join(" · ") : exit.chain.join(" → ");
+  const source =
+    exit.source === "connection"
+      ? t("Active connection", "活动连接")
+      : exit.source === "global"
+        ? "GLOBAL"
+        : exit.source === "rule"
+          ? t("MATCH rule", "Match 规则")
+          : exit.source === "group"
+            ? t("Selected group", "选中组")
+            : t("Direct mode", "直连模式");
+  return (
+    <div
+      className="home-current-node"
+      data-kind={exit.kind}
+      data-source={exit.source}
+    >
+      <span aria-hidden="true" className="home-current-node-icon">
+        <Icon name="activity" size={16} />
+      </span>
+      <div className="home-current-node-copy">
+        <span className="home-current-node-heading">
+          <span className="home-current-node-label">
+            {t("Current node", "当前节点")}
+          </span>
+          <Badge tone="neutral">{mode}</Badge>
+          <span className="home-current-node-source">{source}</span>
+        </span>
+        <span className="home-current-node-name-row">
+          <strong
+            className="home-current-node-name"
+            title={multiple ? exit.names.join(" · ") : name}
+          >
+            {name}
+          </strong>
+          {exit.node?.type && (
+            <span className="home-current-node-type">{exit.node.type}</span>
+          )}
+        </span>
+        {chain && (
+          <span className="home-current-node-chain" title={chain}>
+            {chain}
+          </span>
+        )}
+      </div>
+      <span className="home-current-node-meta">
+        {exit.delay !== undefined && (
+          <Badge tone={delayTone(exit.delay)}>{exit.delay} ms</Badge>
+        )}
+        {multiple && (
+          <span className="home-current-node-count">
+            {t("{count} exits", "{count} 个出口", {
+              count: exit.names.length,
+            })}
+          </span>
+        )}
+        {exit.connectionCount > 0 && (
+          <span className="home-current-node-count">
+            {t("{count} connections", "{count} 条连接", {
+              count: exit.connectionCount,
+            })}
+          </span>
+        )}
+      </span>
+    </div>
+  );
 }
 
 export function proxyControlStatus(
