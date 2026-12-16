@@ -1050,8 +1050,8 @@ export function SettingsPage({
             />
             <Field
               hint={t(
-                "Comma-separated browser Origin allowlist.",
-                "逗号分隔；用于浏览器 Origin allowlist。",
+                "Comma-separated browser Origin allowlist. Use * to allow any origin; authentication is still required.",
+                "逗号分隔的浏览器 Origin allowlist；使用 * 允许任意来源，API 仍要求登录认证。",
               )}
               htmlFor="settings-web-origins"
               label="Allowed origins"

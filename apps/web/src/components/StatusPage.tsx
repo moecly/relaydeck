@@ -40,10 +40,11 @@ import {
 import {
   ProxyControlSwitches,
   CurrentProxySummary,
-  ProxyNodeList,
+  lastDelay,
   resolveCurrentProxyExit,
   TrafficPanel,
 } from "./ProxyControls";
+import { IpInfoCard } from "./IpInfoCard";
 import { SelectField } from "./SelectField";
 
 function fallbackControlState(configured: boolean): ProxyControlState {
@@ -201,6 +202,25 @@ export function StatusPage({
     runtimeRules,
     activeGroup,
   );
+  const activeGroupSelectable =
+    activeGroup?.kind.toLowerCase() === "selector";
+  const nodeOptions = activeGroup
+    ? activeGroup.members.map((member) => {
+        const node = runtimeProxies?.nodes[member];
+        const delay = node ? lastDelay(node.history) : undefined;
+        const description = [
+          node?.type,
+          delay !== undefined ? `${delay} ms` : null,
+        ]
+          .filter(Boolean)
+          .join(" · ");
+        return {
+          value: member,
+          label: member,
+          description: description || t("Node", "节点"),
+        };
+      })
+    : [];
   const runtimeReady = runtimeHealth?.ready === true;
   const canAutoStart =
     config?.core.kind === "mihomo" &&
@@ -603,7 +623,7 @@ export function StatusPage({
 
           <div className="section-divider" />
 
-          <div className="proxy-group-picker">
+          <div className="proxy-picker-grid">
             <Field htmlFor="home-proxy-group" label={t("Proxy group", "代理组")}>
               <SelectField
                 disabled={visibleGroups.length === 0 || controlsBusy}
@@ -618,10 +638,41 @@ export function StatusPage({
                 value={activeGroup?.name ?? ""}
               />
             </Field>
-            {activeGroup && (
-              <Badge tone="info">{activeGroup.kind}</Badge>
-            )}
+            <Field htmlFor="home-proxy-node" label={t("Node", "节点")}>
+              <SelectField
+                disabled={
+                  !activeGroup ||
+                  !activeGroupSelectable ||
+                  actionsOffline ||
+                  controlsBusy
+                }
+                id="home-proxy-node"
+                onChange={(member) => {
+                  if (activeGroup) void selectNode(activeGroup.name, member);
+                }}
+                options={nodeOptions}
+                placeholder={
+                  activeGroup && !activeGroupSelectable
+                    ? t("Selected automatically", "自动选择")
+                    : t("No nodes", "没有节点")
+                }
+                value={activeGroup?.now ?? ""}
+              />
+            </Field>
           </div>
+          {activeGroup && (
+            <div className="proxy-picker-meta">
+              <Badge tone="info">{activeGroup.kind}</Badge>
+              {!activeGroupSelectable && (
+                <span className="section-note">
+                  {t(
+                    "This group chooses its node automatically.",
+                    "该组由策略自动选择节点。",
+                  )}
+                </span>
+              )}
+            </div>
+          )}
 
           {!runtimeReady && runtimeProxies && visibleGroups.length > 0 && (
             <p className="section-note">
@@ -637,19 +688,32 @@ export function StatusPage({
             </p>
           )}
 
-          <ProxyNodeList
-            busy={actionBusy}
-            disabled={controlsBusy}
-            emptyHint={t(
-              "Import a profile with proxy-groups in Profiles.",
-              "请在 Profiles 中导入包含 proxy-groups 的 profile。",
-            )}
-            emptyTitle={t("No proxy groups", "没有代理组")}
-            group={activeGroup}
-            nodes={runtimeProxies?.nodes ?? {}}
-            offline={actionsOffline}
-            onSelect={(group, name) => void selectNode(group, name)}
-          />
+          {visibleGroups.length === 0 ? (
+            <EmptyState
+              hint={t(
+                "Import a profile with proxy-groups in Profiles.",
+                "请在 Profiles 中导入包含 proxy-groups 的 profile。",
+              )}
+              icon="activity"
+              title={t("No proxy groups", "没有代理组")}
+            />
+          ) : (
+            <div className="proxy-picker-foot">
+              <span className="section-note">
+                {t(
+                  "Pick a group and node here; search, filter and delay tests live in Runtime.",
+                  "这里可直接选择代理组与节点；搜索、筛选与测速位于运行页。",
+                )}
+              </span>
+              <Button
+                onClick={() => onNavigate("runtime")}
+                size="sm"
+                variant="ghost"
+              >
+                {t("All nodes", "全部节点")}
+              </Button>
+            </div>
+          )}
         </Card>
 
         <Card
@@ -668,6 +732,8 @@ export function StatusPage({
         >
           <TrafficPanel connections={runtimeConnections} live={runtimeReady} />
         </Card>
+
+        <IpInfoCard runtimeReady={runtimeReady} />
 
         <Card
           actions={

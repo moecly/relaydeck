@@ -34,6 +34,7 @@ import type {
   RuntimeDelayRequest,
   RuntimeDelayResult,
   RuntimeHealth,
+  RuntimeIpInfo,
   RuntimeLogEntry,
   RuntimeMode,
   RuntimeProxies,
@@ -376,6 +377,10 @@ class ApiClient {
 
   runtimeHealth() {
     return this.request<RuntimeHealth>("/api/v1/runtime/health");
+  }
+
+  runtimeIpInfo() {
+    return this.request<RuntimeIpInfo>("/api/v1/runtime/ip-info");
   }
 
   runtimeProxies() {

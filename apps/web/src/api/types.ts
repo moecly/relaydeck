@@ -389,6 +389,20 @@ export interface RuntimeHealth {
   error: string | null;
 }
 
+export interface RuntimeIpInfo {
+  ip: string;
+  country_code: string;
+  country: string;
+  region: string;
+  city: string;
+  asn: string;
+  organization: string;
+  asn_organization: string;
+  longitude: number | null;
+  latitude: number | null;
+  timezone: string;
+}
+
 export interface HelperStatus {
   available: boolean;
   socket_path: string;

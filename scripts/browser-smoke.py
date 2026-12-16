@@ -356,6 +356,18 @@ def json_api(url: str, token: str, method: str = "GET", body=None):
         return json.loads(response.read())
 
 
+def cors_probe(url: str, token: str, origin: str):
+    request = urllib.request.Request(
+        url,
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Origin": origin,
+        },
+    )
+    with urllib.request.urlopen(request, timeout=5) as response:
+        return response.status, response.headers.get("Access-Control-Allow-Origin")
+
+
 def check_reduced_motion_css(web_dist: str) -> bool:
     assets = sorted((Path(web_dist) / "assets").glob("*.css"))
     if not assets:
@@ -989,6 +1001,55 @@ class FakeSubscription:
         self.server.server_close()
 
 
+class FakeIpInfo:
+    """Small IP information fixture for the overview exit-IP card."""
+
+    def __init__(self) -> None:
+        self.requests = 0
+        self.payload = {
+            "ip": "203.0.113.42",
+            "success": True,
+            "country": "Japan",
+            "country_code": "JP",
+            "region": "Tokyo",
+            "city": "Tokyo",
+            "latitude": 35.68,
+            "longitude": 139.69,
+            "connection": {"asn": 2516, "org": "KDDI Corporation"},
+            "timezone": {"id": "Asia/Tokyo"},
+        }
+        fixture = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *_args):
+                pass
+
+            def do_GET(self):
+                path = urllib.parse.urlparse(self.path).path
+                if path == "/ip":
+                    fixture.requests += 1
+                    body = json.dumps(fixture.payload).encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                self.send_response(404)
+                self.end_headers()
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.port = self.server.server_address[1]
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+
+    def start(self) -> None:
+        self.thread.start()
+
+    def stop(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+
+
 def find_firefox(explicit: str | None):
     candidates = [
         explicit,
@@ -1034,9 +1095,6 @@ def main():
         config_path.write_text(
             f"web:\n"
             f"  port: {args.port}\n"
-            f"  allowed_origins:\n"
-            f"    - http://127.0.0.1:{args.port}\n"
-            f"    - http://localhost:{args.port}\n"
         )
     (profile / "user.js").write_text(
         f'user_pref("marionette.port", {args.marionette_port});\n'
@@ -1051,6 +1109,7 @@ def main():
     marionette = None
     controller = FakeController()
     subscription_fixture = FakeSubscription()
+    ip_info_fixture = FakeIpInfo()
     checks = []
     checks.append(("reduced-motion-css", check_reduced_motion_css(args.web_dist)))
     checks.append(("resolution-scale-static", check_scale_static(args.web_dist)))
@@ -1058,6 +1117,14 @@ def main():
     try:
         controller.start()
         subscription_fixture.start()
+        ip_info_fixture.start()
+        daemon_env = os.environ.copy()
+        daemon_env.update(
+            {
+                "RELAYDECK_IP_INFO_URLS": f"http://127.0.0.1:{ip_info_fixture.port}/ip",
+                "RELAYDECK_IP_INFO_DIRECT": "1",
+            }
+        )
         daemon = subprocess.Popen(
             [
                 args.daemon,
@@ -1067,11 +1134,24 @@ def main():
                 "--web-dist",
                 args.web_dist,
             ],
+            env=daemon_env,
             stdout=daemon_log,
             stderr=daemon_log,
         )
         wait_http(f"http://127.0.0.1:{args.port}/healthz")
         token = ensure_session(args.port, "browser smoke API")
+        cors_status, cors_origin = cors_probe(
+            f"http://127.0.0.1:{args.port}/api/v1/status",
+            token,
+            "https://relaydeck.home-pc.internal",
+        )
+        checks.append(
+            (
+                "cors-default-all-origins",
+                cors_status == 200
+                and cors_origin == "https://relaydeck.home-pc.internal",
+            )
+        )
         bootstrap_url = run(
             [args.daemon, "--home", str(home), "web", "url"],
             capture_output=True,
@@ -1679,9 +1759,10 @@ def main():
         )
         overview_ready = marionette.wait_script(
             """
-            const list = document.querySelector(".home-proxy-card .proxy-node-list");
-            return Boolean(list) &&
-              list.querySelectorAll(".proxy-node-row").length > 0 &&
+            return Boolean(document.getElementById("home-proxy-group")) &&
+              Boolean(document.getElementById("home-proxy-node")) &&
+              Boolean(document.querySelector(".home-current-node")) &&
+              Boolean(document.querySelector(".home-ip-card")) &&
               Boolean(
                 document.querySelector('[data-control="system-proxy"] input[role="switch"]')
               ) &&
@@ -1703,6 +1784,7 @@ def main():
               document.querySelectorAll(".page-header .btn-secondary")
             ).find((button) => button.textContent.trim() === "打开运行页");
             const trafficLabel = document.querySelector(".traffic-metric-label");
+            const ipCard = document.querySelector(".home-ip-card");
             return {
               scale,
               systemChecked: systemProxy?.querySelector("input[role='switch']")?.checked,
@@ -1711,6 +1793,12 @@ def main():
               tunText: tun?.innerText ?? "",
               hasModes: Boolean(document.querySelector('.segmented[aria-label="代理模式"]')),
               hasGroupPicker: Boolean(document.getElementById("home-proxy-group")),
+              hasNodePicker: Boolean(document.getElementById("home-proxy-node")),
+              hasInlineNodeList: Boolean(
+                document.querySelector(".home-proxy-card .proxy-node-list")
+              ),
+              hasIpCard: Boolean(ipCard),
+              ipOffline: ipCard?.innerText.includes("内核未运行") ?? false,
               hasOpenRuntime:
                 Boolean(openRuntime) &&
                 openRuntime.getClientRects().length > 0 &&
@@ -1724,7 +1812,6 @@ def main():
               kpiOff: text.includes("系统代理 关") && text.includes("TUN 关"),
               hasLifecycle: text.includes("核心生命周期"),
               hasDiagnostics: text.includes("最近事件"),
-              nodeRows: document.querySelectorAll(".home-proxy-card .proxy-node-row").length,
               copyButtons: document.querySelectorAll(".main .copy-button").length,
             };
             """
@@ -1739,6 +1826,10 @@ def main():
             and "待清理" not in overview_daily_state["tunText"]
             and overview_daily_state["hasModes"]
             and overview_daily_state["hasGroupPicker"]
+            and overview_daily_state["hasNodePicker"]
+            and not overview_daily_state["hasInlineNodeList"]
+            and overview_daily_state["hasIpCard"]
+            and overview_daily_state["ipOffline"]
             and overview_daily_state["hasOpenRuntime"]
             and overview_daily_state["hasTrafficCard"]
             and overview_daily_state["trafficOffline"]
@@ -1751,7 +1842,6 @@ def main():
             and overview_daily_state["kpiOff"]
             and not overview_daily_state["hasLifecycle"]
             and not overview_daily_state["hasDiagnostics"]
-            and overview_daily_state["nodeRows"] >= 1
             and overview_daily_state["copyButtons"] == 0
         )
         if not overview_daily_ok:
@@ -2653,8 +2743,9 @@ def main():
             """
             return Boolean(document.querySelector('.segmented[aria-label="代理模式"]')) &&
               Boolean(document.getElementById("home-proxy-group")) &&
-              Array.from(document.querySelectorAll(".home-proxy-card .proxy-node-main"))
-                .some((button) => button.textContent.includes("node-a"));
+              Boolean(document.getElementById("home-proxy-node")) &&
+              document.getElementById("home-proxy-node")?.textContent.includes("node-a") &&
+              !document.querySelector(".home-proxy-card .proxy-node-list");
             """
         )
         home_rule_summary = marionette.wait_script(
@@ -2686,20 +2777,32 @@ def main():
         marionette.wait_text("代理模式：global")
         marionette.wait_script(
             """
-            const current = document.querySelector(
-              ".home-proxy-card .proxy-node-row.is-current"
-            );
-            return Boolean(current) && current.textContent.includes("node-a");
+            const trigger = document.getElementById("home-proxy-node");
+            const current = document.querySelector(".home-current-node");
+            return Boolean(trigger) &&
+              trigger.textContent.includes("node-a") &&
+              current?.getAttribute("data-source") === "global" &&
+              current.querySelector(".home-current-node-name")
+                ?.textContent.trim() === "node-a";
             """,
             timeout=5,
         )
         home_node_clicked = marionette.wait_script(
             """
-            const button = Array.from(
-              document.querySelectorAll(".home-proxy-card .proxy-node-main")
+            const trigger = document.getElementById("home-proxy-node");
+            if (!trigger || trigger.disabled) return false;
+            trigger.click();
+            return true;
+            """,
+            timeout=5,
+        )
+        home_node_selected = marionette.wait_script(
+            """
+            const option = Array.from(
+              document.querySelectorAll(".select-popup .select-option")
             ).find((candidate) => candidate.textContent.includes("node-b"));
-            if (!button || button.disabled) return false;
-            button.click();
+            if (!option) return false;
+            option.click();
             return true;
             """,
             timeout=5,
@@ -2707,10 +2810,12 @@ def main():
         marionette.wait_text("Proxy → node-b")
         marionette.wait_script(
             """
-            const current = document.querySelector(
-              ".home-proxy-card .proxy-node-row.is-current"
-            );
-            return Boolean(current) && current.textContent.includes("node-b");
+            const trigger = document.getElementById("home-proxy-node");
+            const current = document.querySelector(".home-current-node");
+            return Boolean(trigger) &&
+              trigger.textContent.includes("node-b") &&
+              current?.querySelector(".home-current-node-name")
+                ?.textContent.trim() === "node-b";
             """,
             timeout=5,
         )
@@ -2743,6 +2848,7 @@ def main():
                 and home_direct_summary is True
                 and home_mode_clicked is True
                 and home_node_clicked is True
+                and home_node_selected is True
                 and home_global_summary is True
                 and controller.mode == "global"
                 and controller.selection == "node-b"
@@ -2791,13 +2897,165 @@ def main():
             )
         )
 
+        controller.connections = []
+        home_rule_fallback_clicked = marionette.click_segmented("rule", "代理模式")
+        marionette.wait_text("代理模式：rule")
+        home_rule_fallback_summary = marionette.wait_script(
+            """
+            const card = document.querySelector(".home-current-node");
+            return Boolean(card) &&
+              card.getAttribute("data-source") === "group" &&
+              card.getAttribute("data-kind") === "node" &&
+              card.querySelector(".home-current-node-name")
+                ?.textContent.trim() === "node-b" &&
+              card.textContent.includes("选中组") &&
+              card.textContent.includes("Match 规则") &&
+              card.textContent.includes("DIRECT");
+            """,
+            timeout=10,
+        )
+        controller.connections = home_connections
+        home_global_restore_after_rule = marionette.click_segmented("global", "代理模式")
+        marionette.wait_text("代理模式：global")
+        checks.append(
+            (
+                "overview-rule-fallback-node",
+                home_rule_fallback_clicked is True
+                and home_rule_fallback_summary is True
+                and home_global_restore_after_rule is True,
+            )
+        )
+
+        ip_info_ready = marionette.wait_script(
+            """
+            const card = document.querySelector(".home-ip-card");
+            return Boolean(card) &&
+              card.querySelector(".ip-info-country-code")
+                ?.getAttribute("data-country-code") === "JP" &&
+              card.innerText.includes("Japan") &&
+              card.innerText.includes("AS2516") &&
+              card.innerText.includes("KDDI Corporation") &&
+              card.innerText.includes("Asia/Tokyo") &&
+              card.querySelector(".ip-info-ip")?.getAttribute("data-visible") === "false";
+            """,
+            timeout=10,
+        )
+        ip_info_masked = marionette.script(
+            """
+            const card = document.querySelector(".home-ip-card");
+            return {
+              ip: card?.querySelector(".ip-info-ip")?.textContent.trim(),
+              visible: card?.querySelector(".ip-info-ip")?.getAttribute("data-visible"),
+              countdown: card?.querySelector(".ip-info-countdown")?.getAttribute("data-auto-refresh"),
+            };
+            """
+        )
+        marionette.script(
+            'document.querySelector(".ip-info-toggle-ip")?.click();'
+        )
+        ip_info_revealed = marionette.wait_script(
+            """
+            const card = document.querySelector(".home-ip-card");
+            const ip = card?.querySelector(".ip-info-ip");
+            return Boolean(ip) &&
+              ip.getAttribute("data-visible") === "true" &&
+              ip.textContent.trim() === "203.0.113.42";
+            """,
+            timeout=5,
+        )
+        marionette.script(
+            'document.querySelector(".ip-info-toggle-ip")?.click();'
+        )
+        ip_info_hidden_again = marionette.wait_script(
+            """
+            const card = document.querySelector(".home-ip-card");
+            return card?.querySelector(".ip-info-ip")?.getAttribute("data-visible") === "false";
+            """,
+            timeout=5,
+        )
+        marionette.script(
+            'document.querySelector(".ip-info-foot input[role=\\"switch\\"]")?.click();'
+        )
+        ip_info_auto_off = marionette.wait_script(
+            """
+            const card = document.querySelector(".home-ip-card");
+            return card?.querySelector(".ip-info-countdown")
+              ?.getAttribute("data-auto-refresh") === "off";
+            """,
+            timeout=5,
+        )
+        marionette.script(
+            'document.querySelector(".ip-info-foot input[role=\\"switch\\"]")?.click();'
+        )
+        ip_info_auto_on = marionette.wait_script(
+            """
+            const card = document.querySelector(".home-ip-card");
+            return card?.querySelector(".ip-info-countdown")
+              ?.getAttribute("data-auto-refresh") === "on";
+            """,
+            timeout=5,
+        )
+        ip_requests_before = ip_info_fixture.requests
+        marionette.script(
+            'document.querySelector(".ip-info-refresh")?.click();'
+        )
+        ip_refresh_deadline = time.monotonic() + 10
+        while (
+            time.monotonic() < ip_refresh_deadline
+            and ip_info_fixture.requests <= ip_requests_before
+        ):
+            time.sleep(0.1)
+        ip_info_refreshed = marionette.wait_script(
+            """
+            const card = document.querySelector(".home-ip-card");
+            return Boolean(card) &&
+              !card.querySelector(".ip-info-refresh")?.disabled;
+            """,
+            timeout=10,
+        )
+        checks.append(
+            (
+                "overview-ip-info",
+                ip_info_ready is True
+                and ip_info_masked is not None
+                and ip_info_masked["visible"] == "false"
+                and ip_info_masked["ip"] != "203.0.113.42"
+                and ip_info_masked["countdown"] == "on"
+                and ip_info_revealed is True
+                and ip_info_hidden_again is True
+                and ip_info_auto_off is True
+                and ip_info_auto_on is True
+                and ip_info_refreshed is True
+                and ip_info_fixture.requests > ip_requests_before
+                and ip_info_fixture.requests >= 2,
+            )
+        )
+        if not checks[-1][1]:
+            print(
+                "ip info debug: "
+                + json.dumps(
+                    {
+                        "ready": ip_info_ready,
+                        "masked": ip_info_masked,
+                        "revealed": ip_info_revealed,
+                        "hiddenAgain": ip_info_hidden_again,
+                        "autoOff": ip_info_auto_off,
+                        "autoOn": ip_info_auto_on,
+                        "refreshed": ip_info_refreshed,
+                        "requests": ip_info_fixture.requests,
+                    },
+                    ensure_ascii=False,
+                ),
+                file=sys.stderr,
+            )
+
         controller.extra_groups = True
         marionette.navigate(f"http://127.0.0.1:{args.port}/")
         marionette.wait_text("运行概览")
         marionette.wait_script(
             """
             return Boolean(document.getElementById("home-proxy-group")) &&
-              Boolean(document.querySelector(".home-proxy-card .proxy-node-row"));
+              Boolean(document.getElementById("home-proxy-node"));
             """,
             timeout=15,
         )
@@ -2971,7 +3229,7 @@ def main():
         marionette.wait_script(
             """
             return Boolean(document.getElementById("home-proxy-group")) &&
-              Boolean(document.querySelector(".home-proxy-card .proxy-node-row"));
+              Boolean(document.getElementById("home-proxy-node"));
             """,
             timeout=15,
         )
@@ -3547,18 +3805,15 @@ def main():
             const frame = document.getElementById("grid-preview");
             const doc = frame?.contentDocument;
             const win = frame?.contentWindow;
-            const list = doc?.querySelector(
-              ".home-proxy-card .proxy-node-list"
-            );
-            if (!doc || !win || !list) return false;
+            const grid = doc?.querySelector(".home-grid");
+            if (!doc || !win || !grid) return false;
             if (!doc.body.innerText.includes("运行概览")) return false;
             const columns = win
-              .getComputedStyle(list)
+              .getComputedStyle(grid)
               .gridTemplateColumns.trim()
               .split(/\\s+/)
               .filter(Boolean).length;
             if (columns !== 2) return false;
-            const listStyle = win.getComputedStyle(list);
             const nested = Array.from(
               doc.querySelectorAll(".main-content *")
             )
@@ -3572,9 +3827,9 @@ def main():
               .map((element) => String(element.className).slice(0, 80));
             return {
               columns,
-              overflowY: listStyle.overflowY,
-              maxHeight: listStyle.maxHeight,
-              scrollDelta: list.scrollHeight - list.clientHeight,
+              hasInlineNodeList: Boolean(
+                doc.querySelector(".home-proxy-card .proxy-node-list")
+              ),
               nested,
             };
             """,
@@ -3582,7 +3837,7 @@ def main():
         )
         marionette.script(
             """
-            document.getElementById("grid-preview").style.width = "1200px";
+            document.getElementById("grid-preview").style.width = "1000px";
             return true;
             """
         )
@@ -3591,14 +3846,12 @@ def main():
             const frame = document.getElementById("grid-preview");
             const doc = frame?.contentDocument;
             const win = frame?.contentWindow;
-            const list = doc?.querySelector(
-              ".home-proxy-card .proxy-node-list"
-            );
-            if (!doc || !win || !list || Math.abs(win.innerWidth - 1200) > 1) {
+            const grid = doc?.querySelector(".home-grid");
+            if (!doc || !win || !grid || Math.abs(win.innerWidth - 1000) > 1) {
               return false;
             }
             const columns = win
-              .getComputedStyle(list)
+              .getComputedStyle(grid)
               .gridTemplateColumns.trim()
               .split(/\\s+/)
               .filter(Boolean).length;
@@ -3620,9 +3873,7 @@ def main():
             and grid_one["columns"] == 1
             and home_grid_wide is not False
             and home_grid_wide["columns"] == 2
-            and home_grid_wide["overflowY"] not in ("auto", "scroll")
-            and home_grid_wide["maxHeight"] == "none"
-            and home_grid_wide["scrollDelta"] <= 1
+            and not home_grid_wide["hasInlineNodeList"]
             and home_grid_wide["nested"] == []
             and home_grid_one is not False
             and home_grid_one["columns"] == 1
@@ -8420,6 +8671,7 @@ def main():
                 daemon.kill()
         controller.stop()
         subscription_fixture.stop()
+        ip_info_fixture.stop()
         daemon_log.close()
         firefox_log.close()
         shutil.rmtree(profile, ignore_errors=True)

@@ -43,6 +43,11 @@ export interface CurrentProxyExit {
   delay?: number;
   source: "global" | "connection" | "rule" | "group" | "direct";
   connectionCount: number;
+  ruleTarget: string | null;
+  ruleChain: string[];
+  groupName: string | null;
+  groupChain: string[];
+  groupExitName: string | null;
 }
 
 function isDirectExit(name: string | null | undefined) {
@@ -84,6 +89,22 @@ export function resolveCurrentProxyExit(
     groups.set(proxies.global.name, proxies.global);
   }
   const connectionCount = connections?.connections.length ?? 0;
+  const resolveChain = (start: string) => {
+    const resolved = expandProxyChain(start, groups);
+    return resolved.exitName ? resolved : null;
+  };
+  const matchTarget =
+    rules?.rules
+      .find((rule) => rule.type.trim().toUpperCase() === "MATCH")
+      ?.proxy.trim() ?? "";
+  const ruleTarget = matchTarget || null;
+  const ruleChain = matchTarget
+    ? (resolveChain(matchTarget)?.chain ?? [matchTarget])
+    : [];
+  const selectedChain = selectedGroup ? resolveChain(selectedGroup.name) : null;
+  const groupName = selectedGroup?.name ?? null;
+  const groupChain = selectedChain?.chain ?? [];
+  const groupExitName = selectedChain?.exitName ?? null;
   const makeExit = (
     exitName: string,
     chain: string[],
@@ -97,6 +118,11 @@ export function resolveCurrentProxyExit(
         node: null,
         source,
         connectionCount,
+        ruleTarget,
+        ruleChain,
+        groupName,
+        groupChain,
+        groupExitName,
       };
     }
     const node = proxies.nodes[exitName] ?? null;
@@ -108,6 +134,11 @@ export function resolveCurrentProxyExit(
       delay: node ? lastDelay(node.history) : undefined,
       source,
       connectionCount,
+      ruleTarget,
+      ruleChain,
+      groupName,
+      groupChain,
+      groupExitName,
     };
   };
   const normalizedMode = mode.toLowerCase();
@@ -120,14 +151,19 @@ export function resolveCurrentProxyExit(
       node: null,
       source: "direct",
       connectionCount,
+      ruleTarget,
+      ruleChain,
+      groupName,
+      groupChain,
+      groupExitName,
     };
   }
 
   if (normalizedMode === "global") {
     const global = proxies.global ?? groups.get("GLOBAL") ?? null;
     if (global) {
-      const { exitName, chain } = expandProxyChain(global.name, groups);
-      if (exitName) return makeExit(exitName, chain, "global");
+      const resolved = resolveChain(global.name);
+      if (resolved) return makeExit(resolved.exitName, resolved.chain, "global");
     }
   }
 
@@ -155,24 +191,27 @@ export function resolveCurrentProxyExit(
         node: null,
         source: "connection",
         connectionCount,
+        ruleTarget,
+        ruleChain,
+        groupName,
+        groupChain,
+        groupExitName,
       };
     }
   }
 
-  const matchTarget =
-    rules?.rules
-      .find((rule) => rule.type.trim().toUpperCase() === "MATCH")
-      ?.proxy.trim() ?? "";
   if (matchTarget && !isDirectExit(matchTarget)) {
-    const { exitName, chain } = expandProxyChain(matchTarget, groups);
-    if (exitName) return makeExit(exitName, chain, "rule");
+    const resolved = resolveChain(matchTarget);
+    if (resolved) return makeExit(resolved.exitName, resolved.chain, "rule");
   }
-  if (selectedGroup) {
-    const { exitName, chain } = expandProxyChain(selectedGroup.name, groups);
-    if (exitName) return makeExit(exitName, chain, "group");
+  if (selectedChain && !isDirectExit(selectedChain.exitName)) {
+    return makeExit(selectedChain.exitName, selectedChain.chain, "group");
   }
   if (isDirectExit(matchTarget)) {
     return makeExit("DIRECT", ["DIRECT"], "rule");
+  }
+  if (selectedChain) {
+    return makeExit(selectedChain.exitName, selectedChain.chain, "group");
   }
   return null;
 }
@@ -193,7 +232,7 @@ export function CurrentProxySummary({
       ? "DIRECT"
       : exit.names[0];
   const chain = multiple ? exit.names.join(" · ") : exit.chain.join(" → ");
-  const source =
+  const sourceLabel =
     exit.source === "connection"
       ? t("Active connection", "活动连接")
       : exit.source === "global"
@@ -203,11 +242,32 @@ export function CurrentProxySummary({
           : exit.source === "group"
             ? t("Selected group", "选中组")
             : t("Direct mode", "直连模式");
+  const primaryExitName = exit.kind === "node" ? exit.names[0] : "";
+  const groupSummary =
+    exit.groupChain.length > 0
+      ? exit.groupChain.join(" → ")
+      : (exit.groupName ?? "");
+  const showGroupSecondary =
+    Boolean(groupSummary) &&
+    exit.source !== "group" &&
+    exit.source !== "direct" &&
+    exit.groupExitName !== primaryExitName;
+  const ruleSummary =
+    exit.ruleChain.length > 0
+      ? exit.ruleChain.join(" → ")
+      : (exit.ruleTarget ?? "");
+  const showRuleSecondary =
+    Boolean(ruleSummary) &&
+    mode.toLowerCase() !== "global" &&
+    exit.source !== "rule" &&
+    exit.source !== "direct" &&
+    exit.ruleTarget !== primaryExitName;
   return (
     <div
       className="home-current-node"
       data-kind={exit.kind}
       data-source={exit.source}
+      data-group={exit.groupName ?? undefined}
     >
       <span aria-hidden="true" className="home-current-node-icon">
         <Icon name="activity" size={16} />
@@ -218,7 +278,7 @@ export function CurrentProxySummary({
             {t("Current node", "当前节点")}
           </span>
           <Badge tone="neutral">{mode}</Badge>
-          <span className="home-current-node-source">{source}</span>
+          <span className="home-current-node-source">{sourceLabel}</span>
         </span>
         <span className="home-current-node-name-row">
           <strong
@@ -234,6 +294,20 @@ export function CurrentProxySummary({
         {chain && (
           <span className="home-current-node-chain" title={chain}>
             {chain}
+          </span>
+        )}
+        {(showGroupSecondary || showRuleSecondary) && (
+          <span className="home-current-node-details">
+            {showGroupSecondary && (
+              <span title={groupSummary}>
+                {t("Selected group", "选中组")}: {groupSummary}
+              </span>
+            )}
+            {showRuleSecondary && (
+              <span title={ruleSummary}>
+                {t("Match rule", "Match 规则")}: {ruleSummary}
+              </span>
+            )}
           </span>
         )}
       </div>
