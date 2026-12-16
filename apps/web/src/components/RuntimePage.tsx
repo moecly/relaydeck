@@ -67,6 +67,9 @@ export function RuntimePage({
   const [mode, setMode] = useState(config.network.mode);
   const [providers, setProviders] = useState<RuntimeProviders | null>(null);
   const [delays, setDelays] = useState<Record<string, DelayDisplay>>({});
+  const [delayRunning, setDelayRunning] = useState(false);
+  const [pendingGroups, setPendingGroups] = useState<Record<string, boolean>>({});
+  const [pendingNodes, setPendingNodes] = useState<Record<string, boolean>>({});
   const [tab, setTab] = useState<RuntimeTab>("proxies");
   const [proxyQuery, setProxyQuery] = useState("");
   const [groupOverrides, setGroupOverrides] = useState<Record<string, boolean>>({});
@@ -79,10 +82,17 @@ export function RuntimePage({
   const [logsLive, setLogsLive] = useState(false);
   const [confirmCloseAll, setConfirmCloseAll] = useState(false);
   const pausedRef = useRef(logsPaused);
+  const delayAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     pausedRef.current = logsPaused;
   }, [logsPaused]);
+
+  useEffect(() => {
+    return () => {
+      delayAbortRef.current?.abort();
+    };
+  }, []);
 
   const runtimeReady = health?.ready === true;
   const offline = health !== null && !runtimeReady;
@@ -238,29 +248,65 @@ export function RuntimePage({
   }
 
   async function testDelay(name: string, group: boolean) {
-    setBusy(`delay:${name}`);
+    if (delayRunning || busy) return;
+    const groupInfo = group
+      ? visibleGroups.find((item) => item.name === name)
+      : undefined;
+    const members = group ? (groupInfo?.members ?? []) : [name];
+    const errorLabel = (error: string) =>
+      /timeout|timed out|504/i.test(error)
+        ? t("Timeout", "超时")
+        : t("Error", "失败");
+    setDelayRunning(true);
+    setPendingGroups(group ? { [name]: true } : {});
+    setPendingNodes(
+      Object.fromEntries(members.map((member) => [member, true])),
+    );
+    setError(null);
+    const controller = new AbortController();
+    delayAbortRef.current = controller;
     try {
-      const result = await api.runtimeDelay({ name, group });
-      const errorLabel = (error: string) =>
-        /timeout|timed out|504/i.test(error)
-          ? t("Timeout", "超时")
-          : t("Error", "失败");
-      if (group) {
-        const failedCount = result.results.filter((item) => item.error).length;
-        setDelays((current) => {
-          const next = { ...current };
-          for (const item of result.results) {
-            next[item.name] = item.error
+      const result = await api.runtimeDelayStream(
+        { name, group },
+        (node) => {
+          setDelays((current) => ({
+            ...current,
+            [node.name]: node.error
               ? {
-                  label: errorLabel(item.error),
+                  label: errorLabel(node.error),
                   tone: "danger",
-                  title: item.error,
+                  title: node.error,
                 }
               : {
-                  label: `${item.delay} ms`,
-                  tone: delayTone(item.delay),
-                };
-          }
+                  label: `${node.delay} ms`,
+                  tone: delayTone(node.delay),
+                },
+          }));
+          setPendingNodes((current) => {
+            if (!current[node.name]) return current;
+            const next = { ...current };
+            delete next[node.name];
+            return next;
+          });
+        },
+        controller.signal,
+      );
+      const failedCount = result.results.filter((item) => item.error).length;
+      setDelays((current) => {
+        const next = { ...current };
+        for (const item of result.results) {
+          next[item.name] = item.error
+            ? {
+                label: errorLabel(item.error),
+                tone: "danger",
+                title: item.error,
+              }
+            : {
+                label: `${item.delay} ms`,
+                tone: delayTone(item.delay),
+              };
+        }
+        if (group) {
           next[name] = result.error
             ? {
                 label:
@@ -285,12 +331,8 @@ export function RuntimePage({
                         "成功节点平均延迟",
                       ),
               };
-          return next;
-        });
-      } else {
-        setDelays((current) => ({
-          ...current,
-          [name]: result.error
+        } else {
+          next[name] = result.error
             ? {
                 label: errorLabel(result.error),
                 tone: "danger",
@@ -299,18 +341,26 @@ export function RuntimePage({
             : {
                 label: `${result.delay} ms`,
                 tone: delayTone(result.delay),
-              },
-        }));
-      }
+              };
+        }
+        return next;
+      });
       if (result.error) {
         setError(result.error);
       } else {
         await load();
       }
     } catch (nextError) {
-      setError(errorMessage(nextError));
+      if (!controller.signal.aborted) {
+        setError(errorMessage(nextError));
+      }
     } finally {
-      setBusy(null);
+      if (delayAbortRef.current === controller) {
+        delayAbortRef.current = null;
+      }
+      setDelayRunning(false);
+      setPendingGroups({});
+      setPendingNodes({});
     }
   }
 
@@ -558,7 +608,7 @@ export function RuntimePage({
               </span>
             </div>
             <SegmentedControl
-              disabled={actionsOffline || busy === "mode"}
+              disabled={actionsOffline || busy !== null || delayRunning}
               label={t("Runtime mode", "运行模式")}
               onChange={(next) => void changeMode(next)}
               options={[
@@ -675,14 +725,18 @@ export function RuntimePage({
                           </span>
                         </button>
                         <div className="proxy-group-meta">
-                          {delays[group.name] && (
+                          {pendingGroups[group.name] ? (
+                            <Badge tone="info">
+                              {t("Testing…", "测速中…")}
+                            </Badge>
+                          ) : delays[group.name] ? (
                             <Badge
                               title={delays[group.name].title}
                               tone={delays[group.name].tone}
                             >
                               {delays[group.name].label}
                             </Badge>
-                          )}
+                          ) : null}
                           <span className="proxy-group-current">
                             <Badge
                               tone="accent"
@@ -697,8 +751,11 @@ export function RuntimePage({
                             </Badge>
                           )}
                           <Button
+                            aria-busy={
+                              pendingGroups[group.name] || undefined
+                            }
                             disabled={
-                              actionsOffline || busy === `delay:${group.name}`
+                              actionsOffline || busy !== null || delayRunning
                             }
                             onClick={() => void testDelay(group.name, true)}
                             size="sm"
@@ -708,8 +765,11 @@ export function RuntimePage({
                           </Button>
                           {group.now && (
                             <Button
+                              aria-busy={
+                                pendingNodes[group.now] || undefined
+                              }
                               disabled={
-                                actionsOffline || busy === `delay:${group.now}`
+                                actionsOffline || busy !== null || delayRunning
                               }
                               onClick={() => void testDelay(group.now!, false)}
                               size="sm"
@@ -724,10 +784,13 @@ export function RuntimePage({
                         <div className="proxy-group-body" id={panelId}>
                           <ProxyNodeList
                             busy={busy}
+                            delayBusy={delayRunning}
                             delays={delays}
+                            disabled={busy !== null || delayRunning}
                             group={{ ...group, members }}
                             nodes={proxies?.nodes ?? {}}
                             offline={actionsOffline}
+                            pending={pendingNodes}
                             onSelect={(groupName, nodeName) =>
                               void selectNode(groupName, nodeName)
                             }

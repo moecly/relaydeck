@@ -175,11 +175,13 @@ function ProxyNodeContent({
   node,
   current,
   delay,
+  pending,
 }: {
   name: string;
   node: RuntimeProxyNode | undefined;
   current: boolean;
   delay?: DelayDisplay;
+  pending?: boolean;
 }) {
   const { t } = useI18n();
   const delayMs = node ? lastDelay(node.history) : undefined;
@@ -206,7 +208,9 @@ function ProxyNodeContent({
         {current && (
           <span className="proxy-node-current">{t("Current", "当前")}</span>
         )}
-        {resolvedDelay ? (
+        {pending ? (
+          <Badge tone="info">{t("Testing…", "测速中…")}</Badge>
+        ) : resolvedDelay ? (
           <Badge title={resolvedDelay.title} tone={resolvedDelay.tone}>
             {resolvedDelay.label}
           </Badge>
@@ -229,6 +233,8 @@ export function ProxyNodeList({
   disabled = false,
   busy = null,
   delays,
+  pending,
+  delayBusy = false,
   onSelect,
   onTestDelay,
 }: {
@@ -240,6 +246,8 @@ export function ProxyNodeList({
   disabled?: boolean;
   busy?: string | null;
   delays?: Record<string, DelayDisplay>;
+  pending?: Record<string, boolean>;
+  delayBusy?: boolean;
   onSelect?: (group: string, name: string) => void;
   onTestDelay?: (name: string) => void;
 }) {
@@ -275,7 +283,7 @@ export function ProxyNodeList({
           {group.members.map((member) => {
             const current = group.now === member;
             const selectBusy = busy === `select:${group.name}:${member}`;
-            const testBusy = busy === `delay:${member}`;
+            const testPending = Boolean(pending?.[member]);
             const node = nodes[member];
             const rowDisabled = disabled || offline || selectBusy;
             return (
@@ -304,6 +312,7 @@ export function ProxyNodeList({
                       delay={delays?.[member]}
                       name={member}
                       node={node}
+                      pending={testPending}
                     />
                   </button>
                 ) : (
@@ -313,19 +322,20 @@ export function ProxyNodeList({
                       delay={delays?.[member]}
                       name={member}
                       node={node}
+                      pending={testPending}
                     />
                   </div>
                 )}
                 {onTestDelay && (
                   <button
-                    aria-busy={testBusy || undefined}
+                    aria-busy={testPending || undefined}
                     aria-label={t(
                       "Test {name} delay",
                       "测试 {name} 延迟",
                       { name: member },
                     )}
                     className="proxy-node-test"
-                    disabled={offline || disabled || testBusy}
+                    disabled={offline || disabled || delayBusy || testPending}
                     onClick={() => onTestDelay(member)}
                     title={t("Test {name} delay", "测试 {name} 延迟", {
                       name: member,

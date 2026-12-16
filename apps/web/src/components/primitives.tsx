@@ -154,6 +154,7 @@ export function Button({
   children,
   disabled,
   type = "button",
+  "aria-busy": ariaBusy,
   ...rest
 }: ButtonHTMLAttributes<HTMLButtonElement> & {
   variant?: "primary" | "secondary" | "ghost" | "danger";
@@ -166,7 +167,7 @@ export function Button({
   return (
     <button
       {...rest}
-      aria-busy={loading || undefined}
+      aria-busy={loading || ariaBusy || undefined}
       className={cx(
         "btn",
         `btn-${variant}`,

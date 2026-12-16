@@ -728,6 +728,7 @@ class FakeController:
         self.extra_groups = False
         self.delay_requests = []
         self.group_delay_requests = []
+        self.delay_delays = {"node-a": 0.4, "node-b": 0.8, "dead": 0.2}
         self.connections = [
             {
                 "id": "conn-1",
@@ -869,6 +870,7 @@ class FakeController:
                             "timeout": (query.get("timeout") or [None])[0],
                         }
                     )
+                    time.sleep(controller.delay_delays.get(name, 0.05))
                     if name == "dead":
                         return self.send_json(
                             504, {"message": "get delay: all proxies timeout"}
@@ -3059,18 +3061,78 @@ def main():
                 and runtime_mode_initial == "global",
             )
         )
+        marionette.wait_script(
+            """
+            const head = document.querySelector(".proxy-group-head");
+            const button = Array.from(head?.querySelectorAll("button") ?? [])
+              .find((candidate) => candidate.textContent.trim() === "整组测速");
+            return Boolean(button) && !button.disabled;
+            """,
+            timeout=5,
+        )
         marionette.click_text("整组测速", exact=True)
+        group_delay_pending = marionette.wait_script(
+            """
+            const head = document.querySelector(".proxy-group-head");
+            const groupButton = Array.from(head?.querySelectorAll("button") ?? [])
+              .find((button) => button.textContent.trim() === "整组测速");
+            const nodeButtons = Array.from(
+              document.querySelectorAll(".proxy-node-test")
+            );
+            return Boolean(head) &&
+              head.innerText.includes("测速中…") &&
+              groupButton?.getAttribute("aria-busy") === "true" &&
+              groupButton?.disabled === true &&
+              nodeButtons.length === 3 &&
+              nodeButtons.every(
+                (button) =>
+                  button.disabled &&
+                  button.getAttribute("aria-busy") === "true"
+              );
+            """,
+            timeout=5,
+        )
         marionette.wait_text("111 ms")
+        group_delay_progress = marionette.wait_script(
+            """
+            const rows = Array.from(document.querySelectorAll(".proxy-node-row"));
+            const nodeA = rows.find((row) => row.innerText.includes("node-a"));
+            const head = document.querySelector(".proxy-group-head");
+            return Boolean(nodeA) &&
+              nodeA.innerText.includes("111 ms") &&
+              !nodeA.querySelector(".proxy-node-test")
+                ?.hasAttribute("aria-busy") &&
+              Boolean(head) &&
+              head.innerText.includes("测速中…");
+            """,
+            timeout=5,
+        )
         marionette.wait_text("222 ms")
         marionette.wait_text("166 ms")
         marionette.wait_text("超时")
+        group_delay_finished = marionette.wait_script(
+            """
+            const head = document.querySelector(".proxy-group-head");
+            const groupButton = Array.from(head?.querySelectorAll("button") ?? [])
+              .find((button) => button.textContent.trim() === "整组测速");
+            return Boolean(head) &&
+              head.innerText.includes("166 ms") &&
+              !head.innerText.includes("测速中…") &&
+              groupButton?.getAttribute("aria-busy") !== "true" &&
+              groupButton?.disabled === false;
+            """,
+            timeout=5,
+        )
         delay_counts = {}
         for item in controller.delay_requests:
             delay_counts[item["name"]] = delay_counts.get(item["name"], 0) + 1
         checks.append(
             (
                 "runtime-group-delay",
-                delay_counts == {"node-a": 1, "node-b": 1, "dead": 2}
+                group_delay_pending is True
+                and group_delay_progress is True
+                and group_delay_finished is True
+                and delay_counts == {"node-a": 1, "node-b": 1, "dead": 2}
                 and all(
                     item["url"] == "http://cp.cloudflare.com/generate_204"
                     and item["timeout"] == "10000"
@@ -3091,6 +3153,18 @@ def main():
             button.click();
             return true;
             """
+        )
+        single_delay_pending = marionette.wait_script(
+            """
+            const row = Array.from(document.querySelectorAll(".proxy-node-row"))
+              .find((candidate) => candidate.innerText.includes("node-b"));
+            const button = row?.querySelector(".proxy-node-test");
+            return Boolean(row) &&
+              row.innerText.includes("测速中…") &&
+              button?.getAttribute("aria-busy") === "true" &&
+              button?.disabled === true;
+            """,
+            timeout=5,
         )
         single_delay_ok = False
         deadline = time.monotonic() + 10
@@ -3118,7 +3192,9 @@ def main():
         checks.append(
             (
                 "runtime-single-delay",
-                single_delay_clicked is True and single_delay_ok is True,
+                single_delay_clicked is True
+                and single_delay_pending is True
+                and single_delay_ok is True,
             )
         )
         provider_collapsed = marionette.script(
