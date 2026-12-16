@@ -152,6 +152,55 @@ class Marionette:
             [text, exact],
         )
 
+    def click_segmented(self, text: str, group_label: str | None = None):
+        return self.wait_script(
+            """
+            const wanted = arguments[0];
+            const groupLabel = arguments[1];
+            const groups = Array.from(document.querySelectorAll(".segmented"));
+            const scope = groupLabel
+              ? groups.find(
+                  (candidate) => candidate.getAttribute("aria-label") === groupLabel
+                )
+              : document;
+            if (!scope) return false;
+            const items = Array.from(scope.querySelectorAll(".segmented-item"));
+            const item =
+              items.find((candidate) => candidate.textContent.trim() === wanted) ||
+              items.find((candidate) => candidate.textContent.trim().startsWith(wanted));
+            if (!item || item.disabled) return false;
+            item.click();
+            return true;
+            """,
+            [text, group_label],
+        )
+
+    def click_profile_row(self, name: str):
+        return self.wait_script(
+            """
+            const row = Array.from(document.querySelectorAll(".profile-row"))
+              .find((candidate) => candidate.textContent.includes(arguments[0]));
+            const hit = row?.querySelector(".profile-hit");
+            if (!hit || hit.disabled) return false;
+            hit.click();
+            return true;
+            """,
+            [name],
+        )
+
+    def open_profile_menu(self, name: str):
+        return self.wait_script(
+            """
+            const row = Array.from(document.querySelectorAll(".profile-row"))
+              .find((candidate) => candidate.textContent.includes(arguments[0]));
+            const trigger = row?.querySelector(".profile-menu-trigger");
+            if (!trigger || trigger.disabled) return false;
+            trigger.click();
+            return true;
+            """,
+            [name],
+        )
+
     def click_dialog_button(self, text: str, exact: bool = True):
         return self.wait_script(
             """
@@ -1179,6 +1228,179 @@ def main():
         if screenshot_dir:
             marionette.screenshot(screenshot_dir / "overview-desktop.png")
         checks.append(("password-login", True))
+        checks.append(
+            (
+                "sidebar-appearance-moved",
+                marionette.script(
+                    """
+                    return document.querySelector(".sidebar .palette-toggle") === null &&
+                      document.querySelector(".sidebar .contrast-toggle") === null &&
+                      document.querySelector(".sidebar .language-toggle") !== null &&
+                      document.querySelector(".sidebar .theme-toggle") !== null;
+                    """
+                )
+                is True,
+            )
+        )
+        overview_ready = marionette.wait_script(
+            """
+            const list = document.querySelector(".home-proxy-card .proxy-node-list");
+            return Boolean(list) &&
+              list.querySelectorAll(".proxy-node-row").length > 0 &&
+              Boolean(
+                document.querySelector('[data-control="system-proxy"] input[role="switch"]')
+              ) &&
+              Boolean(document.querySelector('[data-control="tun"] input[role="switch"]'));
+            """,
+            timeout=15,
+        )
+        overview_daily_state = marionette.script(
+            """
+            const systemProxy = document.querySelector('[data-control="system-proxy"]');
+            const tun = document.querySelector('[data-control="tun"]');
+            const text = document.body.innerText;
+            return {
+              systemChecked: systemProxy?.querySelector("input[role='switch']")?.checked,
+              tunChecked: tun?.querySelector("input[role='switch']")?.checked,
+              systemText: systemProxy?.innerText ?? "",
+              tunText: tun?.innerText ?? "",
+              hasModes: Boolean(document.querySelector('.segmented[aria-label="代理模式"]')),
+              hasGroupPicker: Boolean(document.getElementById("home-proxy-group")),
+              hasTrafficCard: text.includes("Traffic Stats"),
+              trafficOffline: text.includes("启动内核后显示实时流量。"),
+              hasProfileCard: text.includes("当前配置"),
+              kpiOff: text.includes("系统代理 关") && text.includes("TUN 关"),
+              hasLifecycle: text.includes("核心生命周期"),
+              hasDiagnostics: text.includes("最近事件"),
+              nodeRows: document.querySelectorAll(".home-proxy-card .proxy-node-row").length,
+              copyButtons: document.querySelectorAll(".main .copy-button").length,
+            };
+            """
+        )
+        overview_daily_ok = (
+            overview_ready is True
+            and overview_daily_state["systemChecked"] is False
+            and overview_daily_state["tunChecked"] is False
+            and "已关闭" in overview_daily_state["systemText"]
+            and "待清理" not in overview_daily_state["systemText"]
+            and "已关闭" in overview_daily_state["tunText"]
+            and "待清理" not in overview_daily_state["tunText"]
+            and overview_daily_state["hasModes"]
+            and overview_daily_state["hasGroupPicker"]
+            and overview_daily_state["hasTrafficCard"]
+            and overview_daily_state["trafficOffline"]
+            and overview_daily_state["hasProfileCard"]
+            and overview_daily_state["kpiOff"]
+            and not overview_daily_state["hasLifecycle"]
+            and not overview_daily_state["hasDiagnostics"]
+            and overview_daily_state["nodeRows"] >= 1
+            and overview_daily_state["copyButtons"] == 0
+        )
+        if not overview_daily_ok:
+            print(
+                "overview daily debug: "
+                + json.dumps(overview_daily_state, ensure_ascii=False),
+                file=sys.stderr,
+            )
+        checks.append(("overview-daily-controls", overview_daily_ok))
+
+        proxy_controls_url = f"http://127.0.0.1:{args.port}/api/v1/proxy-controls"
+        marionette.script(
+            """
+            document
+              .querySelector('[data-control="system-proxy"] input[role="switch"]')
+              .click();
+            """
+        )
+        marionette.wait_text("操作失败", timeout=10)
+        marionette.wait_script(
+            """
+            const input = document.querySelector(
+              '[data-control="system-proxy"] input[role="switch"]'
+            );
+            return Boolean(input) && !input.disabled;
+            """,
+            timeout=10,
+        )
+        system_proxy_failure = marionette.script(
+            """
+            const tile = document.querySelector('[data-control="system-proxy"]');
+            const input = tile?.querySelector("input[role='switch']");
+            return {
+              checked: Boolean(input?.checked),
+              disabled: Boolean(input?.disabled),
+              status: tile?.innerText ?? "",
+              successShown: document.body.innerText.includes("系统代理已启用"),
+            };
+            """
+        )
+        system_proxy_config = json_api(config_url, token)["system_proxy"]
+        system_proxy_controls = json_api(proxy_controls_url, token)["system_proxy"]
+        checks.append(
+            (
+                "overview-system-proxy-failure",
+                system_proxy_failure["checked"] is False
+                and system_proxy_failure["disabled"] is False
+                and not system_proxy_failure["successShown"]
+                and "已关闭" in system_proxy_failure["status"]
+                and system_proxy_config["enabled"] is False
+                and system_proxy_controls["configured"] is False,
+            )
+        )
+        marionette.script(
+            """
+            const button = document.querySelector(".notice-stack .banner > .icon-btn");
+            if (button) button.click();
+            return true;
+            """
+        )
+        marionette.wait_text_absent("操作失败")
+        marionette.script(
+            """
+            document.querySelector('[data-control="tun"] input[role="switch"]').click();
+            """
+        )
+        marionette.wait_text("操作失败", timeout=10)
+        marionette.wait_script(
+            """
+            const input = document.querySelector('[data-control="tun"] input[role="switch"]');
+            return Boolean(input) && !input.disabled;
+            """,
+            timeout=10,
+        )
+        tun_failure = marionette.script(
+            """
+            const tile = document.querySelector('[data-control="tun"]');
+            const input = tile?.querySelector("input[role='switch']");
+            return {
+              checked: Boolean(input?.checked),
+              disabled: Boolean(input?.disabled),
+              status: tile?.innerText ?? "",
+              successShown: document.body.innerText.includes("TUN 已启用"),
+            };
+            """
+        )
+        tun_config = json_api(config_url, token)["tun"]
+        tun_controls = json_api(proxy_controls_url, token)["tun"]
+        checks.append(
+            (
+                "overview-tun-failure",
+                tun_failure["checked"] is False
+                and tun_failure["disabled"] is False
+                and not tun_failure["successShown"]
+                and "已关闭" in tun_failure["status"]
+                and tun_config["enabled"] is False
+                and tun_controls["configured"] is False,
+            )
+        )
+        marionette.script(
+            """
+            const button = document.querySelector(".notice-stack .banner > .icon-btn");
+            if (button) button.click();
+            return true;
+            """
+        )
+        marionette.wait_text_absent("操作失败")
 
         density = marionette.script(
             """
@@ -1204,7 +1426,16 @@ def main():
               document.querySelectorAll('.kpi-strip[data-count="5"] > .kpi')
             );
             const strip = pick('.kpi-strip[data-count="5"]');
-            const defaultBtn = pick(".btn:not(.btn-sm)");
+            const realDefaultBtn = pick(".btn:not(.btn-sm)");
+            const btnProbe = realDefaultBtn ? null : document.createElement("button");
+            if (btnProbe) {
+              btnProbe.className = "btn";
+              btnProbe.textContent = "probe";
+              btnProbe.style.cssText =
+                "position:absolute;left:-9999px;top:0;visibility:hidden;";
+              document.body.appendChild(btnProbe);
+            }
+            const defaultBtn = realDefaultBtn ?? btnProbe;
             const smallBtn = pick(".btn.btn-sm");
             const eyebrow = style(".eyebrow");
             const kpiLabel = style(".kpi-label");
@@ -1216,7 +1447,7 @@ def main():
             const topbarInnerStyle = topbarInner
               ? getComputedStyle(topbarInner)
               : null;
-            return {
+            const result = {
               lang: root.lang,
               scale: parseFloat(
                 rootStyle.getPropertyValue("--ui-scale").trim()
@@ -1273,6 +1504,8 @@ def main():
                 height: element.offsetHeight,
               })),
             };
+            btnProbe?.remove();
+            return result;
             """
         )
         scale = density.get("scale") or 0.0
@@ -1366,7 +1599,7 @@ def main():
             const frame = document.getElementById("wide-preview");
             const doc = frame?.contentDocument;
             return Boolean(doc) &&
-              doc.body.innerText.includes("运行概览") &&
+              doc.body?.innerText.includes("运行概览") &&
               doc.querySelectorAll('.kpi-strip[data-count="5"] > .kpi').length === 5;
             """,
             timeout=15,
@@ -1423,13 +1656,22 @@ def main():
             const topbar = doc.querySelector(".topbar");
             const topbarInner = doc.querySelector(".topbar-inner");
             const sidebar = doc.querySelector(".sidebar");
-            const button = doc.querySelector(".btn:not(.btn-sm)");
+            const realButton = doc.querySelector(".btn:not(.btn-sm)");
+            const btnProbe = realButton ? null : doc.createElement("button");
+            if (btnProbe) {
+              btnProbe.className = "btn";
+              btnProbe.textContent = "probe";
+              btnProbe.style.cssText =
+                "position:absolute;left:-9999px;top:0;visibility:hidden;";
+              doc.body.appendChild(btnProbe);
+            }
+            const button = realButton ?? btnProbe;
             const cells = Array.from(
               doc.querySelectorAll('.kpi-strip[data-count="5"] > .kpi')
             );
             const mainRect = main.getBoundingClientRect();
             const workspaceRect = workspace.getBoundingClientRect();
-            return {
+            const result = {
               innerWidth: win.innerWidth,
               innerHeight: win.innerHeight,
               scale: parseFloat(
@@ -1469,6 +1711,8 @@ def main():
                 height: cell.offsetHeight,
               })),
             };
+            btnProbe?.remove();
+            return result;
             """
         )
         wide_boxes = wide_state["kpiBoxes"]
@@ -1558,32 +1802,71 @@ def main():
             'document.getElementById("wide-preview")?.remove();'
         )
 
+        marionette.click_text("设置")
+        marionette.wait_text("运行设置")
+        checks.append(
+            (
+                "settings-diagnostics-surface",
+                marionette.script(
+                    """
+                    const text = document.body.innerText;
+                    return document.querySelectorAll(".settings-group").length === 7 &&
+                      text.includes("核心生命周期") &&
+                      text.includes("路径") &&
+                      text.includes("Helper") &&
+                      text.includes("诊断");
+                    """
+                )
+                is True,
+            )
+        )
         marionette.click_text("启动", exact=True)
         marionette.wait_button_enabled("重载配置")
+        marionette.wait_text("内核已启动")
         marionette.wait_text("running")
         marionette.click_text("重载配置", exact=True)
         marionette.wait_text("内核已重载")
         marionette.wait_button_enabled("停止")
         marionette.click_text("停止", exact=True)
+        marionette.wait_text("内核已停止")
         marionette.wait_text("stopped")
         marionette.wait_button_enabled("启动")
         checks.append(("core-lifecycle", True))
 
         marionette.click_text("运行")
         marionette.wait_text("离线预览")
-        marionette.wait_script(
+        offline_disabled = marionette.wait_script(
             """
             return document.querySelectorAll(
-              ".btn:disabled, .icon-btn:disabled, .chip:disabled, .chip-delay:disabled"
+              ".proxy-node-main:disabled, .proxy-node-test:disabled, " +
+              ".btn:disabled, .segmented-item:disabled"
             ).length > 0;
             """,
             timeout=10,
         )
-        checks.append(("runtime-offline-preview", True))
+        checks.append(("runtime-offline-preview", offline_disabled is True))
+        marionette.click_text("设置")
+        marionette.wait_text("运行设置")
         marionette.script(
-            'document.querySelector(".contrast-toggle").click();'
+            'document.querySelector(".appearance-row .contrast-toggle").click();'
         )
-        time.sleep(0.15)
+        marionette.wait_script(
+            """
+            return document.documentElement.getAttribute("data-contrast") === "more";
+            """,
+            timeout=5,
+        )
+        marionette.click_text("运行")
+        marionette.wait_text("离线预览")
+        marionette.wait_script(
+            """
+            return document.querySelectorAll(
+              ".btn:disabled, .icon-btn:disabled, .segmented-item:disabled, " +
+              ".input:disabled, .select-trigger:disabled"
+            ).length > 0;
+            """,
+            timeout=10,
+        )
         contrast_disabled = marionette.script(
             """
             const root = document.documentElement;
@@ -1609,7 +1892,7 @@ def main():
             const disabled = Array.from(
               document.querySelectorAll(
                 ".btn:disabled, .btn[aria-disabled='true'], .icon-btn:disabled, " +
-                ".chip:disabled, .chip-delay:disabled, .segmented-item:disabled, " +
+                ".segmented-item:disabled, " +
                 ".input:disabled, .select-trigger:disabled"
               )
             ).filter((element) => element.getClientRects().length > 0);
@@ -1635,10 +1918,17 @@ def main():
             };
             """
         )
+        marionette.click_text("设置")
+        marionette.wait_text("运行设置")
         marionette.script(
-            'document.querySelector(".contrast-toggle").click();'
+            'document.querySelector(".appearance-row .contrast-toggle").click();'
         )
-        time.sleep(0.15)
+        marionette.wait_script(
+            """
+            return document.documentElement.getAttribute("data-contrast") === null;
+            """,
+            timeout=5,
+        )
         contrast_off = marionette.script(
             'return document.documentElement.getAttribute("data-contrast");'
         )
@@ -1686,13 +1976,407 @@ def main():
         config["core"]["api_host"] = "127.0.0.1"
         config["core"]["api_port"] = controller.port
         config["core"]["api_secret"] = controller.secret
+        config["core"]["auto_start"] = True
         config["core"]["auto_close_connection"] = False
         config["network"]["external_controller"] = True
         json_api(config_url, token, "PUT", config)
 
+        json_api(
+            f"http://127.0.0.1:{args.port}/api/v1/profiles/{core_profile['id']}/select",
+            token,
+            "POST",
+            {},
+        )
+        offline_config = json_api(config_url, token)
+        offline_config["core"]["api_port"] = 65535
+        offline_config["system_proxy"]["enabled"] = False
+        offline_config["tun"]["enabled"] = False
+        json_api(config_url, token, "PUT", offline_config)
+        marionette.click_text("运行")
+        marionette.wait_text("离线预览", timeout=15)
+        marionette.wait_text(
+            "测速、切换模式或节点时会自动启动核心",
+            timeout=15,
+        )
+        auto_start_offline = marionette.script(
+            """
+            const mode = document.querySelector('.segmented[aria-label="运行模式"]');
+            const modeButtons = Array.from(
+              mode?.querySelectorAll(".segmented-item") ?? []
+            );
+            const groupTest = Array.from(document.querySelectorAll("button"))
+              .find((button) => button.textContent.trim() === "整组测速");
+            const nodeTests = Array.from(
+              document.querySelectorAll(".proxy-node-test")
+            );
+            const nodeRows = Array.from(
+              document.querySelectorAll(".proxy-node-main")
+            ).filter((element) => element.tagName === "BUTTON");
+            return {
+              banner: document.body.innerText.includes(
+                "测速、切换模式或节点时会自动启动核心"
+              ),
+              modeCount: modeButtons.length,
+              modeEnabled:
+                modeButtons.length === 3 &&
+                modeButtons.every((button) => !button.disabled),
+              groupTestEnabled:
+                Boolean(groupTest) && !groupTest.disabled,
+              nodeTestsEnabled:
+                nodeTests.length > 0 &&
+                nodeTests.every((button) => !button.disabled),
+              nodeRowsEnabled:
+                nodeRows.length > 0 &&
+                nodeRows.every((button) => !button.disabled),
+            };
+            """
+        )
+        auto_start_ok = (
+            auto_start_offline["banner"] is True
+            and auto_start_offline["modeEnabled"] is True
+            and auto_start_offline["groupTestEnabled"] is True
+            and auto_start_offline["nodeTestsEnabled"] is True
+            and auto_start_offline["nodeRowsEnabled"] is True
+        )
+        if not auto_start_ok:
+            print(
+                "auto start debug: "
+                + json.dumps(auto_start_offline, ensure_ascii=False),
+                file=sys.stderr,
+            )
+        checks.append(("runtime-auto-start-without-proxy-tun", auto_start_ok))
+        json_api(
+            f"http://127.0.0.1:{args.port}/api/v1/profiles/{core_profile['id']}/select",
+            token,
+            "POST",
+            {},
+        )
+        json_api(config_url, token, "PUT", config)
+
+        marionette.navigate(f"http://127.0.0.1:{args.port}/")
+        marionette.wait_text("运行概览")
+        marionette.wait_text("控制器就绪", timeout=15)
+        marionette.wait_text("node-a", timeout=15)
+        home_proxy_ready = marionette.script(
+            """
+            return Boolean(document.querySelector('.segmented[aria-label="代理模式"]')) &&
+              Boolean(document.getElementById("home-proxy-group")) &&
+              Array.from(document.querySelectorAll(".home-proxy-card .proxy-node-main"))
+                .some((button) => button.textContent.includes("node-a"));
+            """
+        )
+        home_mode_clicked = marionette.click_segmented("global", "代理模式")
+        marionette.wait_text("代理模式：global")
+        marionette.wait_script(
+            """
+            const current = document.querySelector(
+              ".home-proxy-card .proxy-node-row.is-current"
+            );
+            return Boolean(current) && current.innerText.includes("node-a");
+            """,
+            timeout=5,
+        )
+        home_node_clicked = marionette.wait_script(
+            """
+            const button = Array.from(
+              document.querySelectorAll(".home-proxy-card .proxy-node-main")
+            ).find((candidate) => candidate.textContent.includes("node-b"));
+            if (!button || button.disabled) return false;
+            button.click();
+            return true;
+            """,
+            timeout=5,
+        )
+        marionette.wait_text("Proxy → node-b")
+        marionette.wait_script(
+            """
+            const current = document.querySelector(
+              ".home-proxy-card .proxy-node-row.is-current"
+            );
+            return Boolean(current) && current.innerText.includes("node-b");
+            """,
+            timeout=5,
+        )
+        home_live = marionette.script(
+            """
+            const card = document.querySelector(".home-traffic-card");
+            return Boolean(card) &&
+              card.innerText.includes("实时") &&
+              Boolean(card.querySelector(".traffic-chart"));
+            """
+        )
+        checks.append(
+            (
+                "overview-proxy-switching",
+                home_proxy_ready is True
+                and home_mode_clicked is True
+                and home_node_clicked is True
+                and controller.mode == "global"
+                and controller.selection == "node-b"
+                and home_live is True,
+            )
+        )
+
         marionette.click_text("运行")
         marionette.wait_text("运行时工作台")
         marionette.wait_text("控制器 就绪")
+        marionette.wait_text("Proxy")
+        marionette.wait_text("node-a")
+        marionette.wait_text("node-b")
+        marionette.wait_text("dead")
+        proxy_group_state = marionette.script(
+            """
+            const toggle = document.querySelector(".proxy-group-toggle");
+            const rows = Array.from(document.querySelectorAll(".proxy-node-row"));
+            return {
+              toggleExpanded: toggle?.getAttribute("aria-expanded"),
+              rowCount: rows.length,
+              panelVisible: Boolean(document.querySelector(".proxy-group-body")),
+              noTruncatedMore: !/\\+\\d+\\s*more/i.test(document.body.innerText),
+              hasSearch: Boolean(
+                document.querySelector('input[aria-label="搜索代理组或节点"]')
+              ),
+              tabCount: document.querySelectorAll(
+                '.segmented[aria-label="运行视图"] .segmented-item'
+              ).length,
+              modeCount: document.querySelectorAll(
+                '.segmented[aria-label="运行模式"] .segmented-item'
+              ).length,
+            };
+            """
+        )
+        collapse_clicked = marionette.script(
+            """
+            const toggle = document.querySelector(".proxy-group-toggle");
+            if (!toggle || toggle.disabled) return false;
+            toggle.click();
+            return true;
+            """
+        )
+        collapsed = marionette.wait_script(
+            """
+            return document.querySelector(".proxy-group-toggle")
+                ?.getAttribute("aria-expanded") === "false" &&
+              !document.querySelector(".proxy-group-body") &&
+              document.querySelectorAll(".proxy-node-row").length === 0;
+            """,
+            timeout=5,
+        )
+        marionette.script(
+            'document.querySelector(".proxy-group-toggle").click();'
+        )
+        expanded = marionette.wait_script(
+            """
+            return document.querySelector(".proxy-group-toggle")
+                ?.getAttribute("aria-expanded") === "true" &&
+              document.querySelectorAll(".proxy-node-row").length === 3;
+            """,
+            timeout=5,
+        )
+        checks.append(
+            (
+                "runtime-proxy-groups",
+                proxy_group_state["toggleExpanded"] == "true"
+                and proxy_group_state["rowCount"] == 3
+                and proxy_group_state["panelVisible"] is True
+                and proxy_group_state["noTruncatedMore"] is True
+                and proxy_group_state["hasSearch"] is True
+                and proxy_group_state["tabCount"] == 3
+                and proxy_group_state["modeCount"] == 3
+                and collapse_clicked is True
+                and collapsed is True
+                and expanded is True,
+            )
+        )
+        marionette.set_value(
+            'input[aria-label="搜索代理组或节点"]', "dead"
+        )
+        proxy_search_filtered = marionette.wait_script(
+            """
+            const rows = Array.from(document.querySelectorAll(".proxy-node-row"));
+            const toggle = document.querySelector(".proxy-group-toggle");
+            return rows.length === 1 &&
+              rows[0].innerText.includes("dead") &&
+              toggle?.disabled === true;
+            """,
+            timeout=5,
+        )
+        marionette.set_value(
+            'input[aria-label="搜索代理组或节点"]', "no-such-proxy-smoke"
+        )
+        marionette.wait_text("没有匹配的代理组或节点")
+        proxy_search_cleared = marionette.script(
+            """
+            const button = Array.from(document.querySelectorAll("button"))
+              .find((candidate) => candidate.textContent.trim() === "清除搜索");
+            if (!button) return false;
+            button.click();
+            return true;
+            """
+        )
+        proxy_search_restored = marionette.wait_script(
+            """
+            const input = document.querySelector(
+              'input[aria-label="搜索代理组或节点"]'
+            );
+            return Boolean(input) &&
+              input.value === "" &&
+              document.querySelectorAll(".proxy-node-row").length === 3;
+            """,
+            timeout=5,
+        )
+        checks.append(
+            (
+                "runtime-proxy-search",
+                proxy_search_filtered is True
+                and proxy_search_cleared is True
+                and proxy_search_restored is True,
+            )
+        )
+        node_a_clicked = marionette.wait_script(
+            """
+            const button = Array.from(document.querySelectorAll(".proxy-node-main"))
+              .find((candidate) => candidate.textContent.includes("node-a"));
+            if (!button || button.disabled) return false;
+            button.click();
+            return true;
+            """,
+            timeout=5,
+        )
+        marionette.wait_text("Proxy → node-a")
+        node_b_clicked = marionette.wait_script(
+            """
+            const button = Array.from(document.querySelectorAll(".proxy-node-main"))
+              .find((candidate) => candidate.textContent.includes("node-b"));
+            if (!button || button.disabled) return false;
+            button.click();
+            return true;
+            """,
+            timeout=5,
+        )
+        marionette.wait_text("Proxy → node-b")
+        runtime_mode_initial = marionette.script(
+            """
+            const group = document.querySelector('.segmented[aria-label="运行模式"]');
+            const active = group?.querySelector('.segmented-item[aria-pressed="true"]');
+            return active?.textContent.trim() ?? null;
+            """
+        )
+        marionette.click_segmented("rule", "运行模式")
+        marionette.wait_text("运行模式：rule")
+        marionette.click_segmented("global", "运行模式")
+        marionette.wait_text("运行模式：global")
+        checks.append(
+            (
+                "runtime-node-and-mode",
+                node_a_clicked is True
+                and node_b_clicked is True
+                and runtime_mode_initial == "global",
+            )
+        )
+        marionette.click_text("整组测速", exact=True)
+        marionette.wait_text("111 ms")
+        marionette.wait_text("222 ms")
+        marionette.wait_text("166 ms")
+        marionette.wait_text("超时")
+        delay_counts = {}
+        for item in controller.delay_requests:
+            delay_counts[item["name"]] = delay_counts.get(item["name"], 0) + 1
+        checks.append(
+            (
+                "runtime-group-delay",
+                delay_counts == {"node-a": 1, "node-b": 1, "dead": 2}
+                and all(
+                    item["url"] == "http://cp.cloudflare.com/generate_204"
+                    and item["timeout"] == "10000"
+                    for item in controller.delay_requests
+                )
+                and controller.group_delay_requests == [],
+            )
+        )
+        node_b_before = sum(
+            1 for item in controller.delay_requests if item["name"] == "node-b"
+        )
+        single_delay_clicked = marionette.script(
+            """
+            const button = document.querySelector(
+              'button[aria-label="测试 node-b 延迟"]'
+            );
+            if (!button || button.disabled) return false;
+            button.click();
+            return true;
+            """
+        )
+        single_delay_ok = False
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            node_b_requests = [
+                item for item in controller.delay_requests if item["name"] == "node-b"
+            ]
+            if len(node_b_requests) == node_b_before + 1:
+                single_delay_ok = all(
+                    item["url"] == "http://cp.cloudflare.com/generate_204"
+                    and item["timeout"] == "10000"
+                    for item in node_b_requests
+                )
+                break
+            time.sleep(0.1)
+        marionette.wait_script(
+            """
+            const button = document.querySelector(
+              'button[aria-label="测试 node-b 延迟"]'
+            );
+            return Boolean(button) && !button.hasAttribute("aria-busy");
+            """,
+            timeout=10,
+        )
+        checks.append(
+            (
+                "runtime-single-delay",
+                single_delay_clicked is True and single_delay_ok is True,
+            )
+        )
+        provider_collapsed = marionette.script(
+            """
+            const card = document.querySelector(".runtime-provider-card");
+            const text = card?.innerText ?? "";
+            return Boolean(card) &&
+              text.includes("Provider") &&
+              text.includes("Provider 元数据默认折叠") &&
+              Boolean(
+                Array.from(card.querySelectorAll("button")).find(
+                  (candidate) => candidate.textContent.trim() === "展开"
+                )
+              );
+            """
+        )
+        provider_expanded = marionette.script(
+            """
+            const card = document.querySelector(".runtime-provider-card");
+            const button = Array.from(card?.querySelectorAll("button") ?? [])
+              .find((candidate) => candidate.textContent.trim() === "展开");
+            if (!button) return false;
+            button.click();
+            return true;
+            """
+        )
+        marionette.wait_text("没有 provider")
+        checks.append(
+            (
+                "runtime-provider-collapsed",
+                provider_collapsed is True and provider_expanded is True,
+            )
+        )
+
+        connections_tab_clicked = marionette.click_segmented("连接", "运行视图")
+        marionette.wait_script(
+            """
+            return Boolean(
+              document.querySelector('input[aria-label="搜索连接"]')
+            );
+            """,
+            timeout=10,
+        )
         marionette.wait_text("example.org")
         runtime_density = marionette.script(
             """
@@ -1702,7 +2386,6 @@ def main():
               return element ? getComputedStyle(element) : null;
             };
             const input = style('input[aria-label="搜索连接"]');
-            const select = style(".select-trigger");
             const table = style(".data-table");
             const header = style(".data-table th");
             const row = pick(".data-table tbody tr");
@@ -1718,7 +2401,6 @@ def main():
                   .trim()
               ),
               input: input?.fontSize ?? null,
-              select: select?.fontSize ?? null,
               table: table?.fontSize ?? null,
               rowHeight: row ? row.getBoundingClientRect().height : null,
               header: header ? {
@@ -1733,35 +2415,6 @@ def main():
             };
             """
         )
-        runtime_scale = runtime_density.get("scale") or 0.0
-        runtime_density_ok = (
-            abs(runtime_scale - 0.9) <= 0.002
-            and close_px(runtime_density["input"], 15 * runtime_scale, 0.05)
-            and close_px(runtime_density["select"], 15 * runtime_scale, 0.05)
-            and close_px(runtime_density["table"], 15 * runtime_scale, 0.05)
-            and runtime_density["rowHeight"] is not None
-            and abs(runtime_density["rowHeight"] - 46 * runtime_scale) <= 1.5
-            and runtime_density["header"] is not None
-            and close_px(
-                runtime_density["header"]["fontSize"],
-                13 * runtime_scale,
-                0.05,
-            )
-            and runtime_density["header"]["textTransform"] == "none"
-            and zero_letter_spacing(runtime_density["header"]["letterSpacing"])
-            and runtime_density["chineseKpi"] is not None
-            and runtime_density["chineseKpi"]["textTransform"] == "none"
-            and zero_letter_spacing(
-                runtime_density["chineseKpi"]["letterSpacing"]
-            )
-        )
-        if not runtime_density_ok:
-            print(
-                "runtime density debug: "
-                + json.dumps(runtime_density, ensure_ascii=False),
-                file=sys.stderr,
-            )
-        checks.append(("runtime-density", runtime_density_ok))
         marionette.set_value('input[aria-label="搜索连接"]', "no-such-host-smoke")
         marionette.wait_text("没有匹配的连接")
         runtime_search_cleared = marionette.script(
@@ -1790,10 +2443,6 @@ def main():
                 runtime_search_cleared is True and runtime_search_restored is True,
             )
         )
-        marionette.click_text("node-b")
-        marionette.wait_text("Proxy → node-b")
-        marionette.click_text("global", exact=True)
-        marionette.wait_text("运行模式：global")
         marionette.click_text("关闭", exact=True)
         runtime_value_flash = marionette.wait_script(
             """
@@ -1854,41 +2503,84 @@ def main():
         checks.append(
             (
                 "runtime-page",
-                controller.selection == "node-b"
+                connections_tab_clicked is True
+                and controller.selection == "node-b"
                 and controller.mode == "global"
                 and controller.connections == [],
+            )
+        )
+
+        logs_tab_clicked = marionette.click_segmented("日志", "运行视图")
+        marionette.wait_text("内核日志")
+        marionette.wait_text("还没有日志")
+        runtime_logs_state = marionette.script(
+            """
+            const pick = (selector) => document.querySelector(selector);
+            const select = pick(".select-trigger");
+            const text = document.body.innerText;
+            return {
+              nativeSelects: document.querySelectorAll("select").length,
+              comboboxes: document.querySelectorAll('[role="combobox"]').length,
+              selectFont: select ? getComputedStyle(select).fontSize : null,
+              hasFilter: Boolean(
+                document.querySelector('input[aria-label="过滤日志"]')
+              ),
+              hasPause: text.includes("暂停"),
+              hasClear: text.includes("清空"),
+            };
+            """
+        )
+        runtime_scale = runtime_density.get("scale") or 0.0
+        runtime_density_ok = (
+            abs(runtime_scale - 0.9) <= 0.002
+            and close_px(runtime_density["input"], 15 * runtime_scale, 0.05)
+            and close_px(runtime_density["table"], 15 * runtime_scale, 0.05)
+            and close_px(
+                runtime_logs_state["selectFont"], 15 * runtime_scale, 0.05
+            )
+            and runtime_density["rowHeight"] is not None
+            and abs(runtime_density["rowHeight"] - 46 * runtime_scale) <= 1.5
+            and runtime_density["header"] is not None
+            and close_px(
+                runtime_density["header"]["fontSize"],
+                13 * runtime_scale,
+                0.05,
+            )
+            and runtime_density["header"]["textTransform"] == "none"
+            and zero_letter_spacing(runtime_density["header"]["letterSpacing"])
+            and runtime_density["chineseKpi"] is not None
+            and runtime_density["chineseKpi"]["textTransform"] == "none"
+            and zero_letter_spacing(
+                runtime_density["chineseKpi"]["letterSpacing"]
+            )
+        )
+        if not runtime_density_ok:
+            print(
+                "runtime density debug: "
+                + json.dumps(
+                    {
+                        "connections": runtime_density,
+                        "logs": runtime_logs_state,
+                    },
+                    ensure_ascii=False,
+                ),
+                file=sys.stderr,
+            )
+        checks.append(("runtime-density", runtime_density_ok))
+        checks.append(
+            (
+                "runtime-logs-view",
+                logs_tab_clicked is True
+                and runtime_logs_state["hasFilter"]
+                and runtime_logs_state["hasPause"]
+                and runtime_logs_state["hasClear"],
             )
         )
         checks.append(
             (
                 "runtime-no-native-select",
-                marionette.script(
-                    """
-                    return document.querySelectorAll("select").length === 0 &&
-                      document.querySelectorAll('[role="combobox"]').length > 0;
-                    """
-                )
-                is True,
-            )
-        )
-        marionette.click_text("整组测速", exact=True)
-        marionette.wait_text("111 ms")
-        marionette.wait_text("222 ms")
-        marionette.wait_text("166 ms")
-        marionette.wait_text("超时")
-        delay_counts = {}
-        for item in controller.delay_requests:
-            delay_counts[item["name"]] = delay_counts.get(item["name"], 0) + 1
-        checks.append(
-            (
-                "runtime-group-delay",
-                delay_counts == {"node-a": 1, "node-b": 1, "dead": 2}
-                and all(
-                    item["url"] == "http://cp.cloudflare.com/generate_204"
-                    and item["timeout"] == "10000"
-                    for item in controller.delay_requests
-                )
-                and controller.group_delay_requests == [],
+                runtime_logs_state["nativeSelects"] == 0
+                and runtime_logs_state["comboboxes"] > 0,
             )
         )
         marionette.click_text("概览")
@@ -1942,6 +2634,29 @@ def main():
             time.sleep(0.15)
         if screenshot_dir:
             marionette.screenshot(screenshot_dir / "overview-dark.png")
+        marionette.click_text("设置")
+        marionette.wait_text("运行设置")
+        appearance_surface = marionette.script(
+            """
+            const rows = Array.from(document.querySelectorAll(".appearance-row"));
+            const labels = rows.map(
+              (row) => row.querySelector("strong")?.textContent.trim() ?? ""
+            );
+            return {
+              count: rows.length,
+              labels,
+              paletteInSettings: Boolean(
+                document.querySelector(".settings-group .palette-toggle")
+              ),
+              contrastInSettings: Boolean(
+                document.querySelector(".settings-group .contrast-toggle")
+              ),
+              sidebarMoved:
+                document.querySelector(".sidebar .palette-toggle") === null &&
+                document.querySelector(".sidebar .contrast-toggle") === null,
+            };
+            """
+        )
         marionette.script(
             """
             document.querySelector(".palette-toggle").click();
@@ -1968,7 +2683,13 @@ def main():
         checks.append(
             (
                 "appearance-toggles",
-                appearance_on["paletteAttr"] == "colorblind"
+                appearance_surface["count"] == 4
+                and appearance_surface["labels"]
+                == ["主题", "色盲配色", "高对比", "语言"]
+                and appearance_surface["paletteInSettings"]
+                and appearance_surface["contrastInSettings"]
+                and appearance_surface["sidebarMoved"]
+                and appearance_on["paletteAttr"] == "colorblind"
                 and appearance_on["contrastAttr"] == "more"
                 and appearance_on["paletteStored"] == "colorblind"
                 and appearance_on["contrastStored"] == "more"
@@ -2007,18 +2728,28 @@ def main():
                 "appearance-persistence",
                 marionette.script(
                     """
-                    const palette = document.querySelector(".palette-toggle");
-                    const contrast = document.querySelector(".contrast-toggle");
                     return document.documentElement.getAttribute("data-palette") === "colorblind" &&
                       document.documentElement.getAttribute("data-contrast") === "more" &&
                       localStorage.getItem("relaydeck.palette") === "colorblind" &&
                       localStorage.getItem("relaydeck.contrast") === "more" &&
-                      palette?.getAttribute("aria-pressed") === "true" &&
-                      contrast?.getAttribute("aria-pressed") === "true";
+                      document.querySelector(".sidebar .palette-toggle") === null &&
+                      document.querySelector(".sidebar .contrast-toggle") === null;
                     """
                 )
                 is True,
             )
+        )
+        marionette.click_text("设置")
+        marionette.wait_text("运行设置")
+        appearance_persisted_controls = marionette.script(
+            """
+            const palette = document.querySelector(".palette-toggle");
+            const contrast = document.querySelector(".contrast-toggle");
+            return Boolean(palette) &&
+              Boolean(contrast) &&
+              palette.getAttribute("aria-pressed") === "true" &&
+              contrast.getAttribute("aria-pressed") === "true";
+            """
         )
         marionette.script(
             """
@@ -2042,7 +2773,8 @@ def main():
         checks.append(
             (
                 "appearance-toggle-off",
-                appearance_off["paletteAttr"] is None
+                appearance_persisted_controls is True
+                and appearance_off["paletteAttr"] is None
                 and appearance_off["contrastAttr"] is None
                 and appearance_off["paletteStored"] == "default"
                 and appearance_off["contrastStored"] == "default"
@@ -2215,19 +2947,7 @@ def main():
         marionette.click_text("创建", exact=True)
         marionette.wait_text(profile_name)
         marionette.wait_text("profile 已创建")
-        marionette.wait_script(
-            """
-            const row = Array.from(document.querySelectorAll(".profile-row"))
-              .find((candidate) => candidate.textContent.includes(arguments[0]));
-            if (!row) return false;
-            const button = Array.from(row.querySelectorAll("button"))
-              .find((candidate) => candidate.textContent.trim() === "选择");
-            if (!button || button.disabled) return false;
-            button.click();
-            return true;
-            """,
-            [profile_name],
-        )
+        marionette.click_profile_row(profile_name)
         marionette.wait_text(f"已选择 {profile_name}")
         checks.append(("profile-create-select", True))
 
@@ -2284,19 +3004,250 @@ def main():
                 and row_has_quota is True,
             )
         )
-        marionette.wait_script(
+        menu_trigger_tagged = marionette.script(
             """
             const row = Array.from(document.querySelectorAll(".profile-row"))
               .find((candidate) => candidate.textContent.includes("Smoke Airport.yaml"));
-            if (!row) return false;
-            const button = Array.from(row.querySelectorAll("button"))
+            const trigger = row?.querySelector(".profile-menu-trigger");
+            if (!trigger) return false;
+            trigger.dataset.smokeMenuTrigger = "true";
+            return true;
+            """
+        )
+        menu_opened = marionette.open_profile_menu("Smoke Airport.yaml")
+        menu_ready = marionette.wait_script(
+            """
+            const menu = document.querySelector('[role="menu"]');
+            return Boolean(menu) &&
+              getComputedStyle(menu).visibility === "visible" &&
+              document.activeElement?.getAttribute("role") === "menuitem";
+            """,
+            timeout=5,
+        )
+        menu_initial = marionette.script(
+            """
+            const menu = document.querySelector('[role="menu"]');
+            const items = Array.from(menu?.querySelectorAll('[role="menuitem"]') ?? []);
+            const rect = menu?.getBoundingClientRect();
+            const trigger = document.querySelector('[data-smoke-menu-trigger="true"]');
+            return {
+              labels: items.map((item) => item.textContent.trim()),
+              focused: document.activeElement?.textContent.trim() ?? null,
+              inViewport: Boolean(rect) &&
+                rect.left >= 0 && rect.top >= 0 &&
+                rect.right <= window.innerWidth + 1 &&
+                rect.bottom <= window.innerHeight + 1,
+              expanded: trigger?.getAttribute("aria-expanded") ?? null,
+            };
+            """
+        )
+        menu_keyboard = marionette.script(
+            """
+            const focusedItem = () => {
+              const active = document.activeElement;
+              return active?.getAttribute("role") === "menuitem"
+                ? active.textContent.trim()
+                : null;
+            };
+            const press = (key) => {
+              const active = document.activeElement;
+              if (!active) return null;
+              active.dispatchEvent(
+                new KeyboardEvent("keydown", {
+                  key,
+                  bubbles: true,
+                  cancelable: true,
+                })
+              );
+              return focusedItem();
+            };
+            return {
+              initial: focusedItem(),
+              down: press("ArrowDown"),
+              end: press("End"),
+              home: press("Home"),
+              up: press("ArrowUp"),
+            };
+            """
+        )
+        marionette.script(
+            """
+            document.activeElement?.dispatchEvent(
+              new KeyboardEvent("keydown", {
+                key: "Escape",
+                bubbles: true,
+                cancelable: true,
+              })
+            );
+            return true;
+            """
+        )
+        menu_escape_closed = marionette.wait_script(
+            """
+            const trigger = document.querySelector('[data-smoke-menu-trigger="true"]');
+            return !document.querySelector('[role="menu"]') &&
+              Boolean(trigger) &&
+              trigger.getAttribute("aria-expanded") === "false" &&
+              document.activeElement === trigger;
+            """,
+            timeout=5,
+        )
+        tab_menu_opened = marionette.script(
+            """
+            const trigger = document.querySelector('[data-smoke-menu-trigger="true"]');
+            if (!trigger) return false;
+            trigger.click();
+            return true;
+            """
+        )
+        tab_menu_ready = marionette.wait_script(
+            """
+            const menu = document.querySelector('[role="menu"]');
+            return Boolean(menu) &&
+              getComputedStyle(menu).visibility === "visible" &&
+              document.activeElement?.getAttribute("role") === "menuitem";
+            """,
+            timeout=5,
+        )
+        marionette.script(
+            """
+            document.activeElement?.dispatchEvent(
+              new KeyboardEvent("keydown", {
+                key: "Tab",
+                bubbles: true,
+                cancelable: true,
+              })
+            );
+            return true;
+            """
+        )
+        menu_tab_closed = marionette.wait_script(
+            """
+            const trigger = document.querySelector('[data-smoke-menu-trigger="true"]');
+            return !document.querySelector('[role="menu"]') &&
+              Boolean(trigger) &&
+              trigger.getAttribute("aria-expanded") === "false" &&
+              document.activeElement === trigger;
+            """,
+            timeout=5,
+        )
+        context_menu_opened = marionette.script(
+            """
+            const row = Array.from(document.querySelectorAll(".profile-row"))
+              .find((candidate) => candidate.textContent.includes("Smoke Airport.yaml"));
+            const hit = row?.querySelector(".profile-hit");
+            if (!row || !hit) return false;
+            hit.dataset.smokeMenuReturn = "true";
+            row.dispatchEvent(
+              new MouseEvent("contextmenu", {
+                bubbles: true,
+                cancelable: true,
+                clientX: 420,
+                clientY: 260,
+              })
+            );
+            return true;
+            """
+        )
+        context_menu_ready = marionette.wait_script(
+            """
+            const menu = document.querySelector('[role="menu"]');
+            return Boolean(menu) &&
+              getComputedStyle(menu).visibility === "visible" &&
+              (menu.getAttribute("aria-label") || "").includes("操作") &&
+              document.activeElement?.getAttribute("role") === "menuitem" &&
+              document.activeElement?.textContent.trim() === "编辑";
+            """,
+            timeout=5,
+        )
+        marionette.script(
+            """
+            document.activeElement?.dispatchEvent(
+              new KeyboardEvent("keydown", {
+                key: "Escape",
+                bubbles: true,
+                cancelable: true,
+              })
+            );
+            return true;
+            """
+        )
+        context_menu_closed = marionette.wait_script(
+            """
+            const hit = document.querySelector('[data-smoke-menu-return="true"]');
+            return !document.querySelector('[role="menu"]') &&
+              Boolean(hit) &&
+              document.activeElement === hit;
+            """,
+            timeout=5,
+        )
+        edit_menu_reopened = marionette.script(
+            """
+            const trigger = document.querySelector('[data-smoke-menu-trigger="true"]');
+            if (!trigger) return false;
+            trigger.click();
+            return true;
+            """
+        )
+        edit_menu_ready = marionette.wait_script(
+            """
+            const menu = document.querySelector('[role="menu"]');
+            return Boolean(menu) &&
+              getComputedStyle(menu).visibility === "visible";
+            """,
+            timeout=5,
+        )
+        edit_menu_clicked = marionette.script(
+            """
+            const item = Array.from(document.querySelectorAll('[role="menuitem"]'))
               .find((candidate) => candidate.textContent.trim() === "编辑");
-            if (!button) return false;
-            button.click();
+            if (!item || item.disabled) return false;
+            item.click();
+            return true;
+            """
+        )
+        marionette.script(
+            """
+            document.querySelectorAll(
+              "[data-smoke-menu-trigger], [data-smoke-menu-return]"
+            ).forEach((element) => {
+              delete element.dataset.smokeMenuTrigger;
+              delete element.dataset.smokeMenuReturn;
+            });
             return true;
             """
         )
         marionette.wait_text("保存更改")
+        checks.append(
+            (
+                "profile-actions-menu",
+                menu_trigger_tagged is True
+                and menu_opened is True
+                and menu_ready is True
+                and menu_initial["labels"] == ["编辑", "更新", "删除"]
+                and menu_initial["focused"] == "编辑"
+                and menu_initial["inViewport"] is True
+                and menu_initial["expanded"] == "true"
+                and menu_keyboard
+                == {
+                    "initial": "编辑",
+                    "down": "更新",
+                    "end": "删除",
+                    "home": "编辑",
+                    "up": "删除",
+                }
+                and menu_escape_closed is True
+                and tab_menu_opened is True
+                and tab_menu_ready is True
+                and menu_tab_closed is True
+                and context_menu_opened is True
+                and context_menu_ready is True
+                and context_menu_closed is True
+                and edit_menu_reopened is True
+                and edit_menu_ready is True
+                and edit_menu_clicked is True,
+            )
+        )
         marionette.set_value("#profile-edit-name", "browser-sub")
         marionette.set_value("#profile-edit-url", "https://example.com/edited.yaml")
         marionette.set_value("#profile-edit-interval", "30")
@@ -2317,20 +3268,88 @@ def main():
             )
         )
 
+        marionette.click_profile_row("browser-sub")
+        marionette.wait_text("已选择 browser-sub")
+        marionette.open_profile_menu("browser-sub")
+        marionette.wait_script(
+            """
+            const menu = document.querySelector('[role="menu"]');
+            return Boolean(menu) &&
+              getComputedStyle(menu).visibility === "visible";
+            """,
+            timeout=5,
+        )
+        active_delete_disabled = marionette.script(
+            """
+            const row = Array.from(document.querySelectorAll(".profile-row"))
+              .find((candidate) => candidate.textContent.includes("browser-sub"));
+            const hit = row?.querySelector(".profile-hit");
+            const item = Array.from(document.querySelectorAll('[role="menuitem"]'))
+              .find((candidate) => candidate.textContent.trim() === "删除");
+            return Boolean(hit?.disabled) && Boolean(item?.disabled);
+            """
+        )
+        marionette.script(
+            """
+            document.activeElement?.dispatchEvent(
+              new KeyboardEvent("keydown", {
+                key: "Escape",
+                bubbles: true,
+                cancelable: true,
+              })
+            );
+            return true;
+            """
+        )
         marionette.wait_script(
             """
             const row = Array.from(document.querySelectorAll(".profile-row"))
               .find((candidate) => candidate.textContent.includes("browser-sub"));
-            if (!row) return false;
-            const button = Array.from(row.querySelectorAll("button"))
-              .find((candidate) => candidate.textContent.trim() === "选择");
-            if (!button || button.disabled) return false;
-            button.click();
-            return true;
+            const trigger = row?.querySelector(".profile-menu-trigger");
+            return !document.querySelector('[role="menu"]') &&
+              Boolean(trigger) &&
+              document.activeElement === trigger;
             """,
-            timeout=10,
+            timeout=5,
         )
-        marionette.wait_text("已选择 browser-sub")
+        checks.append(
+            ("profile-active-delete-disabled", active_delete_disabled is True)
+        )
+        marionette.open_profile_menu(profile_name)
+        marionette.wait_script(
+            """
+            const menu = document.querySelector('[role="menu"]');
+            return Boolean(menu) &&
+              getComputedStyle(menu).visibility === "visible";
+            """,
+            timeout=5,
+        )
+        delete_item_clicked = marionette.script(
+            """
+            const item = Array.from(document.querySelectorAll('[role="menuitem"]'))
+              .find((candidate) => candidate.textContent.trim() === "删除");
+            if (!item || item.disabled) return false;
+            item.click();
+            return true;
+            """
+        )
+        marionette.wait_text(f"删除 profile「{profile_name}」及其内容？")
+        marionette.click_dialog_button("取消")
+        marionette.wait_text_absent("及其内容？")
+        delete_cancel_kept = marionette.wait_script(
+            """
+            return Array.from(document.querySelectorAll(".profile-row"))
+              .some((row) => row.textContent.includes(arguments[0]));
+            """,
+            [profile_name],
+            timeout=5,
+        )
+        checks.append(
+            (
+                "profile-delete-confirm",
+                delete_item_clicked is True and delete_cancel_kept is True,
+            )
+        )
         marionette.click_text("概览")
         marionette.wait_text("运行概览")
         onboarding_summary = marionette.wait_script(
@@ -2503,7 +3522,7 @@ def main():
                 "settings-groups",
                 marionette.script(
                     """
-                    return document.querySelectorAll(".settings-group").length === 5 &&
+                    return document.querySelectorAll(".settings-group").length === 7 &&
                       document.querySelectorAll(".settings-group .card").length === 0 &&
                       document.querySelectorAll("select").length === 0;
                     """
@@ -2606,6 +3625,97 @@ def main():
         marionette.wait_text("已保存：")
         status = json_api(config_url, token)
         checks.append(("settings-save", status["network"]["mixed_port"] == mixed_port))
+
+        settings_draft_port = mixed_port + 77
+        marionette.set_value("#settings-mixed-port", str(settings_draft_port))
+        marionette.wait_button_enabled("保存更改")
+        tun_toggle_clicked = marionette.script(
+            """
+            const head = Array.from(
+              document.querySelectorAll(".section-toggle-head")
+            ).find((candidate) => candidate.innerText.includes("启用 TUN"));
+            const input = head?.querySelector('input[role="switch"]');
+            if (!input || input.disabled) return false;
+            input.click();
+            return true;
+            """
+        )
+        marionette.wait_text("操作失败", timeout=10)
+        marionette.wait_script(
+            """
+            const head = Array.from(
+              document.querySelectorAll(".section-toggle-head")
+            ).find((candidate) => candidate.innerText.includes("启用 TUN"));
+            const input = head?.querySelector('input[role="switch"]');
+            return Boolean(input) && !input.disabled;
+            """,
+            timeout=10,
+        )
+        settings_toggle_state = marionette.script(
+            """
+            const head = Array.from(
+              document.querySelectorAll(".section-toggle-head")
+            ).find((candidate) => candidate.innerText.includes("启用 TUN"));
+            const input = head?.querySelector('input[role="switch"]');
+            const save = Array.from(document.querySelectorAll("button"))
+              .find((button) => button.textContent.trim() === "保存更改");
+            return {
+              checked: Boolean(input?.checked),
+              disabled: Boolean(input?.disabled),
+              status: head?.innerText ?? "",
+              draftValue:
+                document.getElementById("settings-mixed-port")?.value ?? null,
+              saveDisabled: Boolean(save?.disabled),
+            };
+            """
+        )
+        config_after_toggle_failure = json_api(config_url, token)
+        checks.append(
+            (
+                "settings-immediate-toggle-draft",
+                tun_toggle_clicked is True
+                and settings_toggle_state["checked"] is False
+                and settings_toggle_state["disabled"] is False
+                and "已关闭" in settings_toggle_state["status"]
+                and "待清理" not in settings_toggle_state["status"]
+                and settings_toggle_state["draftValue"] == str(settings_draft_port)
+                and settings_toggle_state["saveDisabled"] is False
+                and config_after_toggle_failure["tun"]["enabled"] is False
+                and config_after_toggle_failure["system_proxy"]["enabled"] is False,
+            )
+        )
+        marionette.script(
+            """
+            const banner = Array.from(
+              document.querySelectorAll(".notice-stack .banner")
+            ).find((candidate) => candidate.textContent.includes("操作失败"));
+            const button = banner?.querySelector(".icon-btn");
+            if (button) button.click();
+            return Boolean(button);
+            """
+        )
+        marionette.wait_text_absent("操作失败")
+        marionette.click_text("重置全部", exact=True)
+        marionette.wait_text("放弃所有未保存的更改？")
+        marionette.click_dialog_button("放弃更改")
+        settings_draft_cleared = marionette.wait_script(
+            """
+            const save = Array.from(document.querySelectorAll("button"))
+              .find((button) => button.textContent.trim() === "保存更改");
+            const input = document.getElementById("settings-mixed-port");
+            return Boolean(save) &&
+              save.disabled &&
+              input?.value === arguments[0];
+            """,
+            [str(mixed_port)],
+            timeout=5,
+        )
+        checks.append(
+            (
+                "settings-draft-restored",
+                settings_draft_cleared is True,
+            )
+        )
 
         previous_web_port = status["web"]["port"]
         marionette.set_value("#settings-web-port", str(previous_web_port + 1))
@@ -2717,7 +3827,9 @@ def main():
         settings_icons = measure_card_icons(marionette)
         settings_copy_surface = marionette.script(
             """
-            const buttons = Array.from(document.querySelectorAll(".copy-button"))
+            const buttons = Array.from(
+              document.querySelectorAll(".main .copy-button")
+            )
               .filter((button) => button.getClientRects().length > 0);
             return {
               count: buttons.length,
@@ -2731,26 +3843,7 @@ def main():
             """
         )
         settings_copy = exercise_copy_action(
-            marionette, ".copy-button", "Helper socket 路径", "copied"
-        )
-
-        marionette.click_text("概览")
-        marionette.wait_text("运行概览")
-        overview_copy_surface = marionette.script(
-            """
-            const buttons = Array.from(
-              document.querySelectorAll(".main .copy-button")
-            ).filter((button) => button.getClientRects().length > 0);
-            return {
-              count: buttons.length,
-              labelsOk: buttons.every((button) =>
-                (button.getAttribute("aria-label") || "").startsWith("复制")
-              ),
-              valuesOk: buttons.every((button) =>
-                Boolean(button.dataset.copyValue)
-              ),
-            };
-            """
+            marionette, ".main .copy-button", "Helper socket 路径", "copied"
         )
         copy_config = exercise_copy_action(
             marionette, ".main .copy-button", "配置路径", "copied"
@@ -2779,6 +3872,8 @@ def main():
             window.__smokeExecCommandResult = false;
             """
         )
+        marionette.click_text("概览")
+        marionette.wait_text("运行概览")
         overview_icons = measure_card_icons(marionette)
         kpi_typography = marionette.script(
             """
@@ -2951,13 +4046,10 @@ def main():
 
         copyable_values_ok = (
             clipboard_ready is True
-            and settings_copy_surface["count"] >= 2
+            and settings_copy_surface["count"] >= 4
             and settings_copy_surface["labelsOk"]
             and settings_copy_surface["valuesOk"]
             and settings_copy["ok"]
-            and overview_copy_surface["count"] >= 4
-            and overview_copy_surface["labelsOk"]
-            and overview_copy_surface["valuesOk"]
             and copy_config["ok"]
             and copy_fallback["ok"]
             and copy_failure["ok"]
@@ -2980,7 +4072,6 @@ def main():
                         "clipboard_ready": clipboard_ready,
                         "settings_copy_surface": settings_copy_surface,
                         "settings_copy": settings_copy,
-                        "overview_copy_surface": overview_copy_surface,
                         "copy_config": copy_config,
                         "copy_fallback": copy_fallback,
                         "copy_failure": copy_failure,
@@ -3042,8 +4133,8 @@ def main():
             const frame = document.getElementById("scale-preview");
             const doc = frame?.contentDocument;
             return Boolean(doc) &&
-              doc.body.innerText.includes("运行概览") &&
-              Boolean(doc.querySelector(".btn:not(.btn-sm)"));
+              doc.body?.innerText.includes("运行概览") &&
+              Boolean(doc.querySelector(".home-grid"));
             """,
             timeout=15,
         )
@@ -3120,12 +4211,21 @@ def main():
                 const doc = frame.contentDocument;
                 const rootStyle = win.getComputedStyle(doc.documentElement);
                 const bodyStyle = win.getComputedStyle(doc.body);
-                const button = doc.querySelector(".btn:not(.btn-sm)");
+                const realButton = doc.querySelector(".btn:not(.btn-sm)");
+                const btnProbe = realButton ? null : doc.createElement("button");
+                if (btnProbe) {
+                  btnProbe.className = "btn";
+                  btnProbe.textContent = "probe";
+                  btnProbe.style.cssText =
+                    "position:absolute;left:-9999px;top:0;visibility:hidden;";
+                  doc.body.appendChild(btnProbe);
+                }
+                const button = realButton ?? btnProbe;
                 const topbar = doc.querySelector(".topbar");
                 const sidebar = doc.querySelector(".sidebar");
                 const main = doc.querySelector(".main");
-                const workbench = doc.querySelector(".workbench-grid");
-                return {
+                const workbench = doc.querySelector(".home-grid, .workbench-grid");
+                const result = {
                   requestedWidth: arguments[0],
                   requestedHeight: arguments[1],
                   screenWidth: arguments[2],
@@ -3159,6 +4259,8 @@ def main():
                         .filter(Boolean).length
                     : null,
                 };
+                btnProbe?.remove();
+                return result;
                 """,
                 [width, height, screen_w, screen_h],
             )
@@ -3953,7 +5055,7 @@ def main():
             const frame = document.getElementById("responsive-preview");
             const doc = frame?.contentDocument;
             return Boolean(doc) &&
-              doc.body.innerText.includes("运行设置") &&
+              doc.body?.innerText.includes("运行设置") &&
               Boolean(doc.getElementById("settings-log-level"));
             """,
             timeout=10,
@@ -4271,11 +5373,12 @@ def main():
             """
             const frame = document.getElementById("responsive-preview");
             const doc = frame?.contentDocument;
-            const items = doc
-              ? Array.from(doc.querySelectorAll(".segmented-item"))
+            const mode = doc?.querySelector('.segmented[aria-label="运行模式"]');
+            const items = mode
+              ? Array.from(mode.querySelectorAll(".segmented-item"))
               : [];
             return Boolean(doc) &&
-              doc.body.innerText.includes("运行时工作台") &&
+              doc.body?.innerText.includes("运行时工作台") &&
               items.length === 3;
             """,
             timeout=10,
@@ -4285,7 +5388,10 @@ def main():
             """
             const frame = document.getElementById("responsive-preview");
             const doc = frame.contentDocument;
-            const direct = Array.from(doc.querySelectorAll(".segmented-item"))
+            const mode = doc.querySelector('.segmented[aria-label="运行模式"]');
+            const direct = Array.from(
+              mode?.querySelectorAll(".segmented-item") ?? []
+            )
               .find((item) => item.textContent.trim() === "direct");
             if (direct && !direct.disabled) direct.click();
             return Boolean(direct && !direct.disabled);
@@ -4295,8 +5401,13 @@ def main():
             """
             const frame = document.getElementById("responsive-preview");
             const doc = frame.contentDocument;
-            const active = doc.querySelector('.segmented-item[aria-pressed="true"]');
-            const items = Array.from(doc.querySelectorAll(".segmented-item"));
+            const mode = doc.querySelector('.segmented[aria-label="运行模式"]');
+            const active = mode?.querySelector(
+              '.segmented-item[aria-pressed="true"]'
+            );
+            const items = Array.from(
+              mode?.querySelectorAll(".segmented-item") ?? []
+            );
             return active?.textContent.trim() === "direct" &&
               items.every((item) => !item.disabled);
             """,
@@ -4308,8 +5419,11 @@ def main():
             const frame = document.getElementById("responsive-preview");
             const doc = frame.contentDocument;
             const win = frame.contentWindow;
-            const items = Array.from(doc.querySelectorAll(".segmented-item"));
-            const thumb = doc.querySelector(".segmented-thumb");
+            const mode = doc.querySelector('.segmented[aria-label="运行模式"]');
+            const items = Array.from(
+              mode?.querySelectorAll(".segmented-item") ?? []
+            );
+            const thumb = mode?.querySelector(".segmented-thumb");
             const active = items.find(
               (item) => item.getAttribute("aria-pressed") === "true"
             );
@@ -4335,7 +5449,10 @@ def main():
             """
             const frame = document.getElementById("responsive-preview");
             const doc = frame.contentDocument;
-            const global = Array.from(doc.querySelectorAll(".segmented-item"))
+            const mode = doc.querySelector('.segmented[aria-label="运行模式"]');
+            const global = Array.from(
+              mode?.querySelectorAll(".segmented-item") ?? []
+            )
               .find((item) => item.textContent.trim() === "global");
             if (global && !global.disabled) global.click();
             """
@@ -4344,8 +5461,13 @@ def main():
             """
             const frame = document.getElementById("responsive-preview");
             const doc = frame.contentDocument;
-            const active = doc.querySelector('.segmented-item[aria-pressed="true"]');
-            const items = Array.from(doc.querySelectorAll(".segmented-item"));
+            const mode = doc.querySelector('.segmented[aria-label="运行模式"]');
+            const active = mode?.querySelector(
+              '.segmented-item[aria-pressed="true"]'
+            );
+            const items = Array.from(
+              mode?.querySelectorAll(".segmented-item") ?? []
+            );
             return active?.textContent.trim() === "global" &&
               items.every((item) => !item.disabled);
             """,
@@ -4356,7 +5478,10 @@ def main():
             const frame = document.getElementById("responsive-preview");
             const doc = frame.contentDocument;
             const win = frame.contentWindow;
-            const active = doc.querySelector('.segmented-item[aria-pressed="true"]');
+            const mode = doc.querySelector('.segmented[aria-label="运行模式"]');
+            const active = mode?.querySelector(
+              '.segmented-item[aria-pressed="true"]'
+            );
             if (!active) return false;
             active.focus();
             active.dispatchEvent(
@@ -4373,8 +5498,13 @@ def main():
             """
             const frame = document.getElementById("responsive-preview");
             const doc = frame.contentDocument;
-            const active = doc.querySelector('.segmented-item[aria-pressed="true"]');
-            const items = Array.from(doc.querySelectorAll(".segmented-item"));
+            const mode = doc.querySelector('.segmented[aria-label="运行模式"]');
+            const active = mode?.querySelector(
+              '.segmented-item[aria-pressed="true"]'
+            );
+            const items = Array.from(
+              mode?.querySelectorAll(".segmented-item") ?? []
+            );
             return active?.textContent.trim() === "rule" &&
               items.every((item) => !item.disabled);
             """,
@@ -4385,7 +5515,10 @@ def main():
             const frame = document.getElementById("responsive-preview");
             const doc = frame.contentDocument;
             const win = frame.contentWindow;
-            const active = doc.querySelector('.segmented-item[aria-pressed="true"]');
+            const mode = doc.querySelector('.segmented[aria-label="运行模式"]');
+            const active = mode?.querySelector(
+              '.segmented-item[aria-pressed="true"]'
+            );
             if (!active) return false;
             active.focus();
             active.dispatchEvent(
@@ -4402,8 +5535,13 @@ def main():
             """
             const frame = document.getElementById("responsive-preview");
             const doc = frame.contentDocument;
-            const active = doc.querySelector('.segmented-item[aria-pressed="true"]');
-            const items = Array.from(doc.querySelectorAll(".segmented-item"));
+            const mode = doc.querySelector('.segmented[aria-label="运行模式"]');
+            const active = mode?.querySelector(
+              '.segmented-item[aria-pressed="true"]'
+            );
+            const items = Array.from(
+              mode?.querySelectorAll(".segmented-item") ?? []
+            );
             return active?.textContent.trim() === "global" &&
               items.every((item) => !item.disabled);
             """,
@@ -4415,8 +5553,11 @@ def main():
             const frame = document.getElementById("responsive-preview");
             const doc = frame.contentDocument;
             const win = frame.contentWindow;
-            const items = Array.from(doc.querySelectorAll(".segmented-item"));
-            const thumb = doc.querySelector(".segmented-thumb");
+            const mode = doc.querySelector('.segmented[aria-label="运行模式"]');
+            const items = Array.from(
+              mode?.querySelectorAll(".segmented-item") ?? []
+            );
+            const thumb = mode?.querySelector(".segmented-thumb");
             const active = items.find(
               (item) => item.getAttribute("aria-pressed") === "true"
             );
