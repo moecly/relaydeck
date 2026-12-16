@@ -284,13 +284,18 @@ body {
 
 .main {
   width: 100%;
-  max-width: var(--content-max);
-  margin: 0 auto;
-  padding: var(--page-pad-block) var(--page-pad) var(--space-10);
   flex: 1;
   min-height: 0;
   overflow-y: auto;
   outline: none;
+}
+
+.main-content {
+  width: 100%;
+  max-width: var(--content-max);
+  min-width: 0;
+  margin: 0 auto;
+  padding: var(--page-pad-block) var(--page-pad) var(--space-10);
 }
 
 .main:focus-visible {
@@ -1567,7 +1572,7 @@ textarea.input {
 
 .kv > div {
   display: grid;
-  grid-template-columns: calc(114px * var(--ui-scale)) minmax(0, 1fr);
+  grid-template-columns: calc(150px * var(--ui-scale)) minmax(0, 1fr);
   gap: var(--space-6);
   padding: var(--space-3) 0;
   border-top: var(--hairline) solid var(--border-soft);
@@ -1580,7 +1585,9 @@ textarea.input {
 }
 
 .kv dt {
+  min-width: 0;
   color: var(--text-muted);
+  overflow-wrap: anywhere;
 }
 
 .kv dd {
@@ -2227,7 +2234,7 @@ textarea.input {
     padding-bottom: var(--space-3);
   }
 
-  .main {
+  .main-content {
     padding: var(--space-5) var(--page-pad) var(--space-10);
   }
 
@@ -3384,11 +3391,6 @@ button.chip:hover:not(:disabled) {
   margin-bottom: var(--space-3);
 }
 
-.home-proxy-card .proxy-node-list {
-  max-height: calc(430px * var(--ui-scale));
-  overflow-y: auto;
-}
-
 .proxy-node-list {
   margin: 0;
   padding: 0;
@@ -3732,10 +3734,6 @@ button.proxy-node-main:focus-visible,
   .proxy-group-picker > .badge {
     align-self: flex-start;
     margin-bottom: 0;
-  }
-
-  .home-proxy-card .proxy-node-list {
-    max-height: none;
   }
 }
 

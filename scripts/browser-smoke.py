@@ -1899,6 +1899,10 @@ def main():
             const kpiValue = style(".kpi-value");
             const main = pick(".main");
             const mainStyle = main ? getComputedStyle(main) : null;
+            const mainContent = pick(".main-content");
+            const mainContentStyle = mainContent
+              ? getComputedStyle(mainContent)
+              : null;
             const workspace = pick(".workspace");
             const topbarInner = pick(".topbar-inner");
             const topbarInnerStyle = topbarInner
@@ -1949,10 +1953,12 @@ def main():
               topbarPaddingLeft: topbarInnerStyle?.paddingLeft ?? null,
               topbarPaddingRight: topbarInnerStyle?.paddingRight ?? null,
               main: rect(main),
+              mainContent: rect(mainContent),
               workspace: rect(workspace),
-              mainPaddingLeft: mainStyle?.paddingLeft ?? null,
-              mainPaddingRight: mainStyle?.paddingRight ?? null,
-              mainPaddingTop: mainStyle?.paddingTop ?? null,
+              mainOverflowY: mainStyle?.overflowY ?? null,
+              mainContentPaddingLeft: mainContentStyle?.paddingLeft ?? null,
+              mainContentPaddingRight: mainContentStyle?.paddingRight ?? null,
+              mainContentPaddingTop: mainContentStyle?.paddingTop ?? null,
               sidebar: rect(pick(".sidebar")),
               stripDataCount: strip?.dataset.count ?? null,
               stripLayout: strip?.dataset.layout ?? null,
@@ -2002,8 +2008,12 @@ def main():
             and abs(density["main"]["left"] - density["workspace"]["left"]) <= 1
             and abs(density["main"]["right"] - density["workspace"]["right"]) <= 1
             and abs(density["main"]["width"] - density["workspace"]["width"]) <= 1
-            and close_px(density["mainPaddingLeft"], 26 * scale, 0.1)
-            and close_px(density["mainPaddingTop"], 26 * scale, 0.1)
+            and density["mainOverflowY"] == "auto"
+            and density["mainContent"] is not None
+            and abs(density["mainContent"]["left"] - density["workspace"]["left"]) <= 1
+            and abs(density["mainContent"]["right"] - density["workspace"]["right"]) <= 1
+            and close_px(density["mainContentPaddingLeft"], 26 * scale, 0.1)
+            and close_px(density["mainContentPaddingTop"], 26 * scale, 0.1)
             and close_px(density["kpiMinHeight"], 104 * scale, 0.1)
             and density["stripDataCount"] == "5"
             and density["stripLayout"] == "5"
@@ -2118,6 +2128,7 @@ def main():
             };
             const workspace = doc.querySelector(".workspace");
             const main = doc.querySelector(".main");
+            const mainContent = doc.querySelector(".main-content");
             const topbar = doc.querySelector(".topbar");
             const topbarInner = doc.querySelector(".topbar-inner");
             const sidebar = doc.querySelector(".sidebar");
@@ -2136,6 +2147,7 @@ def main():
               doc.querySelectorAll('.kpi-strip[data-count="5"] > .kpi')
             );
             const mainRect = main.getBoundingClientRect();
+            const mainContentRect = mainContent.getBoundingClientRect();
             const workspaceRect = workspace.getBoundingClientRect();
             const result = {
               innerWidth: win.innerWidth,
@@ -2163,10 +2175,12 @@ def main():
               sidebar: rectOf(sidebar),
               workspace: rectOf(workspace),
               mainRect: rectOf(main),
-              mainPaddingLeft: styleOf(".main")?.paddingLeft ?? null,
-              mainPaddingRight: styleOf(".main")?.paddingRight ?? null,
+              mainContentRect: rectOf(mainContent),
+              mainOverflowY: styleOf(".main")?.overflowY ?? null,
+              mainContentPaddingLeft: styleOf(".main-content")?.paddingLeft ?? null,
+              mainContentPaddingRight: styleOf(".main-content")?.paddingRight ?? null,
               ratio: workspaceRect.width > 0
-                ? mainRect.width / workspaceRect.width
+                ? mainContentRect.width / workspaceRect.width
                 : 0,
               overflow: Math.max(
                 doc.documentElement.scrollWidth,
@@ -2206,17 +2220,21 @@ def main():
             and abs(wide_state["sidebar"]["width"] - 252) <= 0.5
             and wide_state["workspace"] is not None
             and wide_state["mainRect"] is not None
-            and close_px(wide_state["mainRect"]["width"], 1584.6, 1.0)
+            and abs(wide_state["mainRect"]["left"] - wide_state["workspace"]["left"]) <= 1
+            and abs(wide_state["mainRect"]["right"] - wide_state["workspace"]["right"]) <= 1
+            and wide_state["mainOverflowY"] == "auto"
+            and wide_state["mainContentRect"] is not None
+            and close_px(wide_state["mainContentRect"]["width"], 1584.6, 1.0)
             and abs(wide_state["ratio"] - 0.95) <= 0.01
             and (
                 abs(
-                    (wide_state["mainRect"]["left"] - wide_state["workspace"]["left"])
-                    - (wide_state["workspace"]["right"] - wide_state["mainRect"]["right"])
+                    (wide_state["mainContentRect"]["left"] - wide_state["workspace"]["left"])
+                    - (wide_state["workspace"]["right"] - wide_state["mainContentRect"]["right"])
                 )
                 <= 1.5
             )
-            and wide_state["mainRect"]["left"] > wide_state["workspace"]["left"] + 1
-            and wide_state["mainRect"]["right"] < wide_state["workspace"]["right"] - 1
+            and wide_state["mainContentRect"]["left"] > wide_state["workspace"]["left"] + 1
+            and wide_state["mainContentRect"]["right"] < wide_state["workspace"]["right"] - 1
             and not wide_state["overflow"]
             and wide_state["stripLayout"] == "5"
             and len(wide_boxes) == 5
@@ -2250,16 +2268,16 @@ def main():
             topbar_aligned(density)
             and close_px(density["topbarPaddingLeft"], 26 * scale, 0.1)
             and close_px(density["topbarPaddingRight"], 26 * scale, 0.1)
-            and close_px(density["mainPaddingLeft"], 26 * scale, 0.1)
-            and close_px(density["mainPaddingRight"], 26 * scale, 0.1)
+            and close_px(density["mainContentPaddingLeft"], 26 * scale, 0.1)
+            and close_px(density["mainContentPaddingRight"], 26 * scale, 0.1)
             and topbar_aligned(wide_state)
             and close_px(wide_state["topbarPaddingLeft"], 26 * wide_scale, 0.1)
             and close_px(wide_state["topbarPaddingRight"], 26 * wide_scale, 0.1)
-            and close_px(wide_state["mainPaddingLeft"], 26 * wide_scale, 0.1)
-            and close_px(wide_state["mainPaddingRight"], 26 * wide_scale, 0.1)
+            and close_px(wide_state["mainContentPaddingLeft"], 26 * wide_scale, 0.1)
+            and close_px(wide_state["mainContentPaddingRight"], 26 * wide_scale, 0.1)
             and abs(
-                (wide_state["mainRect"]["left"] - wide_state["workspace"]["left"])
-                - (wide_state["workspace"]["right"] - wide_state["mainRect"]["right"])
+                (wide_state["mainContentRect"]["left"] - wide_state["workspace"]["left"])
+                - (wide_state["workspace"]["right"] - wide_state["mainContentRect"]["right"])
             )
             <= 1.5
         )
@@ -2271,25 +2289,29 @@ def main():
                         "density1440": {
                             "topbarInner": density["topbarInner"],
                             "main": density["main"],
+                            "mainContent": density["mainContent"],
                             "workspace": density["workspace"],
                             "topbarPaddingLeft": density["topbarPaddingLeft"],
                             "topbarPaddingRight": density["topbarPaddingRight"],
-                            "mainPaddingLeft": density["mainPaddingLeft"],
-                            "mainPaddingRight": density["mainPaddingRight"],
+                            "mainContentPaddingLeft": density["mainContentPaddingLeft"],
+                            "mainContentPaddingRight": density["mainContentPaddingRight"],
                         },
                         "wide1920": {
                             "topbarInner": wide_state["topbarInner"],
                             "workspace": wide_state["workspace"],
                             "mainRect": wide_state["mainRect"],
+                            "mainContentRect": wide_state["mainContentRect"],
                             "topbarPaddingLeft": wide_state[
                                 "topbarPaddingLeft"
                             ],
                             "topbarPaddingRight": wide_state[
                                 "topbarPaddingRight"
                             ],
-                            "mainPaddingLeft": wide_state["mainPaddingLeft"],
-                            "mainPaddingRight": wide_state[
-                                "mainPaddingRight"
+                            "mainContentPaddingLeft": wide_state[
+                                "mainContentPaddingLeft"
+                            ],
+                            "mainContentPaddingRight": wide_state[
+                                "mainContentPaddingRight"
                             ],
                         },
                     },
@@ -5393,6 +5415,7 @@ def main():
                 const topbar = doc.querySelector(".topbar");
                 const sidebar = doc.querySelector(".sidebar");
                 const main = doc.querySelector(".main");
+                const mainContent = doc.querySelector(".main-content");
                 const workbench = doc.querySelector(".home-grid, .workbench-grid");
                 const result = {
                   requestedWidth: arguments[0],
@@ -5414,10 +5437,13 @@ def main():
                   sidebarWidth: sidebar
                     ? sidebar.getBoundingClientRect().width
                     : null,
-                  mainPaddingLeft: main
-                    ? parseFloat(win.getComputedStyle(main).paddingLeft)
+                  mainPaddingLeft: mainContent
+                    ? parseFloat(win.getComputedStyle(mainContent).paddingLeft)
                     : null,
-                  mainWidth: main
+                  mainWidth: mainContent
+                    ? mainContent.getBoundingClientRect().width
+                    : null,
+                  mainFullWidth: main
                     ? main.getBoundingClientRect().width
                     : null,
                   workbenchColumns: workbench
@@ -5490,6 +5516,8 @@ def main():
                 <= 0.5
                 and state["mainWidth"] is not None
                 and abs(state["mainWidth"] - expected_main_width) <= 2.0
+                and state["mainFullWidth"] is not None
+                and abs(state["mainFullWidth"] - expected_workspace) <= 2.0
                 and state["workbenchColumns"] == expected_columns
             )
         if not resolution_scale_ok:

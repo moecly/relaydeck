@@ -723,6 +723,7 @@ export default function App() {
         </header>
 
         <main className="main" id="main-content" ref={mainRef} tabIndex={-1}>
+          <div className="main-content">
           <div className="notice-stack">
             {notice?.kind === "error" && (
               <Banner
@@ -901,6 +902,7 @@ export default function App() {
               )}
             </>
           )}
+          </div>
         </main>
       </div>
 
