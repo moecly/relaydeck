@@ -135,6 +135,19 @@ class Marionette:
             timeout,
         )
 
+    def wait_animations(self, selector: str, timeout: float = 5.0):
+        return self.wait_script(
+            """
+            const element = document.querySelector(arguments[0]);
+            if (!element) return false;
+            return element
+              .getAnimations()
+              .every((animation) => animation.playState === "finished");
+            """,
+            [selector],
+            timeout=timeout,
+        )
+
     def click_text(self, text: str, exact: bool = False):
         return self.wait_script(
             """
@@ -364,28 +377,43 @@ def check_reduced_motion_css(web_dist: str) -> bool:
     if depth != 0:
         return False
     section = compact[match.end() : index - 1]
+    reduced_section = compact[index:]
+
+    def motion_rules_ok(block: str) -> bool:
+        return (
+            ".motion-view-in" in block
+            and ".motion-dialog" in block
+            and ".motion-pop-in" in block
+            and ".language-toggle" in block
+            and ".appearance-trigger" in block
+            and ".switch-thumb" in block
+            and ".select-chevron" in block
+            and (".live-dot:after" in block or ".live-dot::after" in block)
+            and (
+                ".dialog[open]:backdrop" in block
+                or ".dialog[open]::backdrop" in block
+            )
+            and (
+                "[data-motion=value-flash]" in block
+                or '[data-motion="value-flash"]' in block
+            )
+            and "animation:none!important" in block
+            and "transform:none!important" in block
+            and "transition:none!important" in block
+            and "transition-property:background-color,border-color,color,opacity!important"
+            in block
+            and (".12s" in block or "120ms" in block)
+        )
+
     return (
         "0.01ms" not in compact
         and re.search(r"transition:all\b", compact) is None
-        and ".motion-view-in" in section
-        and ".motion-dialog" in section
-        and ".motion-pop-in" in section
-        and ".theme-toggle" in section
-        and ".appearance-toggle" in section
-        and ".switch-thumb" in section
-        and ".select-chevron" in section
-        and (".live-dot:after" in section or ".live-dot::after" in section)
-        and (
-            ".dialog[open]:backdrop" in section
-            or ".dialog[open]::backdrop" in section
-        )
-        and ("[data-motion=value-flash]" in section or '[data-motion="value-flash"]' in section)
-        and "animation:none!important" in section
-        and "transform:none!important" in section
-        and "transition:none!important" in section
-        and "transition-property:background-color,border-color,color,opacity!important"
-        in section
-        and (".12s" in section or "120ms" in section)
+        and "data-motion-mode=full" in section
+        and "data-motion-mode=reduced" in reduced_section
+        and motion_rules_ok(section)
+        and motion_rules_ok(reduced_section)
+        and ".theme-toggle" not in compact
+        and ".appearance-toggle" not in compact
     )
 
 
@@ -462,9 +490,53 @@ def check_scale_static(web_dist: str) -> bool:
         and re.search(r"(?:min-width:10140px|width>=10140px)", compact) is not None
         and re.search(r"(?:min-height:5360px|height>=5360px)", compact) is not None
         and "--ui-scale:5.333" in compact
+        and "--text-md:calc(17px*var(--ui-scale))" in compact
+        and "--control-md:calc(40px*var(--ui-scale))" in compact
+        and "--row-default:calc(58px*var(--ui-scale))" in compact
+        and "--header-height:calc(57px*var(--ui-scale))" in compact
+        and "--nav-row:calc(38px*var(--ui-scale))" in compact
+        and "--sidebar:calc(252px*var(--ui-scale))" in compact
+        and "--sidebar-narrow:calc(216px*var(--ui-scale))" in compact
+        and "--page-pad:calc(26px*var(--ui-scale))" in compact
+        and "--panel-pad:calc(17px*var(--ui-scale))" in compact
+        and "--kpi-min-height:calc(104px*var(--ui-scale))" in compact
+        and "data-density=compact" in compact
+        and re.search(r'\[data-contrast=(?:high|"high")\]', compact) is not None
+        and re.search(
+            r'\[data-contrast=(?:standard|"standard")\]', compact
+        )
+        is not None
+        and re.search(
+            r'\[data-motion-mode=(?:full|"full")\]', compact
+        )
+        is not None
+        and re.search(
+            r'\[data-motion-mode=(?:reduced|"reduced")\]', compact
+        )
+        is not None
         and "--content-max:max(" in compact
         and "calc(1440px*var(--ui-scale))" in compact
-        and "calc(85vw-var(--sidebar)*" in compact
+        and re.search(
+            r"--content-max:max\(calc\(1440px\*var\(--ui-scale\)\),95%\)",
+            compact,
+        )
+        is not None
+        and "85vw" not in compact
+        and "calc(520px*var(--ui-scale))" in compact
+        and "calc(620px*var(--ui-scale))" in compact
+        and "calc(760px*var(--ui-scale))" in compact
+        and "max-height:85dvh" in compact
+        and "max-height:90dvh" in compact
+        and "calc(360px*var(--ui-scale))" in compact
+        and "calc(320px*var(--ui-scale))" in compact
+        and "calc(344px*var(--ui-scale))" in compact
+        and "calc(430px*var(--ui-scale))" in compact
+        and "calc(38px*var(--ui-scale))" in compact
+        and ".theme-toggle" not in compact
+        and ".appearance-toggle" not in compact
+        and ".palette-toggle" not in compact
+        and ".contrast-toggle" not in compact
+        and ".appearance-row" not in compact
         and re.search(
             r"(?:min-aspect-ratio:21/9|aspect-ratio>=21/9)", compact
         )
@@ -653,6 +725,7 @@ class FakeController:
         self.secret = "browser-smoke-secret"
         self.mode = "rule"
         self.selection = "node-a"
+        self.extra_groups = False
         self.delay_requests = []
         self.group_delay_requests = []
         self.connections = [
@@ -710,40 +783,45 @@ class FakeController:
                 if path == "/configs":
                     return self.send_json(200, {"mode": controller.mode})
                 if path == "/proxies":
-                    return self.send_json(
-                        200,
-                        {
-                            "proxies": {
-                                "Proxy": {
-                                    "name": "Proxy",
-                                    "type": "Selector",
-                                    "now": controller.selection,
-                                    "all": ["node-a", "node-b", "dead"],
-                                },
-                                "node-a": {
-                                    "name": "node-a",
-                                    "type": "Shadowsocks",
-                                    "history": [{"time": "", "delay": 42}],
-                                },
-                                "node-b": {
-                                    "name": "node-b",
-                                    "type": "Shadowsocks",
-                                    "history": [{"time": "", "delay": 88}],
-                                },
-                                "dead": {
-                                    "name": "dead",
-                                    "type": "Shadowsocks",
-                                    "history": [],
-                                },
-                                "GLOBAL": {
-                                    "name": "GLOBAL",
-                                    "type": "Selector",
-                                    "now": "Proxy",
-                                    "all": ["Proxy", "DIRECT"],
-                                },
-                            }
+                    proxies = {
+                        "Proxy": {
+                            "name": "Proxy",
+                            "type": "Selector",
+                            "now": controller.selection,
+                            "all": ["node-a", "node-b", "dead"],
                         },
-                    )
+                        "node-a": {
+                            "name": "node-a",
+                            "type": "Shadowsocks",
+                            "history": [{"time": "", "delay": 42}],
+                        },
+                        "node-b": {
+                            "name": "node-b",
+                            "type": "Shadowsocks",
+                            "history": [{"time": "", "delay": 88}],
+                        },
+                        "dead": {
+                            "name": "dead",
+                            "type": "Shadowsocks",
+                            "history": [],
+                        },
+                        "GLOBAL": {
+                            "name": "GLOBAL",
+                            "type": "Selector",
+                            "now": "Proxy",
+                            "all": ["Proxy", "DIRECT"],
+                        },
+                    }
+                    if controller.extra_groups:
+                        for index in range(2, 10):
+                            name = f"Group-{index:02d}"
+                            proxies[name] = {
+                                "name": name,
+                                "type": "Selector",
+                                "now": "node-a",
+                                "all": ["node-a", "node-b"],
+                            }
+                    return self.send_json(200, {"proxies": proxies})
                 if path == "/connections":
                     return self.send_json(
                         200,
@@ -1091,6 +1169,127 @@ def main():
                 is True,
             )
         )
+        login_popover_before = marionette.script(
+            """
+            const trigger = document.querySelector(".login-theme .appearance-trigger");
+            if (!trigger) return null;
+            const described = (trigger.getAttribute("aria-describedby") || "")
+              .split(" ")
+              .filter(Boolean)
+              .map((id) => document.getElementById(id)?.textContent || "")
+              .join(" ");
+            const value = {
+              hasPopup: trigger.getAttribute("aria-haspopup"),
+              expanded: trigger.getAttribute("aria-expanded"),
+              hasControls: Boolean(trigger.getAttribute("aria-controls")),
+              label: trigger.getAttribute("aria-label"),
+              described,
+            };
+            trigger.click();
+            return value;
+            """
+        )
+        marionette.wait_script(
+            """
+            return Boolean(
+              document.querySelector('.appearance-popover[role="dialog"]')
+            );
+            """,
+            timeout=5,
+        )
+        marionette.wait_animations(".appearance-popover")
+        login_popover_open = marionette.script(
+            """
+            const trigger = document.querySelector(".login-theme .appearance-trigger");
+            const popover = document.querySelector(
+              '.appearance-popover[role="dialog"]'
+            );
+            if (!trigger || !popover) return null;
+            const rect = popover.getBoundingClientRect();
+            const overflow = Array.from(popover.querySelectorAll(".segmented")).some(
+              (group) => group.scrollWidth > group.clientWidth + 1
+            );
+            return {
+              expanded: trigger.getAttribute("aria-expanded"),
+              controlsMatch: trigger.getAttribute("aria-controls") === popover.id,
+              fields: Array.from(popover.querySelectorAll("[data-setting]")).map(
+                (element) => element.getAttribute("data-setting")
+              ),
+              fieldLabels: Array.from(
+                popover.querySelectorAll(".appearance-field-label")
+              ).map((element) => element.textContent.trim()),
+              reset: Boolean(
+                popover.querySelector('[data-action="appearance-reset"]')
+              ),
+              inViewport:
+                rect.left >= -1 &&
+                rect.top >= -1 &&
+                rect.right <= window.innerWidth + 1 &&
+                rect.bottom <= window.innerHeight + 1,
+              overflow,
+              highlighted:
+                getComputedStyle(trigger).backgroundColor !== "rgba(0, 0, 0, 0)",
+            };
+            """
+        )
+        marionette.script(
+            """
+            document.activeElement?.dispatchEvent(
+              new KeyboardEvent("keydown", {
+                key: "Escape",
+                bubbles: true,
+                cancelable: true,
+              })
+            );
+            return true;
+            """
+        )
+        login_popover_closed = marionette.wait_script(
+            """
+            const trigger = document.querySelector(".login-theme .appearance-trigger");
+            return !document.querySelector(".appearance-popover") &&
+              Boolean(trigger) &&
+              trigger.getAttribute("aria-expanded") === "false" &&
+              document.activeElement === trigger;
+            """,
+            timeout=5,
+        )
+        checks.append(
+            (
+                "appearance-popover-english",
+                login_popover_before is not None
+                and login_popover_before["hasPopup"] == "dialog"
+                and login_popover_before["expanded"] == "false"
+                and login_popover_before["hasControls"]
+                and login_popover_before["label"] == "Appearance"
+                and "Theme:" in login_popover_before["described"]
+                and login_popover_open is not None
+                and login_popover_open["expanded"] == "true"
+                and login_popover_open["controlsMatch"]
+                and login_popover_open["fields"]
+                == ["theme", "density", "contrast", "palette", "motion"]
+                and login_popover_open["fieldLabels"]
+                == ["Theme", "Density", "Contrast", "Palette", "Motion"]
+                and login_popover_open["reset"]
+                and login_popover_open["inViewport"]
+                and not login_popover_open["overflow"]
+                and login_popover_open["highlighted"]
+                and login_popover_closed is True,
+            )
+        )
+        if not checks[-1][1]:
+            print(
+                "appearance popover english debug: "
+                + json.dumps(
+                    {
+                        "before": login_popover_before,
+                        "open": login_popover_open,
+                        "closed": login_popover_closed,
+                    },
+                    ensure_ascii=False,
+                ),
+                file=sys.stderr,
+            )
         marionette.script(
             "document.querySelector('.language-toggle').click();"
         )
@@ -1105,77 +1304,223 @@ def main():
                 is True,
             )
         )
+        marionette.script(
+            'document.querySelector(".login-theme .appearance-trigger").click();'
+        )
+        marionette.wait_script(
+            'return Boolean(document.querySelector(".appearance-popover"));',
+            timeout=5,
+        )
         login_appearance = marionette.script(
             """
-            const palette = document.querySelector(".palette-toggle");
-            const contrast = document.querySelector(".contrast-toggle");
-            const visible = (element) => {
-              if (!element) return false;
-              const rect = element.getBoundingClientRect();
-              return rect.width > 0 && rect.height > 0;
+            const popover = document.querySelector(".appearance-popover");
+            if (!popover) return null;
+            return {
+              labels: Array.from(
+                popover.querySelectorAll(".appearance-field-label")
+              ).map((element) => element.textContent.trim()),
+              settings: Array.from(popover.querySelectorAll("[data-setting]")).map(
+                (element) => element.getAttribute("data-setting")
+              ),
+              resetLabel:
+                popover
+                  .querySelector('[data-action="appearance-reset"]')
+                  ?.textContent.trim() ?? null,
             };
-            return Boolean(palette && contrast) &&
-              visible(palette) && visible(contrast) &&
-              palette.getAttribute("aria-pressed") === "false" &&
-              contrast.getAttribute("aria-pressed") === "false" &&
-              (palette.getAttribute("aria-label") || "").trim().length > 0 &&
-              (contrast.getAttribute("aria-label") || "").trim().length > 0;
             """
         )
         marionette.script(
             """
-            document.querySelector(".palette-toggle").click();
-            document.querySelector(".contrast-toggle").click();
+            const popover = document.querySelector(".appearance-popover");
+            popover
+              .querySelector('[data-setting="palette"] [data-value="colorblind"]')
+              .click();
+            popover
+              .querySelector('[data-setting="contrast"] [data-value="high"]')
+              .click();
             """
         )
         time.sleep(0.15)
         login_appearance_on = marionette.script(
             """
+            const pressed = (setting, value) =>
+              document
+                .querySelector(
+                  `.appearance-popover [data-setting="${setting}"] [data-value="${value}"]`
+                )
+                ?.getAttribute("aria-pressed");
             return {
               paletteAttr: document.documentElement.getAttribute("data-palette"),
               contrastAttr: document.documentElement.getAttribute("data-contrast"),
               paletteStored: localStorage.getItem("relaydeck.palette"),
               contrastStored: localStorage.getItem("relaydeck.contrast"),
-              palettePressed: document.querySelector(".palette-toggle")?.getAttribute("aria-pressed"),
-              contrastPressed: document.querySelector(".contrast-toggle")?.getAttribute("aria-pressed"),
+              palettePressed: pressed("palette", "colorblind"),
+              contrastPressed: pressed("contrast", "high"),
+              paletteDefaultPressed: pressed("palette", "default"),
+              contrastSystemPressed: pressed("contrast", "system"),
             };
             """
         )
         marionette.script(
             """
-            document.querySelector(".palette-toggle").click();
-            document.querySelector(".contrast-toggle").click();
+            const popover = document.querySelector(".appearance-popover");
+            popover
+              .querySelector('[data-setting="palette"] [data-value="default"]')
+              .click();
+            popover
+              .querySelector('[data-setting="contrast"] [data-value="system"]')
+              .click();
             """
         )
         time.sleep(0.15)
         login_appearance_off = marionette.script(
             """
+            const pressed = (setting, value) =>
+              document
+                .querySelector(
+                  `.appearance-popover [data-setting="${setting}"] [data-value="${value}"]`
+                )
+                ?.getAttribute("aria-pressed");
             return {
               paletteAttr: document.documentElement.getAttribute("data-palette"),
               contrastAttr: document.documentElement.getAttribute("data-contrast"),
               paletteStored: localStorage.getItem("relaydeck.palette"),
               contrastStored: localStorage.getItem("relaydeck.contrast"),
-              palettePressed: document.querySelector(".palette-toggle")?.getAttribute("aria-pressed"),
-              contrastPressed: document.querySelector(".contrast-toggle")?.getAttribute("aria-pressed"),
+              palettePressed: pressed("palette", "colorblind"),
+              contrastPressed: pressed("contrast", "high"),
+              paletteDefaultPressed: pressed("palette", "default"),
+              contrastSystemPressed: pressed("contrast", "system"),
             };
             """
         )
         checks.append(
             (
                 "login-appearance-controls",
-                login_appearance is True
+                login_appearance is not None
+                and login_appearance["labels"]
+                == ["主题", "密度", "对比度", "色板", "动效"]
+                and login_appearance["settings"]
+                == ["theme", "density", "contrast", "palette", "motion"]
+                and login_appearance["resetLabel"] == "重置"
                 and login_appearance_on["paletteAttr"] == "colorblind"
-                and login_appearance_on["contrastAttr"] == "more"
+                and login_appearance_on["contrastAttr"] == "high"
                 and login_appearance_on["paletteStored"] == "colorblind"
-                and login_appearance_on["contrastStored"] == "more"
+                and login_appearance_on["contrastStored"] == "high"
                 and login_appearance_on["palettePressed"] == "true"
                 and login_appearance_on["contrastPressed"] == "true"
+                and login_appearance_on["paletteDefaultPressed"] == "false"
+                and login_appearance_on["contrastSystemPressed"] == "false"
                 and login_appearance_off["paletteAttr"] is None
                 and login_appearance_off["contrastAttr"] is None
                 and login_appearance_off["paletteStored"] == "default"
-                and login_appearance_off["contrastStored"] == "default"
+                and login_appearance_off["contrastStored"] == "system"
                 and login_appearance_off["palettePressed"] == "false"
-                and login_appearance_off["contrastPressed"] == "false",
+                and login_appearance_off["contrastPressed"] == "false"
+                and login_appearance_off["paletteDefaultPressed"] == "true"
+                and login_appearance_off["contrastSystemPressed"] == "true",
+            )
+        )
+        marionette.script(
+            """
+            const popover = document.querySelector(".appearance-popover");
+            popover
+              .querySelector('[data-setting="theme"] [data-value="dark"]')
+              .click();
+            popover
+              .querySelector('[data-setting="density"] [data-value="compact"]')
+              .click();
+            popover
+              .querySelector('[data-setting="motion"] [data-value="reduced"]')
+              .click();
+            """
+        )
+        time.sleep(0.15)
+        login_appearance_dirty = marionette.script(
+            """
+            return {
+              themeAttr: document.documentElement.getAttribute("data-theme"),
+              densityAttr: document.documentElement.getAttribute("data-density"),
+              motionAttr: document.documentElement.getAttribute("data-motion-mode"),
+              themeStored: localStorage.getItem("relaydeck.theme"),
+              densityStored: localStorage.getItem("relaydeck.density"),
+              motionStored: localStorage.getItem("relaydeck.motion"),
+            };
+            """
+        )
+        marionette.script(
+            """
+            document
+              .querySelector('.appearance-popover [data-action="appearance-reset"]')
+              .click();
+            """
+        )
+        time.sleep(0.15)
+        login_appearance_reset = marionette.script(
+            """
+            const pressed = (setting, value) =>
+              document
+                .querySelector(
+                  `.appearance-popover [data-setting="${setting}"] [data-value="${value}"]`
+                )
+                ?.getAttribute("aria-pressed");
+            return {
+              themeAttr: document.documentElement.getAttribute("data-theme"),
+              densityAttr: document.documentElement.getAttribute("data-density"),
+              contrastAttr: document.documentElement.getAttribute("data-contrast"),
+              paletteAttr: document.documentElement.getAttribute("data-palette"),
+              motionAttr: document.documentElement.getAttribute("data-motion-mode"),
+              themeStored: localStorage.getItem("relaydeck.theme"),
+              densityStored: localStorage.getItem("relaydeck.density"),
+              contrastStored: localStorage.getItem("relaydeck.contrast"),
+              paletteStored: localStorage.getItem("relaydeck.palette"),
+              motionStored: localStorage.getItem("relaydeck.motion"),
+              themeSystemPressed: pressed("theme", "system"),
+              densityWorkbenchPressed: pressed("density", "workbench"),
+              contrastSystemPressed: pressed("contrast", "system"),
+              paletteDefaultPressed: pressed("palette", "default"),
+              motionSystemPressed: pressed("motion", "system"),
+            };
+            """
+        )
+        marionette.script(
+            """
+            document.activeElement?.dispatchEvent(
+              new KeyboardEvent("keydown", {
+                key: "Escape",
+                bubbles: true,
+                cancelable: true,
+              })
+            );
+            return true;
+            """
+        )
+        marionette.wait_script(
+            'return !document.querySelector(".appearance-popover");', timeout=5
+        )
+        checks.append(
+            (
+                "appearance-popover-reset",
+                login_appearance_dirty["themeAttr"] == "dark"
+                and login_appearance_dirty["densityAttr"] == "compact"
+                and login_appearance_dirty["motionAttr"] == "reduced"
+                and login_appearance_dirty["themeStored"] == "dark"
+                and login_appearance_dirty["densityStored"] == "compact"
+                and login_appearance_dirty["motionStored"] == "reduced"
+                and login_appearance_reset["themeAttr"] is None
+                and login_appearance_reset["densityAttr"] is None
+                and login_appearance_reset["contrastAttr"] is None
+                and login_appearance_reset["paletteAttr"] is None
+                and login_appearance_reset["motionAttr"] is None
+                and login_appearance_reset["themeStored"] == "system"
+                and login_appearance_reset["densityStored"] == "workbench"
+                and login_appearance_reset["contrastStored"] == "system"
+                and login_appearance_reset["paletteStored"] == "default"
+                and login_appearance_reset["motionStored"] == "system"
+                and login_appearance_reset["themeSystemPressed"] == "true"
+                and login_appearance_reset["densityWorkbenchPressed"] == "true"
+                and login_appearance_reset["contrastSystemPressed"] == "true"
+                and login_appearance_reset["paletteDefaultPressed"] == "true"
+                and login_appearance_reset["motionSystemPressed"] == "true",
             )
         )
         marionette.set_value("#login-password", "short")
@@ -1233,13 +1578,101 @@ def main():
                 "sidebar-appearance-moved",
                 marionette.script(
                     """
-                    return document.querySelector(".sidebar .palette-toggle") === null &&
-                      document.querySelector(".sidebar .contrast-toggle") === null &&
-                      document.querySelector(".sidebar .language-toggle") !== null &&
-                      document.querySelector(".sidebar .theme-toggle") !== null;
+                    const sidebar = document.querySelector(".sidebar");
+                    const topbar = document.querySelector(".topbar");
+                    const refresh = topbar?.querySelector(
+                      '.icon-btn[aria-label="刷新"]'
+                    );
+                    const appearance = topbar?.querySelector(".appearance-trigger");
+                    const updated = topbar?.querySelector(".topbar-updated");
+                    if (!sidebar || !topbar || !refresh || !appearance || !updated) {
+                      return false;
+                    }
+                    const described = (appearance.getAttribute("aria-describedby") || "")
+                      .split(" ")
+                      .filter(Boolean)
+                      .map((id) => document.getElementById(id)?.textContent || "")
+                      .join(" ");
+                    const refreshRect = refresh.getBoundingClientRect();
+                    const appearanceRect = appearance.getBoundingClientRect();
+                    return sidebar.querySelector(".language-toggle") !== null &&
+                      sidebar.querySelector(".appearance-trigger") === null &&
+                      sidebar.querySelector(".theme-toggle") === null &&
+                      sidebar.querySelector(".palette-toggle") === null &&
+                      sidebar.querySelector(".contrast-toggle") === null &&
+                      (updated.textContent || "").includes("更新于") &&
+                      refresh.getAttribute("aria-label") === "刷新" &&
+                      appearance.getAttribute("aria-label") === "外观" &&
+                      appearance.getAttribute("aria-haspopup") === "dialog" &&
+                      appearance.getAttribute("aria-expanded") === "false" &&
+                      Boolean(appearance.getAttribute("aria-controls")) &&
+                      described.includes("主题") &&
+                      described.includes("动效") &&
+                      Boolean(refresh.getAttribute("aria-describedby")) &&
+                      Math.abs(refreshRect.width - appearanceRect.width) <= 1 &&
+                      Math.abs(refreshRect.height - appearanceRect.height) <= 1;
                     """
                 )
                 is True,
+            )
+        )
+        marionette.script(
+            """
+            const refresh = document.querySelector(
+              '.topbar-actions .icon-btn[aria-label="刷新"]'
+            );
+            if (!refresh) return false;
+            refresh.focus();
+            return true;
+            """
+        )
+        topbar_tooltip = marionette.wait_script(
+            """
+            const tip = document.querySelector(".icon-tooltip");
+            if (!tip) return null;
+            const rect = tip.getBoundingClientRect();
+            const style = getComputedStyle(tip);
+            return {
+              text: tip.textContent || "",
+              visible:
+                style.visibility === "visible" &&
+                rect.width > 0 &&
+                rect.height > 0,
+              role: tip.getAttribute("role"),
+              inViewport:
+                rect.left >= -1 &&
+                rect.top >= -1 &&
+                rect.right <= window.innerWidth + 1 &&
+                rect.bottom <= window.innerHeight + 1,
+            };
+            """,
+            timeout=5,
+        )
+        marionette.script(
+            """
+            document.activeElement?.dispatchEvent(
+              new KeyboardEvent("keydown", {
+                key: "Escape",
+                bubbles: true,
+                cancelable: true,
+              })
+            );
+            return true;
+            """
+        )
+        topbar_tooltip_closed = marionette.wait_script(
+            'return !document.querySelector(".icon-tooltip");', timeout=5
+        )
+        marionette.script("document.activeElement?.blur();")
+        checks.append(
+            (
+                "topbar-icon-tooltip",
+                topbar_tooltip is not None
+                and topbar_tooltip["visible"]
+                and topbar_tooltip["role"] == "tooltip"
+                and "刷新 daemon 状态" in topbar_tooltip["text"]
+                and topbar_tooltip["inViewport"]
+                and topbar_tooltip_closed is True,
             )
         )
         overview_ready = marionette.wait_script(
@@ -1259,15 +1692,32 @@ def main():
             const systemProxy = document.querySelector('[data-control="system-proxy"]');
             const tun = document.querySelector('[data-control="tun"]');
             const text = document.body.innerText;
+            const scale = parseFloat(
+              getComputedStyle(document.documentElement)
+                .getPropertyValue("--ui-scale")
+                .trim()
+            );
+            const openRuntime = Array.from(
+              document.querySelectorAll(".page-header .btn-secondary")
+            ).find((button) => button.textContent.trim() === "打开运行页");
+            const trafficLabel = document.querySelector(".traffic-metric-label");
             return {
+              scale,
               systemChecked: systemProxy?.querySelector("input[role='switch']")?.checked,
               tunChecked: tun?.querySelector("input[role='switch']")?.checked,
               systemText: systemProxy?.innerText ?? "",
               tunText: tun?.innerText ?? "",
               hasModes: Boolean(document.querySelector('.segmented[aria-label="代理模式"]')),
               hasGroupPicker: Boolean(document.getElementById("home-proxy-group")),
+              hasOpenRuntime:
+                Boolean(openRuntime) &&
+                openRuntime.getClientRects().length > 0 &&
+                openRuntime.classList.contains("btn-secondary"),
               hasTrafficCard: text.includes("Traffic Stats"),
               trafficOffline: text.includes("启动内核后显示实时流量。"),
+              trafficLabelFontSize: trafficLabel
+                ? getComputedStyle(trafficLabel).fontSize
+                : null,
               hasProfileCard: text.includes("当前配置"),
               kpiOff: text.includes("系统代理 关") && text.includes("TUN 关"),
               hasLifecycle: text.includes("核心生命周期"),
@@ -1287,8 +1737,14 @@ def main():
             and "待清理" not in overview_daily_state["tunText"]
             and overview_daily_state["hasModes"]
             and overview_daily_state["hasGroupPicker"]
+            and overview_daily_state["hasOpenRuntime"]
             and overview_daily_state["hasTrafficCard"]
             and overview_daily_state["trafficOffline"]
+            and close_px(
+                overview_daily_state["trafficLabelFontSize"],
+                14 * overview_daily_state["scale"],
+                0.05,
+            )
             and overview_daily_state["hasProfileCard"]
             and overview_daily_state["kpiOff"]
             and not overview_daily_state["hasLifecycle"]
@@ -1443,6 +1899,7 @@ def main():
             const kpiValue = style(".kpi-value");
             const main = pick(".main");
             const mainStyle = main ? getComputedStyle(main) : null;
+            const workspace = pick(".workspace");
             const topbarInner = pick(".topbar-inner");
             const topbarInnerStyle = topbarInner
               ? getComputedStyle(topbarInner)
@@ -1490,12 +1947,15 @@ def main():
               topbar: rect(pick(".topbar")),
               topbarInner: rect(topbarInner),
               topbarPaddingLeft: topbarInnerStyle?.paddingLeft ?? null,
+              topbarPaddingRight: topbarInnerStyle?.paddingRight ?? null,
               main: rect(main),
-              mainMaxWidth: mainStyle?.maxWidth ?? null,
+              workspace: rect(workspace),
               mainPaddingLeft: mainStyle?.paddingLeft ?? null,
+              mainPaddingRight: mainStyle?.paddingRight ?? null,
               mainPaddingTop: mainStyle?.paddingTop ?? null,
               sidebar: rect(pick(".sidebar")),
               stripDataCount: strip?.dataset.count ?? null,
+              stripLayout: strip?.dataset.layout ?? null,
               kpiMinHeight: style(".kpi")?.minHeight ?? null,
               kpiBoxes: kpis.map((element) => ({
                 top: element.offsetTop,
@@ -1513,39 +1973,44 @@ def main():
         density_ok = (
             density["lang"].startswith("zh")
             and abs(scale - 0.9) <= 0.002
-            and close_px(density["bodyFontSize"], 16 * scale, 0.05)
+            and close_px(density["bodyFontSize"], 17 * scale, 0.05)
             and density["btn"] is not None
-            and close_px(density["btn"]["fontSize"], 15 * scale, 0.05)
-            and abs(density["btn"]["height"] - 38 * scale) <= 0.5
+            and close_px(density["btn"]["fontSize"], 16 * scale, 0.05)
+            and abs(density["btn"]["height"] - 40 * scale) <= 0.5
             and density["btnSmall"] is not None
-            and close_px(density["btnSmall"]["fontSize"], 13 * scale, 0.05)
-            and abs(density["btnSmall"]["height"] - 32 * scale) <= 0.5
+            and close_px(density["btnSmall"]["fontSize"], 14 * scale, 0.05)
+            and abs(density["btnSmall"]["height"] - 34 * scale) <= 0.5
             and density["nav"] is not None
-            and close_px(density["nav"]["fontSize"], 15 * scale, 0.05)
-            and abs(density["nav"]["height"] - 36 * scale) <= 0.5
-            and close_px(density["cardTitle"], 17 * scale, 0.05)
-            and close_px(density["pageTitle"], 24 * scale, 0.05)
+            and close_px(density["nav"]["fontSize"], 16 * scale, 0.05)
+            and abs(density["nav"]["height"] - 38 * scale) <= 0.5
+            and close_px(density["cardTitle"], 18 * scale, 0.05)
+            and close_px(density["pageTitle"], 26 * scale, 0.05)
             and density["eyebrow"] is not None
-            and close_px(density["eyebrow"]["fontSize"], 13 * scale, 0.05)
+            and close_px(density["eyebrow"]["fontSize"], 14 * scale, 0.05)
             and density["kpiLabel"] is not None
-            and close_px(density["kpiLabel"]["fontSize"], 13 * scale, 0.05)
+            and close_px(density["kpiLabel"]["fontSize"], 14 * scale, 0.05)
             and density["kpiValue"] is not None
-            and close_px(density["kpiValue"]["fontSize"], 24 * scale, 0.05)
+            and close_px(density["kpiValue"]["fontSize"], 26 * scale, 0.05)
             and density["kpiNote"] is not None
-            and close_px(density["kpiNote"], 13 * scale, 0.05)
+            and close_px(density["kpiNote"], 14 * scale, 0.05)
             and density["topbar"] is not None
-            and abs(density["topbar"]["height"] - 54 * scale) <= 0.5
+            and abs(density["topbar"]["height"] - 57 * scale) <= 0.5
             and density["sidebar"] is not None
-            and abs(density["sidebar"]["width"] - 240 * scale) <= 0.5
-            and close_px(density["mainMaxWidth"], 1440 * scale, 0.5)
-            and close_px(density["mainPaddingLeft"], 24 * scale, 0.1)
-            and close_px(density["mainPaddingTop"], 24 * scale, 0.1)
-            and close_px(density["kpiMinHeight"], 96 * scale, 0.1)
+            and abs(density["sidebar"]["width"] - 252 * scale) <= 0.5
+            and density["main"] is not None
+            and density["workspace"] is not None
+            and abs(density["main"]["left"] - density["workspace"]["left"]) <= 1
+            and abs(density["main"]["right"] - density["workspace"]["right"]) <= 1
+            and abs(density["main"]["width"] - density["workspace"]["width"]) <= 1
+            and close_px(density["mainPaddingLeft"], 26 * scale, 0.1)
+            and close_px(density["mainPaddingTop"], 26 * scale, 0.1)
+            and close_px(density["kpiMinHeight"], 104 * scale, 0.1)
             and density["stripDataCount"] == "5"
+            and density["stripLayout"] == "5"
             and len(kpi_boxes) == 5
             and all(
                 box["width"] >= 200 * scale - 1
-                and box["height"] >= 96 * scale - 0.5
+                and box["height"] >= 104 * scale - 0.5
                 for box in kpi_boxes
             )
             and max(box["top"] for box in kpi_boxes)
@@ -1656,6 +2121,7 @@ def main():
             const topbar = doc.querySelector(".topbar");
             const topbarInner = doc.querySelector(".topbar-inner");
             const sidebar = doc.querySelector(".sidebar");
+            const strip = doc.querySelector('.kpi-strip[data-count="5"]');
             const realButton = doc.querySelector(".btn:not(.btn-sm)");
             const btnProbe = realButton ? null : doc.createElement("button");
             if (btnProbe) {
@@ -1693,9 +2159,12 @@ def main():
               topbar: rectOf(topbar),
               topbarInner: rectOf(topbarInner),
               topbarPaddingLeft: styleOf(".topbar-inner")?.paddingLeft ?? null,
+              topbarPaddingRight: styleOf(".topbar-inner")?.paddingRight ?? null,
               sidebar: rectOf(sidebar),
+              workspace: rectOf(workspace),
               mainRect: rectOf(main),
               mainPaddingLeft: styleOf(".main")?.paddingLeft ?? null,
+              mainPaddingRight: styleOf(".main")?.paddingRight ?? null,
               ratio: workspaceRect.width > 0
                 ? mainRect.width / workspaceRect.width
                 : 0,
@@ -1703,7 +2172,7 @@ def main():
                 doc.documentElement.scrollWidth,
                 doc.body.scrollWidth
               ) > win.innerWidth + 1,
-              maxWidth: win.getComputedStyle(main).maxWidth,
+              stripLayout: strip?.dataset.layout ?? null,
               kpiBoxes: cells.map((cell) => ({
                 top: cell.offsetTop,
                 left: cell.offsetLeft,
@@ -1721,26 +2190,38 @@ def main():
             abs(wide_state["innerWidth"] - 1920) <= 1
             and abs(wide_state["innerHeight"] - 1080) <= 1
             and abs(wide_scale - 1) <= 0.002
-            and close_px(wide_state["bodyFontSize"], 16, 0.05)
+            and close_px(wide_state["bodyFontSize"], 17, 0.05)
             and wide_state["btn"] is not None
-            and close_px(wide_state["btn"]["fontSize"], 15, 0.05)
-            and abs(wide_state["btn"]["height"] - 38) <= 0.5
-            and close_px(wide_state["cardTitle"], 17, 0.05)
-            and close_px(wide_state["pageTitle"], 24, 0.05)
-            and close_px(wide_state["kpiLabel"], 13, 0.05)
-            and close_px(wide_state["kpiValue"], 24, 0.05)
-            and close_px(wide_state["kpiNote"], 13, 0.05)
-            and close_px(wide_state["kpiMinHeight"], 96, 0.1)
+            and close_px(wide_state["btn"]["fontSize"], 16, 0.05)
+            and abs(wide_state["btn"]["height"] - 40) <= 0.5
+            and close_px(wide_state["cardTitle"], 18, 0.05)
+            and close_px(wide_state["pageTitle"], 26, 0.05)
+            and close_px(wide_state["kpiLabel"], 14, 0.05)
+            and close_px(wide_state["kpiValue"], 26, 0.05)
+            and close_px(wide_state["kpiNote"], 14, 0.05)
+            and close_px(wide_state["kpiMinHeight"], 104, 0.1)
             and wide_state["topbar"] is not None
-            and abs(wide_state["topbar"]["height"] - 54) <= 0.5
+            and abs(wide_state["topbar"]["height"] - 57) <= 0.5
             and wide_state["sidebar"] is not None
-            and abs(wide_state["sidebar"]["width"] - 240) <= 0.5
-            and wide_state["ratio"] >= 0.80
+            and abs(wide_state["sidebar"]["width"] - 252) <= 0.5
+            and wide_state["workspace"] is not None
+            and wide_state["mainRect"] is not None
+            and close_px(wide_state["mainRect"]["width"], 1584.6, 1.0)
+            and abs(wide_state["ratio"] - 0.95) <= 0.01
+            and (
+                abs(
+                    (wide_state["mainRect"]["left"] - wide_state["workspace"]["left"])
+                    - (wide_state["workspace"]["right"] - wide_state["mainRect"]["right"])
+                )
+                <= 1.5
+            )
+            and wide_state["mainRect"]["left"] > wide_state["workspace"]["left"] + 1
+            and wide_state["mainRect"]["right"] < wide_state["workspace"]["right"] - 1
             and not wide_state["overflow"]
-            and wide_state["maxWidth"] == "1440px"
+            and wide_state["stripLayout"] == "5"
             and len(wide_boxes) == 5
             and all(
-                box["width"] >= 200 and box["height"] >= 96
+                box["width"] >= 200 and box["height"] >= 104
                 for box in wide_boxes
             )
             and max(box["top"] for box in wide_boxes)
@@ -1756,22 +2237,31 @@ def main():
 
         def topbar_aligned(layout):
             topbar_inner = layout.get("topbarInner")
-            main_rect = layout.get("mainRect") or layout.get("main")
-            if not topbar_inner or not main_rect:
+            workspace = layout.get("workspace")
+            if not topbar_inner or not workspace:
                 return False
             return (
-                abs(topbar_inner["left"] - main_rect["left"]) <= 1
-                and abs(topbar_inner["right"] - main_rect["right"]) <= 1
-                and abs(topbar_inner["width"] - main_rect["width"]) <= 1
+                abs(topbar_inner["left"] - workspace["left"]) <= 1
+                and abs(topbar_inner["right"] - workspace["right"]) <= 1
+                and abs(topbar_inner["width"] - workspace["width"]) <= 1
             )
 
         topbar_alignment_ok = (
             topbar_aligned(density)
-            and close_px(density["topbarPaddingLeft"], 24 * scale, 0.1)
-            and close_px(density["mainPaddingLeft"], 24 * scale, 0.1)
+            and close_px(density["topbarPaddingLeft"], 26 * scale, 0.1)
+            and close_px(density["topbarPaddingRight"], 26 * scale, 0.1)
+            and close_px(density["mainPaddingLeft"], 26 * scale, 0.1)
+            and close_px(density["mainPaddingRight"], 26 * scale, 0.1)
             and topbar_aligned(wide_state)
-            and close_px(wide_state["topbarPaddingLeft"], 24 * wide_scale, 0.1)
-            and close_px(wide_state["mainPaddingLeft"], 24 * wide_scale, 0.1)
+            and close_px(wide_state["topbarPaddingLeft"], 26 * wide_scale, 0.1)
+            and close_px(wide_state["topbarPaddingRight"], 26 * wide_scale, 0.1)
+            and close_px(wide_state["mainPaddingLeft"], 26 * wide_scale, 0.1)
+            and close_px(wide_state["mainPaddingRight"], 26 * wide_scale, 0.1)
+            and abs(
+                (wide_state["mainRect"]["left"] - wide_state["workspace"]["left"])
+                - (wide_state["workspace"]["right"] - wide_state["mainRect"]["right"])
+            )
+            <= 1.5
         )
         if not topbar_alignment_ok:
             print(
@@ -1781,16 +2271,26 @@ def main():
                         "density1440": {
                             "topbarInner": density["topbarInner"],
                             "main": density["main"],
+                            "workspace": density["workspace"],
                             "topbarPaddingLeft": density["topbarPaddingLeft"],
+                            "topbarPaddingRight": density["topbarPaddingRight"],
                             "mainPaddingLeft": density["mainPaddingLeft"],
+                            "mainPaddingRight": density["mainPaddingRight"],
                         },
                         "wide1920": {
                             "topbarInner": wide_state["topbarInner"],
+                            "workspace": wide_state["workspace"],
                             "mainRect": wide_state["mainRect"],
                             "topbarPaddingLeft": wide_state[
                                 "topbarPaddingLeft"
                             ],
+                            "topbarPaddingRight": wide_state[
+                                "topbarPaddingRight"
+                            ],
                             "mainPaddingLeft": wide_state["mainPaddingLeft"],
+                            "mainPaddingRight": wide_state[
+                                "mainPaddingRight"
+                            ],
                         },
                     },
                     ensure_ascii=False,
@@ -1810,7 +2310,13 @@ def main():
                 marionette.script(
                     """
                     const text = document.body.innerText;
-                    return document.querySelectorAll(".settings-group").length === 7 &&
+                    const titles = Array.from(
+                      document.querySelectorAll(".settings-group-heading h2")
+                    ).map((heading) => heading.textContent.trim());
+                    return document.querySelectorAll(".settings-group").length === 5 &&
+                      document.querySelectorAll(".settings-group-danger").length === 1 &&
+                      JSON.stringify(titles) ===
+                        JSON.stringify(["外观", "Core 与网络", "同步与更新", "诊断", "危险区"]) &&
                       text.includes("核心生命周期") &&
                       text.includes("路径") &&
                       text.includes("Helper") &&
@@ -1848,11 +2354,18 @@ def main():
         marionette.click_text("设置")
         marionette.wait_text("运行设置")
         marionette.script(
-            'document.querySelector(".appearance-row .contrast-toggle").click();'
+            """
+            const button = document.querySelector(
+              '.settings-group [data-setting="contrast"] [data-value="high"]'
+            );
+            if (!button) return false;
+            button.click();
+            return true;
+            """
         )
         marionette.wait_script(
             """
-            return document.documentElement.getAttribute("data-contrast") === "more";
+            return document.documentElement.getAttribute("data-contrast") === "high";
             """,
             timeout=5,
         )
@@ -1921,7 +2434,14 @@ def main():
         marionette.click_text("设置")
         marionette.wait_text("运行设置")
         marionette.script(
-            'document.querySelector(".appearance-row .contrast-toggle").click();'
+            """
+            const button = document.querySelector(
+              '.settings-group [data-setting="contrast"] [data-value="system"]'
+            );
+            if (!button) return false;
+            button.click();
+            return true;
+            """
         )
         marionette.wait_script(
             """
@@ -1935,7 +2455,7 @@ def main():
         light_tokens = contrast_disabled["lightTokens"]
         dark_tokens = contrast_disabled["darkTokens"]
         high_contrast_ok = (
-            contrast_disabled["contrast"] == "more"
+            contrast_disabled["contrast"] == "high"
             and contrast_disabled["count"] > 0
             and any(item["segmented"] for item in contrast_disabled["details"])
             and light_tokens["textMuted"] == "#44444c"
@@ -2117,6 +2637,191 @@ def main():
             )
         )
 
+        controller.extra_groups = True
+        marionette.navigate(f"http://127.0.0.1:{args.port}/")
+        marionette.wait_text("运行概览")
+        marionette.wait_script(
+            """
+            return Boolean(document.getElementById("home-proxy-group")) &&
+              Boolean(document.querySelector(".home-proxy-card .proxy-node-row"));
+            """,
+            timeout=15,
+        )
+        marionette.script(
+            'document.getElementById("home-proxy-group")?.click();'
+        )
+        marionette.wait_script(
+            """
+            return Boolean(document.querySelector(".select-popup")) &&
+              Boolean(document.querySelector(".select-search-input"));
+            """,
+            timeout=5,
+        )
+        marionette.wait_script(
+            """
+            return document.activeElement ===
+              document.querySelector(".select-search-input");
+            """,
+            timeout=5,
+        )
+        marionette.wait_animations(".select-popup")
+        select_search_state = marionette.script(
+            """
+            const popup = document.querySelector(".select-popup");
+            const search = document.querySelector(".select-search-input");
+            if (!popup || !search) return null;
+            const scale = parseFloat(
+              getComputedStyle(document.documentElement)
+                .getPropertyValue("--ui-scale")
+                .trim()
+            );
+            const popupRect = popup.getBoundingClientRect();
+            const options = Array.from(popup.querySelectorAll(".select-option"));
+            return {
+              scale,
+              focused: document.activeElement === search,
+              inputType: search.getAttribute("type"),
+              popupWidth: popupRect.width,
+              popupHeight: popupRect.height,
+              scrollHeight: popup.scrollHeight,
+              clientHeight: popup.clientHeight,
+              overflowY: getComputedStyle(popup).overflowY,
+              optionCount: options.length,
+              minOptionHeight: Math.min(
+                ...options.map((option) => option.getBoundingClientRect().height)
+              ),
+              listboxInsidePopup: Boolean(
+                popup.querySelector('.select-options[role="listbox"]')
+              ),
+            };
+            """
+        )
+        marionette.set_value(".select-search-input", "Group-09")
+        select_search_filtered = marionette.wait_script(
+            """
+            const options = Array.from(
+              document.querySelectorAll(".select-options .select-option")
+            );
+            return options.length === 1 &&
+              options[0].textContent.includes("Group-09");
+            """,
+            timeout=5,
+        )
+        marionette.script(
+            """
+            const input = document.querySelector(".select-search-input");
+            if (!input) return false;
+            input.dispatchEvent(
+              new KeyboardEvent("keydown", {
+                key: "Enter",
+                bubbles: true,
+                cancelable: true,
+              })
+            );
+            return true;
+            """
+        )
+        select_search_selected = marionette.wait_script(
+            """
+            const trigger = document.getElementById("home-proxy-group");
+            return !document.querySelector(".select-popup") &&
+              Boolean(trigger) &&
+              trigger.textContent.includes("Group-09");
+            """,
+            timeout=5,
+        )
+        marionette.script(
+            'document.getElementById("home-proxy-group")?.click();'
+        )
+        marionette.wait_script(
+            'return Boolean(document.querySelector(".select-search-input"));',
+            timeout=5,
+        )
+        select_search_reset = marionette.script(
+            """
+            const search = document.querySelector(".select-search-input");
+            if (!search) return null;
+            return {
+              value: search.value,
+              optionCount: document.querySelectorAll(
+                ".select-options .select-option"
+              ).length,
+            };
+            """
+        )
+        marionette.script(
+            """
+            const search = document.querySelector(".select-search-input");
+            (search || document.activeElement || document).dispatchEvent(
+              new KeyboardEvent("keydown", {
+                key: "Escape",
+                bubbles: true,
+                cancelable: true,
+              })
+            );
+            return true;
+            """
+        )
+        select_search_closed = marionette.wait_script(
+            """
+            const trigger = document.getElementById("home-proxy-group");
+            return !document.querySelector(".select-popup") &&
+              Boolean(trigger) &&
+              document.activeElement === trigger;
+            """,
+            timeout=5,
+        )
+        checks.append(
+            (
+                "select-search",
+                select_search_state is not None
+                and select_search_state["focused"] is True
+                and select_search_state["inputType"] == "search"
+                and select_search_state["popupWidth"]
+                <= 360 * select_search_state["scale"] + 1
+                and select_search_state["popupHeight"]
+                <= 320 * select_search_state["scale"] + 1
+                and select_search_state["scrollHeight"]
+                > select_search_state["clientHeight"] + 1
+                and select_search_state["overflowY"] in ("auto", "scroll")
+                and select_search_state["optionCount"] == 9
+                and select_search_state["minOptionHeight"]
+                >= 38 * select_search_state["scale"] - 0.5
+                and select_search_state["listboxInsidePopup"] is True
+                and select_search_filtered is True
+                and select_search_selected is True
+                and select_search_reset is not None
+                and select_search_reset["value"] == ""
+                and select_search_reset["optionCount"] == 9
+                and select_search_closed is True,
+            )
+        )
+        if not checks[-1][1]:
+            print(
+                "select search debug: "
+                + json.dumps(
+                    {
+                        "state": select_search_state,
+                        "filtered": select_search_filtered,
+                        "selected": select_search_selected,
+                        "reset": select_search_reset,
+                        "closed": select_search_closed,
+                    },
+                    ensure_ascii=False,
+                ),
+                file=sys.stderr,
+            )
+        controller.extra_groups = False
+        marionette.navigate(f"http://127.0.0.1:{args.port}/")
+        marionette.wait_text("运行概览")
+        marionette.wait_script(
+            """
+            return Boolean(document.getElementById("home-proxy-group")) &&
+              Boolean(document.querySelector(".home-proxy-card .proxy-node-row"));
+            """,
+            timeout=15,
+        )
+
         marionette.click_text("运行")
         marionette.wait_text("运行时工作台")
         marionette.wait_text("控制器 就绪")
@@ -2128,9 +2833,45 @@ def main():
             """
             const toggle = document.querySelector(".proxy-group-toggle");
             const rows = Array.from(document.querySelectorAll(".proxy-node-row"));
+            const row = rows[0];
+            const regularName = document.querySelector(
+              ".proxy-node-row:not(.is-current) .proxy-node-name"
+            );
+            const regularType = document.querySelector(
+              ".proxy-node-row:not(.is-current) .proxy-node-type"
+            );
+            const currentLabel = document.querySelector(
+              ".proxy-node-row.is-current .proxy-node-current"
+            );
+            const reload = Array.from(
+              document.querySelectorAll(".page-header .btn-secondary")
+            ).find((button) => button.textContent.trim() === "重新加载运行时");
+            const scale = parseFloat(
+              getComputedStyle(document.documentElement)
+                .getPropertyValue("--ui-scale")
+                .trim()
+            );
             return {
+              scale,
               toggleExpanded: toggle?.getAttribute("aria-expanded"),
               rowCount: rows.length,
+              rowHeight: row ? row.getBoundingClientRect().height : null,
+              nameFontSize: regularName
+                ? getComputedStyle(regularName).fontSize
+                : null,
+              nameFontWeight: regularName
+                ? parseFloat(getComputedStyle(regularName).fontWeight)
+                : null,
+              typeFontSize: regularType
+                ? getComputedStyle(regularType).fontSize
+                : null,
+              currentFontSize: currentLabel
+                ? getComputedStyle(currentLabel).fontSize
+                : null,
+              hasReloadButton:
+                Boolean(reload) &&
+                reload.getClientRects().length > 0 &&
+                reload.classList.contains("btn-secondary"),
               panelVisible: Boolean(document.querySelector(".proxy-group-body")),
               noTruncatedMore: !/\\+\\d+\\s*more/i.test(document.body.innerText),
               hasSearch: Boolean(
@@ -2178,6 +2919,28 @@ def main():
                 "runtime-proxy-groups",
                 proxy_group_state["toggleExpanded"] == "true"
                 and proxy_group_state["rowCount"] == 3
+                and proxy_group_state["scale"] is not None
+                and proxy_group_state["rowHeight"] is not None
+                and proxy_group_state["rowHeight"]
+                >= 48 * proxy_group_state["scale"] - 0.5
+                and close_px(
+                    proxy_group_state["nameFontSize"],
+                    16 * proxy_group_state["scale"],
+                    0.05,
+                )
+                and proxy_group_state["nameFontWeight"] is not None
+                and abs(proxy_group_state["nameFontWeight"] - 500) <= 0.5
+                and close_px(
+                    proxy_group_state["typeFontSize"],
+                    14 * proxy_group_state["scale"],
+                    0.05,
+                )
+                and close_px(
+                    proxy_group_state["currentFontSize"],
+                    14 * proxy_group_state["scale"],
+                    0.05,
+                )
+                and proxy_group_state["hasReloadButton"] is True
                 and proxy_group_state["panelVisible"] is True
                 and proxy_group_state["noTruncatedMore"] is True
                 and proxy_group_state["hasSearch"] is True
@@ -2533,17 +3296,17 @@ def main():
         runtime_scale = runtime_density.get("scale") or 0.0
         runtime_density_ok = (
             abs(runtime_scale - 0.9) <= 0.002
-            and close_px(runtime_density["input"], 15 * runtime_scale, 0.05)
-            and close_px(runtime_density["table"], 15 * runtime_scale, 0.05)
+            and close_px(runtime_density["input"], 16 * runtime_scale, 0.05)
+            and close_px(runtime_density["table"], 16 * runtime_scale, 0.05)
             and close_px(
-                runtime_logs_state["selectFont"], 15 * runtime_scale, 0.05
+                runtime_logs_state["selectFont"], 16 * runtime_scale, 0.05
             )
             and runtime_density["rowHeight"] is not None
-            and abs(runtime_density["rowHeight"] - 46 * runtime_scale) <= 1.5
+            and abs(runtime_density["rowHeight"] - 48 * runtime_scale) <= 1.5
             and runtime_density["header"] is not None
             and close_px(
                 runtime_density["header"]["fontSize"],
-                13 * runtime_scale,
+                14 * runtime_scale,
                 0.05,
             )
             and runtime_density["header"]["textTransform"] == "none"
@@ -2586,12 +3349,90 @@ def main():
         marionette.click_text("概览")
         marionette.wait_text("运行概览")
 
+        appearance_trigger_state = marionette.script(
+            """
+            const trigger = document.querySelector(".topbar .appearance-trigger");
+            if (!trigger) return null;
+            const described = (trigger.getAttribute("aria-describedby") || "")
+              .split(" ")
+              .filter(Boolean)
+              .map((id) => document.getElementById(id)?.textContent || "")
+              .join(" ");
+            const before = {
+              hasPopup: trigger.getAttribute("aria-haspopup"),
+              expanded: trigger.getAttribute("aria-expanded"),
+              controls: trigger.getAttribute("aria-controls"),
+              described,
+            };
+            trigger.click();
+            return before;
+            """
+        )
+        marionette.wait_script(
+            """
+            const trigger = document.querySelector(".topbar .appearance-trigger");
+            const popover = document.querySelector(".appearance-popover[role=dialog]");
+            return Boolean(trigger && popover) &&
+              trigger.getAttribute("aria-expanded") === "true" &&
+              getComputedStyle(popover).visibility === "visible";
+            """,
+            timeout=5,
+        )
+        marionette.wait_animations(".appearance-popover")
+        appearance_popover_state = marionette.script(
+            """
+            const trigger = document.querySelector(".topbar .appearance-trigger");
+            const popover = document.querySelector(".appearance-popover[role=dialog]");
+            if (!trigger || !popover) return null;
+            const rect = popover.getBoundingClientRect();
+            return {
+              expanded: trigger.getAttribute("aria-expanded"),
+              controlsMatch: trigger.getAttribute("aria-controls") === popover.id,
+              fieldCount: popover.querySelectorAll(".appearance-field").length,
+              settings: Array.from(
+                popover.querySelectorAll("[data-setting]")
+              ).map((element) => element.getAttribute("data-setting")),
+              labels: Array.from(
+                popover.querySelectorAll(".appearance-field-label")
+              ).map((element) => element.textContent.trim()),
+              inViewport:
+                rect.left >= -1 &&
+                rect.top >= -1 &&
+                rect.right <= window.innerWidth + 1 &&
+                rect.bottom <= window.innerHeight + 1,
+            };
+            """
+        )
         theme_states = []
-        for _ in range(3):
+        for value, expected_attr, expected_stored in (
+            ("light", "light", "light"),
+            ("dark", "dark", "dark"),
+            ("system", None, "system"),
+        ):
             marionette.script(
-                'document.querySelector(".theme-toggle:not(.language-toggle)").click();'
+                """
+                const button = document.querySelector(
+                  `.appearance-popover [data-setting="theme"] [data-value="${arguments[0]}"]`
+                );
+                if (!button) return false;
+                button.click();
+                return true;
+                """,
+                [value],
             )
-            time.sleep(0.15)
+            marionette.wait_script(
+                """
+                const root = document.documentElement;
+                const attr = root.getAttribute("data-theme");
+                const stored = localStorage.getItem("relaydeck.theme");
+                return (
+                  arguments[0] === null ? attr === null : attr === arguments[0]
+                ) && stored === arguments[1];
+                """,
+                [expected_attr, expected_stored],
+                timeout=5,
+            )
+            time.sleep(0.05)
             state = marionette.script(
                 """
                 const meta = document.querySelector('meta[name="theme-color"]');
@@ -2627,31 +3468,87 @@ def main():
                 and theme_states[0]["themeColor"] != theme_states[1]["themeColor"],
             )
         )
-        for _ in range(2):
-            marionette.script(
-                'document.querySelector(".theme-toggle:not(.language-toggle)").click();'
+        marionette.script(
+            """
+            const button = document.querySelector(
+              '.appearance-popover [data-setting="theme"] [data-value="dark"]'
+            );
+            if (!button) return false;
+            button.click();
+            return true;
+            """
+        )
+        marionette.wait_script(
+            """
+            return document.documentElement.getAttribute("data-theme") === "dark" &&
+              localStorage.getItem("relaydeck.theme") === "dark";
+            """,
+            timeout=5,
+        )
+        marionette.script(
+            """
+            const target = document.activeElement || document;
+            target.dispatchEvent(
+              new KeyboardEvent("keydown", {
+                key: "Escape",
+                bubbles: true,
+                cancelable: true,
+              })
+            );
+            return true;
+            """
+        )
+        appearance_closed = marionette.wait_script(
+            """
+            const trigger = document.querySelector(".topbar .appearance-trigger");
+            return !document.querySelector(".appearance-popover") &&
+              Boolean(trigger) &&
+              trigger.getAttribute("aria-expanded") === "false" &&
+              document.activeElement === trigger;
+            """,
+            timeout=5,
+        )
+        checks.append(
+            (
+                "appearance-topbar-popover",
+                appearance_trigger_state is not None
+                and appearance_trigger_state["hasPopup"] == "dialog"
+                and appearance_trigger_state["expanded"] == "false"
+                and bool(appearance_trigger_state["controls"])
+                and "主题" in appearance_trigger_state["described"]
+                and appearance_popover_state is not None
+                and appearance_popover_state["expanded"] == "true"
+                and appearance_popover_state["controlsMatch"]
+                and appearance_popover_state["fieldCount"] == 5
+                and appearance_popover_state["settings"]
+                == ["theme", "density", "contrast", "palette", "motion"]
+                and appearance_popover_state["labels"]
+                == ["主题", "密度", "对比度", "色板", "动效"]
+                and appearance_popover_state["inViewport"]
+                and appearance_closed is True,
             )
-            time.sleep(0.15)
+        )
         if screenshot_dir:
             marionette.screenshot(screenshot_dir / "overview-dark.png")
         marionette.click_text("设置")
         marionette.wait_text("运行设置")
         appearance_surface = marionette.script(
             """
-            const rows = Array.from(document.querySelectorAll(".appearance-row"));
-            const labels = rows.map(
-              (row) => row.querySelector("strong")?.textContent.trim() ?? ""
-            );
+            const group = document.querySelector(".settings-group");
+            const rows = Array.from(group?.querySelectorAll(".setting-row") ?? []);
             return {
-              count: rows.length,
-              labels,
-              paletteInSettings: Boolean(
-                document.querySelector(".settings-group .palette-toggle")
+              rowCount: rows.length,
+              labels: rows.map(
+                (row) =>
+                  row.querySelector(".setting-row-text strong")?.textContent.trim() ??
+                  ""
               ),
-              contrastInSettings: Boolean(
-                document.querySelector(".settings-group .contrast-toggle")
-              ),
+              settings: Array.from(
+                group?.querySelectorAll("[data-setting]") ?? []
+              ).map((element) => element.getAttribute("data-setting")),
               sidebarMoved:
+                document.querySelector(".sidebar .appearance-trigger") === null &&
+                document.querySelector(".sidebar .theme-toggle") === null &&
                 document.querySelector(".sidebar .palette-toggle") === null &&
                 document.querySelector(".sidebar .contrast-toggle") === null,
             };
@@ -2659,44 +3556,100 @@ def main():
         )
         marionette.script(
             """
-            document.querySelector(".palette-toggle").click();
-            document.querySelector(".contrast-toggle").click();
+            const click = (setting, value) => {
+              const button = document.querySelector(
+                `.settings-group [data-setting="${setting}"] [data-value="${value}"]`
+              );
+              if (!button) return false;
+              button.click();
+              return true;
+            };
+            return click("palette", "colorblind") &&
+              click("contrast", "high") &&
+              click("density", "compact") &&
+              click("motion", "reduced");
             """
         )
-        time.sleep(0.15)
+        marionette.wait_script(
+            """
+            const root = document.documentElement;
+            return root.getAttribute("data-theme") === "dark" &&
+              root.getAttribute("data-palette") === "colorblind" &&
+              root.getAttribute("data-contrast") === "high" &&
+              root.getAttribute("data-density") === "compact" &&
+              root.getAttribute("data-motion-mode") === "reduced";
+            """,
+            timeout=5,
+        )
         appearance_on = marionette.script(
             """
-            const palette = document.querySelector(".palette-toggle");
-            const contrast = document.querySelector(".contrast-toggle");
+            const root = document.documentElement;
+            const pressed = (setting, value) =>
+              document
+                .querySelector(
+                  `.settings-group [data-setting="${setting}"] [data-value="${value}"]`
+                )
+                ?.getAttribute("aria-pressed");
+            const scale = parseFloat(
+              getComputedStyle(root).getPropertyValue("--ui-scale").trim()
+            );
+            const view = document.querySelector(".motion-view-in");
             return {
-              paletteAttr: document.documentElement.getAttribute("data-palette"),
-              contrastAttr: document.documentElement.getAttribute("data-contrast"),
-              paletteStored: localStorage.getItem("relaydeck.palette"),
+              scale,
+              themeAttr: root.getAttribute("data-theme"),
+              densityAttr: root.getAttribute("data-density"),
+              contrastAttr: root.getAttribute("data-contrast"),
+              paletteAttr: root.getAttribute("data-palette"),
+              motionAttr: root.getAttribute("data-motion-mode"),
+              themeStored: localStorage.getItem("relaydeck.theme"),
+              densityStored: localStorage.getItem("relaydeck.density"),
               contrastStored: localStorage.getItem("relaydeck.contrast"),
-              palettePressed: palette?.getAttribute("aria-pressed"),
-              contrastPressed: contrast?.getAttribute("aria-pressed"),
-              paletteLabel: palette?.getAttribute("aria-label"),
-              contrastLabel: contrast?.getAttribute("aria-label"),
+              paletteStored: localStorage.getItem("relaydeck.palette"),
+              motionStored: localStorage.getItem("relaydeck.motion"),
+              themeDarkPressed: pressed("theme", "dark"),
+              densityCompactPressed: pressed("density", "compact"),
+              contrastHighPressed: pressed("contrast", "high"),
+              paletteColorblindPressed: pressed("palette", "colorblind"),
+              motionReducedPressed: pressed("motion", "reduced"),
+              bodyFontSize: parseFloat(
+                getComputedStyle(document.body).fontSize
+              ),
+              animationName: view
+                ? getComputedStyle(view).animationName
+                : null,
             };
             """
         )
         checks.append(
             (
                 "appearance-toggles",
-                appearance_surface["count"] == 4
+                appearance_surface["rowCount"] == 7
                 and appearance_surface["labels"]
-                == ["主题", "色盲配色", "高对比", "语言"]
-                and appearance_surface["paletteInSettings"]
-                and appearance_surface["contrastInSettings"]
+                == ["主题", "密度", "对比度", "色板", "动效", "语言", "重置外观"]
+                and appearance_surface["settings"]
+                == ["theme", "density", "contrast", "palette", "motion"]
                 and appearance_surface["sidebarMoved"]
+                and appearance_on["themeAttr"] == "dark"
+                and appearance_on["densityAttr"] == "compact"
                 and appearance_on["paletteAttr"] == "colorblind"
-                and appearance_on["contrastAttr"] == "more"
+                and appearance_on["contrastAttr"] == "high"
+                and appearance_on["motionAttr"] == "reduced"
+                and appearance_on["themeStored"] == "dark"
+                and appearance_on["densityStored"] == "compact"
+                and appearance_on["contrastStored"] == "high"
                 and appearance_on["paletteStored"] == "colorblind"
-                and appearance_on["contrastStored"] == "more"
-                and appearance_on["palettePressed"] == "true"
-                and appearance_on["contrastPressed"] == "true"
-                and bool(appearance_on["paletteLabel"])
-                and bool(appearance_on["contrastLabel"]),
+                and appearance_on["motionStored"] == "reduced"
+                and appearance_on["themeDarkPressed"] == "true"
+                and appearance_on["densityCompactPressed"] == "true"
+                and appearance_on["contrastHighPressed"] == "true"
+                and appearance_on["paletteColorblindPressed"] == "true"
+                and appearance_on["motionReducedPressed"] == "true"
+                and close_px(
+                    appearance_on["bodyFontSize"],
+                    16 * appearance_on["scale"],
+                    0.05,
+                )
+                and appearance_on["animationName"] == "none",
             )
         )
         marionette.navigate(f"http://127.0.0.1:{args.port}/")
@@ -2728,10 +3681,29 @@ def main():
                 "appearance-persistence",
                 marionette.script(
                     """
-                    return document.documentElement.getAttribute("data-palette") === "colorblind" &&
-                      document.documentElement.getAttribute("data-contrast") === "more" &&
+                    const root = document.documentElement;
+                    const scale = parseFloat(
+                      getComputedStyle(root).getPropertyValue("--ui-scale").trim()
+                    );
+                    const view = document.querySelector(".motion-view-in");
+                    return root.getAttribute("data-theme") === "dark" &&
+                      root.getAttribute("data-density") === "compact" &&
+                      root.getAttribute("data-palette") === "colorblind" &&
+                      root.getAttribute("data-contrast") === "high" &&
+                      root.getAttribute("data-motion-mode") === "reduced" &&
+                      localStorage.getItem("relaydeck.theme") === "dark" &&
+                      localStorage.getItem("relaydeck.density") === "compact" &&
                       localStorage.getItem("relaydeck.palette") === "colorblind" &&
-                      localStorage.getItem("relaydeck.contrast") === "more" &&
+                      localStorage.getItem("relaydeck.contrast") === "high" &&
+                      localStorage.getItem("relaydeck.motion") === "reduced" &&
+                      Math.abs(
+                        parseFloat(getComputedStyle(document.body).fontSize) -
+                          16 * scale
+                      ) <= 0.05 &&
+                      Boolean(view) &&
+                      getComputedStyle(view).animationName === "none" &&
+                      document.querySelector(".sidebar .appearance-trigger") === null &&
+                      document.querySelector(".sidebar .theme-toggle") === null &&
                       document.querySelector(".sidebar .palette-toggle") === null &&
                       document.querySelector(".sidebar .contrast-toggle") === null;
                     """
@@ -2743,30 +3715,86 @@ def main():
         marionette.wait_text("运行设置")
         appearance_persisted_controls = marionette.script(
             """
-            const palette = document.querySelector(".palette-toggle");
-            const contrast = document.querySelector(".contrast-toggle");
-            return Boolean(palette) &&
-              Boolean(contrast) &&
-              palette.getAttribute("aria-pressed") === "true" &&
-              contrast.getAttribute("aria-pressed") === "true";
+            const pressed = (setting, value) =>
+              document
+                .querySelector(
+                  `.settings-group [data-setting="${setting}"] [data-value="${value}"]`
+                )
+                ?.getAttribute("aria-pressed");
+            return pressed("theme", "dark") === "true" &&
+              pressed("density", "compact") === "true" &&
+              pressed("contrast", "high") === "true" &&
+              pressed("palette", "colorblind") === "true" &&
+              pressed("motion", "reduced") === "true";
             """
         )
         marionette.script(
             """
-            document.querySelector(".palette-toggle").click();
-            document.querySelector(".contrast-toggle").click();
+            const click = (setting, value) => {
+              const button = document.querySelector(
+                `.settings-group [data-setting="${setting}"] [data-value="${value}"]`
+              );
+              if (!button) return false;
+              button.click();
+              return true;
+            };
+            return click("theme", "system") &&
+              click("density", "workbench") &&
+              click("contrast", "system") &&
+              click("palette", "default") &&
+              click("motion", "system");
             """
         )
-        time.sleep(0.15)
+        marionette.wait_script(
+            """
+            const root = document.documentElement;
+            return root.getAttribute("data-theme") === null &&
+              root.getAttribute("data-density") === null &&
+              root.getAttribute("data-contrast") === null &&
+              root.getAttribute("data-palette") === null &&
+              root.getAttribute("data-motion-mode") === null;
+            """,
+            timeout=5,
+        )
         appearance_off = marionette.script(
             """
+            const root = document.documentElement;
+            const scale = parseFloat(
+              getComputedStyle(root).getPropertyValue("--ui-scale").trim()
+            );
+            const pressed = (setting, value) =>
+              document
+                .querySelector(
+                  `.settings-group [data-setting="${setting}"] [data-value="${value}"]`
+                )
+                ?.getAttribute("aria-pressed");
+            const view = document.querySelector(".motion-view-in");
             return {
-              paletteAttr: document.documentElement.getAttribute("data-palette"),
-              contrastAttr: document.documentElement.getAttribute("data-contrast"),
-              paletteStored: localStorage.getItem("relaydeck.palette"),
+              scale,
+              systemReduced: window.matchMedia(
+                "(prefers-reduced-motion: reduce)"
+              ).matches,
+              themeAttr: root.getAttribute("data-theme"),
+              densityAttr: root.getAttribute("data-density"),
+              contrastAttr: root.getAttribute("data-contrast"),
+              paletteAttr: root.getAttribute("data-palette"),
+              motionAttr: root.getAttribute("data-motion-mode"),
+              themeStored: localStorage.getItem("relaydeck.theme"),
+              densityStored: localStorage.getItem("relaydeck.density"),
               contrastStored: localStorage.getItem("relaydeck.contrast"),
-              palettePressed: document.querySelector(".palette-toggle")?.getAttribute("aria-pressed"),
-              contrastPressed: document.querySelector(".contrast-toggle")?.getAttribute("aria-pressed"),
+              paletteStored: localStorage.getItem("relaydeck.palette"),
+              motionStored: localStorage.getItem("relaydeck.motion"),
+              themeSystemPressed: pressed("theme", "system"),
+              densityWorkbenchPressed: pressed("density", "workbench"),
+              contrastSystemPressed: pressed("contrast", "system"),
+              paletteDefaultPressed: pressed("palette", "default"),
+              motionSystemPressed: pressed("motion", "system"),
+              bodyFontSize: parseFloat(
+                getComputedStyle(document.body).fontSize
+              ),
+              animationName: view
+                ? getComputedStyle(view).animationName
+                : null,
             };
             """
         )
@@ -2774,18 +3802,38 @@ def main():
             (
                 "appearance-toggle-off",
                 appearance_persisted_controls is True
+                and appearance_off["themeAttr"] is None
+                and appearance_off["densityAttr"] is None
                 and appearance_off["paletteAttr"] is None
                 and appearance_off["contrastAttr"] is None
+                and appearance_off["motionAttr"] is None
+                and appearance_off["themeStored"] == "system"
+                and appearance_off["densityStored"] == "workbench"
                 and appearance_off["paletteStored"] == "default"
-                and appearance_off["contrastStored"] == "default"
-                and appearance_off["palettePressed"] == "false"
-                and appearance_off["contrastPressed"] == "false",
+                and appearance_off["contrastStored"] == "system"
+                and appearance_off["motionStored"] == "system"
+                and appearance_off["themeSystemPressed"] == "true"
+                and appearance_off["densityWorkbenchPressed"] == "true"
+                and appearance_off["contrastSystemPressed"] == "true"
+                and appearance_off["paletteDefaultPressed"] == "true"
+                and appearance_off["motionSystemPressed"] == "true"
+                and close_px(
+                    appearance_off["bodyFontSize"],
+                    17 * appearance_off["scale"],
+                    0.05,
+                )
+                and (
+                    appearance_off["systemReduced"]
+                    or appearance_off["animationName"] != "none"
+                ),
             )
         )
-        marionette.script(
-            'document.querySelector(".theme-toggle:not(.language-toggle)").click();'
-        )
-        time.sleep(0.15)
+        if not checks[-1][1]:
+            print(
+                "appearance off debug: "
+                + json.dumps(appearance_off, ensure_ascii=False),
+                file=sys.stderr,
+            )
 
         marionette.click_text("Profiles")
         marionette.wait_text("Profile 与订阅")
@@ -2810,9 +3858,22 @@ def main():
                 "profiles-semantics",
                 marionette.script(
                     """
+                    const scale = parseFloat(
+                      getComputedStyle(document.documentElement)
+                        .getPropertyValue("--ui-scale")
+                        .trim()
+                    );
+                    const title = document.querySelector(".profile-title strong");
+                    const meta = document.querySelector(".profile-meta");
+                    const titleStyle = title ? getComputedStyle(title) : null;
                     return document.querySelectorAll("h1").length === 1 &&
                       document.querySelectorAll("select").length === 0 &&
-                      document.querySelector('.nav-item[aria-current="page"]') !== null;
+                      document.querySelector('.nav-item[aria-current="page"]') !== null &&
+                      titleStyle !== null &&
+                      Math.abs(parseFloat(titleStyle.fontSize) - 16 * scale) <= 0.05 &&
+                      Math.abs(parseFloat(titleStyle.fontWeight) - 500) <= 0.5 &&
+                      meta !== null &&
+                      Math.abs(parseFloat(getComputedStyle(meta).fontSize) - 14 * scale) <= 0.05;
                     """
                 )
                 is True,
@@ -2830,18 +3891,42 @@ def main():
             """
         )
         marionette.wait_text("先下载并校验，再创建并可选选中和应用")
+        marionette.wait_animations("dialog[open]")
+        profile_import_state = marionette.script(
+            """
+            const dialog = document.querySelector("dialog[open]");
+            if (!dialog) return null;
+            const scale = parseFloat(
+              getComputedStyle(document.documentElement)
+                .getPropertyValue("--ui-scale")
+                .trim()
+            );
+            const rect = dialog.getBoundingClientRect();
+            return {
+              isLarge: dialog.classList.contains("dialog-lg"),
+              width: rect.width,
+              height: rect.height,
+              viewportHeight: window.innerHeight,
+              scale,
+              hasUrl: dialog.innerText.includes("订阅 URL"),
+              hasApply: dialog.innerText.includes("导入后选中并应用"),
+            };
+            """
+        )
         checks.append(
             (
                 "profile-import-modal",
-                marionette.script(
-                    """
-                    const dialog = document.querySelector("dialog[open]");
-                    return Boolean(dialog) &&
-                      dialog.innerText.includes("订阅 URL") &&
-                      dialog.innerText.includes("导入后选中并应用");
-                    """
+                profile_import_state is not None
+                and profile_import_state["isLarge"]
+                and profile_import_state["hasUrl"]
+                and profile_import_state["hasApply"]
+                and close_px(
+                    profile_import_state["width"],
+                    760 * profile_import_state["scale"],
+                    1.0,
                 )
-                is True,
+                and profile_import_state["height"]
+                <= 0.85 * profile_import_state["viewportHeight"] + 1,
             )
         )
         marionette.click_dialog_button("取消")
@@ -2912,8 +3997,13 @@ def main():
         select_open = marionette.script(
             """
             const trigger = document.querySelector("#profile-kind");
-            return trigger.getAttribute("aria-expanded") === "true" &&
-              document.querySelector('[role="listbox"]') !== null;
+            const listbox = document.getElementById("profile-kind-listbox");
+            const popup = document.querySelector(".select-popup");
+            return Boolean(trigger && listbox && popup) &&
+              trigger.getAttribute("aria-expanded") === "true" &&
+              popup.contains(listbox) &&
+              document.querySelector(".select-search") === null &&
+              document.querySelector(".select-search-input") === null;
             """
         )
         marionette.script(
@@ -3024,13 +4114,20 @@ def main():
             """,
             timeout=5,
         )
+        menu_settled = marionette.wait_animations('[role="menu"]')
         menu_initial = marionette.script(
             """
             const menu = document.querySelector('[role="menu"]');
             const items = Array.from(menu?.querySelectorAll('[role="menuitem"]') ?? []);
             const rect = menu?.getBoundingClientRect();
+            const style = menu ? getComputedStyle(menu) : null;
             const trigger = document.querySelector('[data-smoke-menu-trigger="true"]');
             return {
+              scale: parseFloat(
+                getComputedStyle(document.documentElement)
+                  .getPropertyValue("--ui-scale")
+                  .trim()
+              ),
               labels: items.map((item) => item.textContent.trim()),
               focused: document.activeElement?.textContent.trim() ?? null,
               inViewport: Boolean(rect) &&
@@ -3038,6 +4135,14 @@ def main():
                 rect.right <= window.innerWidth + 1 &&
                 rect.bottom <= window.innerHeight + 1,
               expanded: trigger?.getAttribute("aria-expanded") ?? null,
+              width: rect?.width ?? null,
+              height: rect?.height ?? null,
+              maxWidth: style?.maxWidth ?? null,
+              maxHeight: style?.maxHeight ?? null,
+              borderRadius: style ? parseFloat(style.borderRadius) : null,
+              itemHeights: items.map(
+                (item) => item.getBoundingClientRect().height
+              ),
             };
             """
         )
@@ -3224,10 +4329,31 @@ def main():
                 menu_trigger_tagged is True
                 and menu_opened is True
                 and menu_ready is True
+                and menu_settled is True
                 and menu_initial["labels"] == ["编辑", "更新", "删除"]
                 and menu_initial["focused"] == "编辑"
                 and menu_initial["inViewport"] is True
                 and menu_initial["expanded"] == "true"
+                and menu_initial["scale"] is not None
+                and menu_initial["width"] is not None
+                and menu_initial["height"] is not None
+                and menu_initial["maxWidth"] is not None
+                and menu_initial["maxHeight"] is not None
+                and menu_initial["width"]
+                <= 360 * menu_initial["scale"] + 1
+                and menu_initial["height"]
+                <= 320 * menu_initial["scale"] + 1
+                and menu_initial["borderRadius"] is not None
+                and close_px(
+                    menu_initial["borderRadius"],
+                    14 * menu_initial["scale"],
+                    0.5,
+                )
+                and len(menu_initial["itemHeights"]) == 3
+                and all(
+                    height >= 38 * menu_initial["scale"] - 0.5
+                    for height in menu_initial["itemHeights"]
+                )
                 and menu_keyboard
                 == {
                     "initial": "编辑",
@@ -3279,14 +4405,20 @@ def main():
             """,
             timeout=5,
         )
-        active_delete_disabled = marionette.script(
+        active_delete_state = marionette.script(
             """
             const row = Array.from(document.querySelectorAll(".profile-row"))
               .find((candidate) => candidate.textContent.includes("browser-sub"));
             const hit = row?.querySelector(".profile-hit");
             const item = Array.from(document.querySelectorAll('[role="menuitem"]'))
               .find((candidate) => candidate.textContent.trim() === "删除");
-            return Boolean(hit?.disabled) && Boolean(item?.disabled);
+            return {
+              disabled: Boolean(hit?.disabled) && Boolean(item?.disabled),
+              selected: Boolean(row?.classList.contains("is-selected")),
+              beforeContent: row
+                ? getComputedStyle(row, "::before").content
+                : null,
+            };
             """
         )
         marionette.script(
@@ -3313,7 +4445,13 @@ def main():
             timeout=5,
         )
         checks.append(
-            ("profile-active-delete-disabled", active_delete_disabled is True)
+            (
+                "profile-active-delete-disabled",
+                active_delete_state is not None
+                and active_delete_state["disabled"] is True
+                and active_delete_state["selected"] is True
+                and active_delete_state["beforeContent"] in ("none", "normal"),
+            )
         )
         marionette.open_profile_menu(profile_name)
         marionette.wait_script(
@@ -3334,6 +4472,23 @@ def main():
             """
         )
         marionette.wait_text(f"删除 profile「{profile_name}」及其内容？")
+        marionette.wait_animations("dialog[open]")
+        delete_confirm_state = marionette.script(
+            """
+            const dialog = document.querySelector("dialog[open]");
+            if (!dialog) return null;
+            const scale = parseFloat(
+              getComputedStyle(document.documentElement)
+                .getPropertyValue("--ui-scale")
+                .trim()
+            );
+            return {
+              isConfirm: dialog.classList.contains("dialog-confirm"),
+              width: dialog.getBoundingClientRect().width,
+              scale,
+            };
+            """
+        )
         marionette.click_dialog_button("取消")
         marionette.wait_text_absent("及其内容？")
         delete_cancel_kept = marionette.wait_script(
@@ -3347,7 +4502,15 @@ def main():
         checks.append(
             (
                 "profile-delete-confirm",
-                delete_item_clicked is True and delete_cancel_kept is True,
+                delete_item_clicked is True
+                and delete_cancel_kept is True
+                and delete_confirm_state is not None
+                and delete_confirm_state["isConfirm"]
+                and close_px(
+                    delete_confirm_state["width"],
+                    520 * delete_confirm_state["scale"],
+                    1.0,
+                )
             )
         )
         marionette.click_text("概览")
@@ -3522,7 +4685,13 @@ def main():
                 "settings-groups",
                 marionette.script(
                     """
-                    return document.querySelectorAll(".settings-group").length === 7 &&
+                    const titles = Array.from(
+                      document.querySelectorAll(".settings-group-heading h2")
+                    ).map((heading) => heading.textContent.trim());
+                    return document.querySelectorAll(".settings-group").length === 5 &&
+                      document.querySelectorAll(".settings-group-danger").length === 1 &&
+                      JSON.stringify(titles) ===
+                        JSON.stringify(["外观", "Core 与网络", "同步与更新", "诊断", "危险区"]) &&
                       document.querySelectorAll(".settings-group .card").length === 0 &&
                       document.querySelectorAll("select").length === 0;
                     """
@@ -3959,7 +5128,7 @@ def main():
             and kpi_typography["signatures"]
             and close_px(
                 kpi_typography["signatures"][0]["fontSize"],
-                24 * (kpi_typography["scale"] or 0),
+                26 * (kpi_typography["scale"] or 0),
                 0.05,
             )
             and abs(kpi_typography["signatures"][0]["fontWeight"] - 600) <= 0.5
@@ -4277,14 +5446,19 @@ def main():
                 state["requestedWidth"],
             )
             expected_rounded = round(expected_scale, 3)
-            sidebar_base = 204 if state["requestedWidth"] <= 1180 else 240
+            sidebar_base = 216 if state["requestedWidth"] <= 1180 else 252
             expected_sidebar = sidebar_base * expected_rounded
+            expected_workspace = (
+                state["requestedWidth"] - expected_sidebar
+                if state["requestedWidth"] > 900
+                else state["requestedWidth"]
+            )
             expected_max_width = max(
                 1440 * expected_rounded,
-                0.85 * state["requestedWidth"] - 0.85 * expected_sidebar,
+                0.95 * expected_workspace,
             )
             expected_main_width = min(
-                state["requestedWidth"] - expected_sidebar,
+                expected_workspace,
                 expected_max_width,
             )
             is_ultrawide = (
@@ -4302,16 +5476,16 @@ def main():
                 abs(state["innerWidth"] - state["requestedWidth"]) <= 1
                 and abs(state["innerHeight"] - state["requestedHeight"]) <= 1
                 and abs(state["scale"] - expected_rounded) <= 0.002
-                and abs(state["bodyFontSize"] - 16 * expected_rounded) <= 0.1
+                and abs(state["bodyFontSize"] - 17 * expected_rounded) <= 0.1
                 and state["buttonHeight"] is not None
-                and abs(state["buttonHeight"] - 38 * expected_rounded) <= 0.8
+                and abs(state["buttonHeight"] - 40 * expected_rounded) <= 0.8
                 and state["topbarHeight"] is not None
-                and abs(state["topbarHeight"] - 54 * expected_rounded) <= 0.8
+                and abs(state["topbarHeight"] - 57 * expected_rounded) <= 0.8
                 and state["sidebarWidth"] is not None
                 and abs(state["sidebarWidth"] - expected_sidebar) <= 1.0
                 and state["mainPaddingLeft"] is not None
                 and abs(
-                    state["mainPaddingLeft"] - 24 * expected_rounded
+                    state["mainPaddingLeft"] - 26 * expected_rounded
                 )
                 <= 0.5
                 and state["mainWidth"] is not None
@@ -4413,7 +5587,7 @@ def main():
             len(five_1440) == 5
             and all(
                 box["width"] >= 200 * five_1440_scale - 1
-                and box["height"] >= 96 * five_1440_scale - 0.5
+                and box["height"] >= 104 * five_1440_scale - 0.5
                 for box in five_1440
             )
             and max(box["top"] for box in five_1440)
@@ -4434,7 +5608,7 @@ def main():
             len(five_1180) == 5
             and all(
                 box["width"] >= 200 * five_1180_scale - 1
-                and box["height"] >= 96 * five_1180_scale - 0.5
+                and box["height"] >= 104 * five_1180_scale - 0.5
                 for box in five_1180
             )
             and max(box["top"] for box in five_1180)
@@ -4466,7 +5640,7 @@ def main():
                 and row_two[0]["top"] > row_one[0]["top"]
                 and all(
                     box["width"] >= 200 * three_two_1024_scale - 1
-                    and box["height"] >= 96 * three_two_1024_scale - 0.5
+                    and box["height"] >= 104 * three_two_1024_scale - 0.5
                     for box in three_two_1024
                 )
             )
@@ -4724,7 +5898,7 @@ def main():
                 and len({box["top"] for box in boxes}) == 5
                 and all(
                     box["width"] >= 200 * scale_value - 1
-                    and box["height"] >= 96 * scale_value - 0.5
+                    and box["height"] >= 104 * scale_value - 0.5
                     for box in boxes
                 )
             )
@@ -4741,7 +5915,7 @@ def main():
                 and boxes[4]["width"] > boxes[0]["width"] + 1
                 and all(
                     box["width"] >= 200 * scale_value - 1
-                    and box["height"] >= 96 * scale_value - 0.5
+                    and box["height"] >= 104 * scale_value - 0.5
                     for box in boxes
                 )
             )
@@ -5093,8 +6267,9 @@ def main():
             const doc = frame.contentDocument;
             const win = frame.contentWindow;
             const trigger = doc.getElementById("settings-log-level");
-            const popup = doc.getElementById("settings-log-level-listbox");
-            if (!trigger || !popup) return null;
+            const popup = doc.querySelector(".select-popup");
+            const listbox = doc.getElementById("settings-log-level-listbox");
+            if (!trigger || !popup || !listbox) return null;
             const tr = trigger.getBoundingClientRect();
             const pr = popup.getBoundingClientRect();
             const mainRect = doc.querySelector(".main").getBoundingClientRect();
@@ -5114,7 +6289,7 @@ def main():
               scrollHeight: popup.scrollHeight,
               clientHeight: popup.clientHeight,
               overflowY: style.overflowY,
-              optionCount: popup.querySelectorAll('[role="option"]').length,
+              optionCount: listbox.querySelectorAll('[role="option"]').length,
             };
             """
         )
@@ -5123,7 +6298,7 @@ def main():
             const frame = document.getElementById("responsive-preview");
             const doc = frame.contentDocument;
             const trigger = doc.getElementById("settings-log-level");
-            const popup = doc.getElementById("settings-log-level-listbox");
+            const popup = doc.querySelector(".select-popup");
             if (!trigger || !popup) return null;
             const pr = popup.getBoundingClientRect();
             const target =
@@ -5172,7 +6347,7 @@ def main():
             const doc = frame.contentDocument;
             const win = frame.contentWindow;
             const trigger = doc.getElementById("settings-log-level");
-            const popup = doc.getElementById("settings-log-level-listbox");
+            const popup = doc.querySelector(".select-popup");
             if (!trigger || !popup) return null;
             const selector =
               'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
@@ -5232,7 +6407,7 @@ def main():
             const doc = frame.contentDocument;
             const win = frame.contentWindow;
             const trigger = doc.getElementById("settings-log-level");
-            const popup = doc.getElementById("settings-log-level-listbox");
+            const popup = doc.querySelector(".select-popup");
             if (!trigger || !popup) return null;
             const target = popup.querySelector('[role="option"]') || trigger;
             target.focus();
@@ -5753,8 +6928,9 @@ def main():
             const doc = frame.contentDocument;
             const win = frame.contentWindow;
             const trigger = doc.getElementById("profile-kind");
-            const popup = doc.getElementById("profile-kind-listbox");
-            if (!trigger || !popup) return null;
+            const popup = doc.querySelector(".select-popup");
+            const listbox = doc.getElementById("profile-kind-listbox");
+            if (!trigger || !popup || !listbox) return null;
             const tr = trigger.getBoundingClientRect();
             const pr = popup.getBoundingClientRect();
             return {
@@ -6140,9 +7316,7 @@ def main():
             const win = frame.contentWindow;
             const input = doc.querySelector("#login-password");
             const language = doc.querySelector(".language-toggle");
-            const theme = doc.querySelector(".theme-toggle:not(.language-toggle)");
-            const palette = doc.querySelector(".palette-toggle");
-            const contrast = doc.querySelector(".contrast-toggle");
+            const appearance = doc.querySelector(".login-theme .appearance-trigger");
             return {
               requested: 320,
               actual: win.innerWidth,
@@ -6154,9 +7328,14 @@ def main():
               ) > win.innerWidth + 1,
               inputVisible: Boolean(input) && input.getClientRects().length > 0,
               languageVisible: Boolean(language) && language.getClientRects().length > 0,
-              themeVisible: Boolean(theme) && theme.getClientRects().length > 0,
-              paletteVisible: Boolean(palette) && palette.getClientRects().length > 0,
-              contrastVisible: Boolean(contrast) && contrast.getClientRects().length > 0,
+              appearanceVisible:
+                Boolean(appearance) &&
+                appearance.getClientRects().length > 0 &&
+                appearance.getAttribute("aria-label") === "外观",
+              oldTogglesAbsent:
+                doc.querySelector(".theme-toggle") === null &&
+                doc.querySelector(".palette-toggle") === null &&
+                doc.querySelector(".contrast-toggle") === null,
               headings: doc.querySelectorAll("h1").length,
               nativeSelects: doc.querySelectorAll("select").length,
               touchOffenders: Array.from(
@@ -6196,9 +7375,8 @@ def main():
             and not narrow_login_state["overflow"]
             and narrow_login_state["inputVisible"]
             and narrow_login_state["languageVisible"]
-            and narrow_login_state["themeVisible"]
-            and narrow_login_state["paletteVisible"]
-            and narrow_login_state["contrastVisible"]
+            and narrow_login_state["appearanceVisible"]
+            and narrow_login_state["oldTogglesAbsent"]
             and narrow_login_state["headings"] == 1
             and narrow_login_state["nativeSelects"] == 0
             and not narrow_login_state["touchOffenders"]
@@ -6209,6 +7387,135 @@ def main():
                 file=sys.stderr,
             )
         checks.append(("narrow-login", narrow_login_ok))
+        marionette.script(
+            """
+            const frame = document.getElementById("responsive-preview");
+            const trigger = frame?.contentDocument?.querySelector(
+              ".login-theme .appearance-trigger"
+            );
+            if (!trigger) return false;
+            trigger.click();
+            return true;
+            """
+        )
+        marionette.wait_script(
+            """
+            const frame = document.getElementById("responsive-preview");
+            const doc = frame?.contentDocument;
+            const popover = doc?.querySelector(".appearance-popover[role=dialog]");
+            return Boolean(popover) &&
+              frame.contentWindow.getComputedStyle(popover).visibility === "visible";
+            """,
+            timeout=5,
+        )
+        marionette.wait_script(
+            """
+            const frame = document.getElementById("responsive-preview");
+            const popover = frame?.contentDocument?.querySelector(
+              ".appearance-popover[role=dialog]"
+            );
+            if (!popover) return false;
+            return popover
+              .getAnimations()
+              .every((animation) => animation.playState === "finished");
+            """,
+            timeout=5,
+        )
+        narrow_login_popover_state = marionette.script(
+            """
+            const frame = document.getElementById("responsive-preview");
+            const doc = frame.contentDocument;
+            const win = frame.contentWindow;
+            const popover = doc.querySelector(".appearance-popover[role=dialog]");
+            if (!popover) return null;
+            const rect = popover.getBoundingClientRect();
+            const segmentedItems = Array.from(
+              popover.querySelectorAll(".segmented-item")
+            );
+            const reset = popover.querySelector('[data-action="appearance-reset"]');
+            return {
+              viewportWidth: win.innerWidth,
+              viewportHeight: win.innerHeight,
+              inViewport:
+                rect.left >= -1 &&
+                rect.top >= -1 &&
+                rect.right <= win.innerWidth + 1 &&
+                rect.bottom <= win.innerHeight + 1,
+              noHorizontalOverflow:
+                popover.scrollWidth <= popover.clientWidth + 1 &&
+                Math.max(
+                  doc.documentElement.scrollWidth,
+                  doc.body.scrollWidth
+                ) <= win.innerWidth + 1,
+              minSegmentedHeight:
+                segmentedItems.length > 0
+                  ? Math.min(
+                      ...segmentedItems.map(
+                        (item) => item.getBoundingClientRect().height
+                      )
+                    )
+                  : null,
+              resetHeight: reset
+                ? reset.getBoundingClientRect().height
+                : null,
+            };
+            """
+        )
+        marionette.script(
+            """
+            const frame = document.getElementById("responsive-preview");
+            const doc = frame?.contentDocument;
+            const win = frame?.contentWindow;
+            if (!doc || !win) return false;
+            const target = doc.activeElement || doc.body;
+            target.dispatchEvent(
+              new win.KeyboardEvent("keydown", {
+                key: "Escape",
+                bubbles: true,
+                cancelable: true,
+              })
+            );
+            return true;
+            """
+        )
+        narrow_login_popover_closed = marionette.wait_script(
+            """
+            const frame = document.getElementById("responsive-preview");
+            const doc = frame?.contentDocument;
+            if (!doc) return false;
+            const trigger = doc.querySelector(".login-theme .appearance-trigger");
+            return !doc.querySelector(".appearance-popover") &&
+              Boolean(trigger) &&
+              trigger.getAttribute("aria-expanded") === "false" &&
+              doc.activeElement === trigger;
+            """,
+            timeout=5,
+        )
+        checks.append(
+            (
+                "narrow-login-appearance",
+                narrow_login_popover_state is not None
+                and narrow_login_popover_state["inViewport"]
+                and narrow_login_popover_state["noHorizontalOverflow"]
+                and narrow_login_popover_state["minSegmentedHeight"] is not None
+                and narrow_login_popover_state["minSegmentedHeight"] >= 43.5
+                and narrow_login_popover_state["resetHeight"] is not None
+                and narrow_login_popover_state["resetHeight"] >= 43.5
+                and narrow_login_popover_closed is True,
+            )
+        )
+        if not checks[-1][1]:
+            print(
+                "narrow login appearance debug: "
+                + json.dumps(
+                    {
+                        "state": narrow_login_popover_state,
+                        "closed": narrow_login_popover_closed,
+                    },
+                    ensure_ascii=False,
+                ),
+                file=sys.stderr,
+            )
         if screenshot_dir:
             marionette.screenshot(screenshot_dir / "login-320-preview.png")
 
@@ -6231,9 +7538,14 @@ def main():
                 marionette.script(
                     """
                     const text = document.body.innerText;
+                    const refresh = Array.from(
+                      document.querySelectorAll(".page-header .btn-secondary")
+                    ).find((button) => button.textContent.trim() === "刷新会话");
                     return text.includes("当前设备") &&
                       text.includes("设备会话") &&
-                      text.includes("修改密码");
+                      text.includes("修改密码") &&
+                      Boolean(refresh) &&
+                      refresh.getClientRects().length > 0;
                     """
                 )
                 is True,
