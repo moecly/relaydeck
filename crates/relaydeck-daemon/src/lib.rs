@@ -6,6 +6,7 @@ mod backup_crypto;
 pub(crate) mod core_manager;
 mod core_update;
 mod geo;
+mod ip_info;
 pub(crate) mod package_update;
 mod profile_import;
 pub mod runtime;

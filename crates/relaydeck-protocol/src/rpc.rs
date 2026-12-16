@@ -71,6 +71,7 @@ pub mod method {
     pub const RUNTIME_CONNECTIONS_CLOSE_ALL: &str = "runtime.connections.close_all";
     pub const RUNTIME_VERSION: &str = "runtime.version";
     pub const RUNTIME_HEALTH: &str = "runtime.health";
+    pub const RUNTIME_IP_INFO: &str = "runtime.ip_info";
     pub const RUNTIME_DELAY: &str = "runtime.delay";
     pub const RUNTIME_PROVIDERS: &str = "runtime.providers";
     pub const RUNTIME_PROVIDER_REFRESH: &str = "runtime.provider.refresh";

@@ -3,7 +3,10 @@ use std::io::{Read, Write};
 use std::path::Path;
 
 use fs2::FileExt;
-use relaydeck_protocol::{AppConfig, CURRENT_CONFIG_VERSION, Profile, ProfileKind};
+use relaydeck_protocol::{
+    AppConfig, CURRENT_CONFIG_VERSION, DEFAULT_ALLOWED_ORIGINS, LEGACY_DEFAULT_ALLOWED_ORIGINS,
+    Profile, ProfileKind,
+};
 use tempfile::NamedTempFile;
 
 use crate::paths::Paths;
@@ -228,6 +231,16 @@ impl ConfigStore {
             return Ok(false);
         }
 
+        if config.version < 3
+            && (config.web.allowed_origins.is_empty()
+                || is_legacy_default_allowed_origins(&config.web.allowed_origins))
+        {
+            config.web.allowed_origins = DEFAULT_ALLOWED_ORIGINS
+                .iter()
+                .map(|origin| (*origin).to_string())
+                .collect();
+        }
+
         if config.rules.rules.len() == 1
             && config.rules.rules[0].enabled
             && config.rules.rules[0].value.trim() == "MATCH,DIRECT"
@@ -307,6 +320,14 @@ fn normalize_profile_urls(config: &mut AppConfig) -> bool {
         }
     }
     changed
+}
+
+fn is_legacy_default_allowed_origins(origins: &[String]) -> bool {
+    origins.len() == LEGACY_DEFAULT_ALLOWED_ORIGINS.len()
+        && origins
+            .iter()
+            .zip(LEGACY_DEFAULT_ALLOWED_ORIGINS)
+            .all(|(origin, legacy)| origin == legacy)
 }
 
 fn legacy_generated_profile_file(profile: &Profile) -> Option<&'static str> {
@@ -408,6 +429,62 @@ mod tests {
         assert!(config.profiles.is_empty());
         assert!(config.active_profile.is_none());
         assert!(store.profile_files().expect("profile files").is_empty());
+        assert_eq!(config.web.allowed_origins, vec!["*".to_string()]);
+    }
+
+    #[test]
+    fn migrates_legacy_default_allowed_origins_to_wildcard() {
+        let (_root, store) = test_store();
+        let mut legacy = AppConfig {
+            version: 2,
+            ..AppConfig::default()
+        };
+        legacy.web.allowed_origins = LEGACY_DEFAULT_ALLOWED_ORIGINS
+            .iter()
+            .map(|origin| (*origin).to_string())
+            .collect();
+        store.save(&legacy).expect("save legacy");
+
+        let migrated = store.load_or_create().expect("migrate");
+        assert_eq!(migrated.version, CURRENT_CONFIG_VERSION);
+        assert_eq!(migrated.web.allowed_origins, vec!["*".to_string()]);
+        assert_eq!(
+            store.load().expect("reload").web.allowed_origins,
+            vec!["*".to_string()]
+        );
+    }
+
+    #[test]
+    fn keeps_custom_allowed_origins_during_migration() {
+        let (_root, store) = test_store();
+        let mut legacy = AppConfig {
+            version: 2,
+            ..AppConfig::default()
+        };
+        legacy.web.allowed_origins = vec!["https://proxy.example.com".to_string()];
+        store.save(&legacy).expect("save legacy");
+
+        let migrated = store.load_or_create().expect("migrate");
+        assert_eq!(migrated.version, CURRENT_CONFIG_VERSION);
+        assert_eq!(
+            migrated.web.allowed_origins,
+            vec!["https://proxy.example.com".to_string()]
+        );
+    }
+
+    #[test]
+    fn migrates_empty_allowed_origins_to_wildcard() {
+        let (_root, store) = test_store();
+        let mut legacy = AppConfig {
+            version: 2,
+            ..AppConfig::default()
+        };
+        legacy.web.allowed_origins.clear();
+        store.save(&legacy).expect("save legacy");
+
+        let migrated = store.load_or_create().expect("migrate");
+        assert_eq!(migrated.version, CURRENT_CONFIG_VERSION);
+        assert_eq!(migrated.web.allowed_origins, vec!["*".to_string()]);
     }
 
     #[test]

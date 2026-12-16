@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use relaydeck_protocol::{
     ApiError, ApiResult, AppConfig, CoreKind, CoreState, CoreStatus, ErrorCode, RenderRequest,
     RuntimeCloseResult, RuntimeConnections, RuntimeDelayNode, RuntimeDelayRequest,
-    RuntimeDelayResult, RuntimeHealth, RuntimeMode, RuntimeProviderRefreshRequest,
+    RuntimeDelayResult, RuntimeHealth, RuntimeIpInfo, RuntimeMode, RuntimeProviderRefreshRequest,
     RuntimeProviders, RuntimeProxies, RuntimeProxyNode, RuntimeRule, RuntimeRules,
     RuntimeSelectRequest, RuntimeSelectionResult, RuntimeVersion,
 };
@@ -106,6 +106,20 @@ impl Daemon {
                 }
             }
         }
+    }
+
+    pub async fn runtime_ip_info(&self) -> ApiResult<RuntimeIpInfo> {
+        let config = self.raw_config().await;
+        let direct = crate::ip_info::direct_enabled();
+        if !direct {
+            let health = self.runtime_health().await?;
+            if !health.ready {
+                return Err(ApiError::unavailable(
+                    "core is not running; start the core to query the exit IP",
+                ));
+            }
+        }
+        crate::ip_info::lookup(&config, direct).await
     }
 
     pub async fn runtime_mode(&self) -> ApiResult<RuntimeMode> {

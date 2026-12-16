@@ -17,7 +17,7 @@ use relaydeck_protocol::{
     GeoStatus, GeoUpdateResult, ProfileCreateRequest, ProfileImportRequest, ProfileImportResult,
     ProfileUpdateRequest, RenderRequest, RpcRequest, RpcResponse, RulesUpdateRequest,
     RuntimeCloseResult, RuntimeConnections, RuntimeDelayNode, RuntimeDelayRequest,
-    RuntimeDelayResult, RuntimeHealth, RuntimeMode, RuntimeProviderRefreshRequest,
+    RuntimeDelayResult, RuntimeHealth, RuntimeIpInfo, RuntimeMode, RuntimeProviderRefreshRequest,
     RuntimeProviders, RuntimeProxies, RuntimeRules, RuntimeSelectRequest, RuntimeSelectionResult,
     RuntimeVersion, SystemProxyUpdateRequest, TunConfig, TunPermissionStatus, TunUpdateRequest,
     WebDavConfig, method,
@@ -189,6 +189,9 @@ fn origin_is_allowed(headers: &HeaderMap, allowed: &[HeaderValue]) -> bool {
     let Some(origin) = headers.get(header::ORIGIN) else {
         return true;
     };
+    if allowed.iter().any(|candidate| candidate.as_bytes() == b"*") {
+        return true;
+    }
     if allowed.iter().any(|candidate| candidate == origin) {
         return true;
     }
@@ -291,6 +294,7 @@ fn api_router() -> Router<Arc<Daemon>> {
         .route("/core/tun-permission", get(http_tun_permission))
         .route("/runtime/version", get(http_runtime_version))
         .route("/runtime/health", get(http_runtime_health))
+        .route("/runtime/ip-info", get(http_runtime_ip_info))
         .route("/runtime/proxies", get(http_runtime_proxies))
         .route("/runtime/rules", get(http_runtime_rules))
         .route("/runtime/proxies/select", post(http_runtime_select_proxy))
@@ -480,6 +484,7 @@ async fn dispatch_rpc(daemon: &Arc<Daemon>, request: RpcRequest) -> ApiResult<se
         method::CORE_TUN_PERMISSION => to_value(daemon.tun_permission().await),
         method::RUNTIME_VERSION => to_value(daemon.runtime_version().await?),
         method::RUNTIME_HEALTH => to_value(daemon.runtime_health().await?),
+        method::RUNTIME_IP_INFO => to_value(daemon.runtime_ip_info().await?),
         method::RUNTIME_PROXIES => to_value(daemon.runtime_proxies().await?),
         method::RUNTIME_RULES => to_value(daemon.runtime_rules().await?),
         method::RUNTIME_PROXY_SELECT => {
@@ -1050,6 +1055,18 @@ async fn http_runtime_health(
         .await
         .map_err(error_response)?;
     Ok(Json(daemon.runtime_health().await.map_err(error_response)?))
+}
+
+async fn http_runtime_ip_info(
+    State(daemon): State<Arc<Daemon>>,
+    headers: HeaderMap,
+) -> Result<Json<RuntimeIpInfo>, (StatusCode, Json<ApiError>)> {
+    require_auth(&daemon, &headers)
+        .await
+        .map_err(error_response)?;
+    Ok(Json(
+        daemon.runtime_ip_info().await.map_err(error_response)?,
+    ))
 }
 
 async fn http_runtime_proxies(
@@ -1646,6 +1663,15 @@ mod tests {
         let allowed = parse_allowed_origins(&["http://127.0.0.1:6170".to_string()]);
         let headers = origin_headers("http://127.0.0.1:6170", "127.0.0.1:6170");
         assert!(origin_is_allowed(&headers, &allowed));
+    }
+
+    #[test]
+    fn origin_allowlist_wildcard_accepts_any_origin() {
+        let allowed = parse_allowed_origins(&["*".to_string()]);
+        let headers = origin_headers("https://relaydeck.home-pc.internal", "127.0.0.1:6170");
+        assert!(origin_is_allowed(&headers, &allowed));
+        let preflight = origin_headers("https://relaydeck.work-pc.internal", "127.0.0.1:6170");
+        assert!(origin_is_allowed(&preflight, &allowed));
     }
 
     #[test]

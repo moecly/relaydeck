@@ -4,7 +4,17 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
-pub const CURRENT_CONFIG_VERSION: u32 = 2;
+pub const CURRENT_CONFIG_VERSION: u32 = 3;
+
+pub const DEFAULT_ALLOWED_ORIGINS: &[&str] = &["*"];
+pub const LEGACY_DEFAULT_ALLOWED_ORIGINS: &[&str] = &[
+    "http://127.0.0.1:6170",
+    "http://localhost:6170",
+    "http://127.0.0.1:5173",
+    "http://localhost:5173",
+    "tauri://localhost",
+    "http://tauri.localhost",
+];
 
 fn null_as_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
 where
@@ -32,6 +42,13 @@ fn default_api_port() -> u16 {
 
 fn default_web_port() -> u16 {
     6170
+}
+
+fn default_allowed_origins() -> Vec<String> {
+    DEFAULT_ALLOWED_ORIGINS
+        .iter()
+        .map(|origin| (*origin).to_string())
+        .collect()
 }
 
 fn default_interval() -> u64 {
@@ -436,7 +453,7 @@ pub struct WebConfig {
     pub bind: String,
     #[serde(default = "default_web_port")]
     pub port: u16,
-    #[serde(default)]
+    #[serde(default = "default_allowed_origins")]
     pub allowed_origins: Vec<String>,
     #[serde(default = "default_true")]
     pub enabled: bool,
@@ -447,14 +464,7 @@ impl Default for WebConfig {
         Self {
             bind: default_web_bind(),
             port: default_web_port(),
-            allowed_origins: vec![
-                "http://127.0.0.1:6170".to_string(),
-                "http://localhost:6170".to_string(),
-                "http://127.0.0.1:5173".to_string(),
-                "http://localhost:5173".to_string(),
-                "tauri://localhost".to_string(),
-                "http://tauri.localhost".to_string(),
-            ],
+            allowed_origins: default_allowed_origins(),
             enabled: true,
         }
     }
@@ -975,6 +985,14 @@ mod tests {
     }
 
     #[test]
+    fn web_config_defaults_allowed_origins_when_field_is_omitted() {
+        let config: WebConfig = serde_json::from_str(r#"{"port":6170}"#).expect("deserialize");
+        assert_eq!(config.allowed_origins, vec!["*".to_string()]);
+        assert_eq!(config.bind, "127.0.0.1");
+        assert!(config.enabled);
+    }
+
+    #[test]
     fn default_network_tun_and_dns_match_cvr() {
         let config = AppConfig::default();
         assert!(config.network.ipv6);
@@ -1363,6 +1381,32 @@ pub struct RuntimeHealth {
     pub mode: Option<String>,
     #[serde(default)]
     pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct RuntimeIpInfo {
+    #[serde(default)]
+    pub ip: String,
+    #[serde(default)]
+    pub country_code: String,
+    #[serde(default)]
+    pub country: String,
+    #[serde(default)]
+    pub region: String,
+    #[serde(default)]
+    pub city: String,
+    #[serde(default)]
+    pub asn: String,
+    #[serde(default)]
+    pub organization: String,
+    #[serde(default)]
+    pub asn_organization: String,
+    #[serde(default)]
+    pub longitude: Option<f64>,
+    #[serde(default)]
+    pub latitude: Option<f64>,
+    #[serde(default)]
+    pub timezone: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
