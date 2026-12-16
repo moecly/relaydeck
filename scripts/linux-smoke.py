@@ -72,8 +72,12 @@ def main():
             "PATH": f"{fakebin}{os.pathsep}{env.get('PATH', '')}",
             "RELAYDECK_SMOKE_LOG": str(command_log),
             "XDG_CURRENT_DESKTOP": "niri",
+            "XDG_SESSION_DESKTOP": "niri",
+            "DESKTOP_SESSION": "niri",
         }
     )
+    for key in ("KDE_FULL_SESSION", "GNOME_DESKTOP_SESSION_ID"):
+        env.pop(key, None)
     helper = subprocess.Popen(
         [args.helper, "--socket", str(socket_path)],
         env=env,
@@ -162,10 +166,23 @@ def main():
             {
                 "operation": "system_proxy",
                 "enabled": True,
-                "config": {"backend": "auto"},
+                "config": {
+                    "backend": "auto",
+                    "http_proxy": "http://127.0.0.1:7890",
+                    "https_proxy": "http://127.0.0.1:7890",
+                },
             },
         )
-        checks.append(("proxy-unsupported-desktop-rejected", auto_proxy.get("ok") is False))
+        commands = command_log.read_text()
+        checks.append(
+            (
+                "proxy-auto-falls-back-to-kde",
+                auto_proxy.get("ok") is True
+                and "gsettings list-schemas" in commands
+                and "kwriteconfig6 --file kioslaverc --group Proxy Settings "
+                "--key ProxyType 1" in commands,
+            )
+        )
 
         gnome_proxy = call(
             socket_path,

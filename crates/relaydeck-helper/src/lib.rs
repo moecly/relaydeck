@@ -278,30 +278,103 @@ fn resolve_system_proxy_backend(backend: SystemProxyBackend) -> HelperResult<Sys
         SystemProxyBackend::Gnome | SystemProxyBackend::Kde => Ok(backend),
         SystemProxyBackend::Auto => detect_system_proxy_backend().ok_or_else(|| {
             HelperError::Operation(
-                "no supported desktop proxy backend detected; set system_proxy.backend".to_string(),
+                "no usable desktop proxy backend detected: install gsettings with the org.gnome.system.proxy schema or kwriteconfig6, or set system_proxy.backend".to_string(),
             )
         }),
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct SystemProxyBackendAvailability {
+    gnome: bool,
+    kde: bool,
+}
+
 fn detect_system_proxy_backend() -> Option<SystemProxyBackend> {
-    if std::env::var_os("KDE_FULL_SESSION").is_some() {
+    detect_system_proxy_backend_with(|name| std::env::var(name).ok(), probe_system_proxy_backends)
+}
+
+fn detect_system_proxy_backend_with(
+    env: impl Fn(&str) -> Option<String>,
+    probe: impl FnOnce() -> SystemProxyBackendAvailability,
+) -> Option<SystemProxyBackend> {
+    if env("KDE_FULL_SESSION").is_some_and(|value| !value.is_empty()) {
         return Some(SystemProxyBackend::Kde);
     }
-    let desktop = std::env::var("XDG_CURRENT_DESKTOP")
-        .or_else(|_| std::env::var("DESKTOP_SESSION"))
-        .unwrap_or_default()
-        .to_ascii_lowercase();
+    if env("GNOME_DESKTOP_SESSION_ID").is_some_and(|value| !value.is_empty()) {
+        return Some(SystemProxyBackend::Gnome);
+    }
+    let desktop = [
+        "XDG_CURRENT_DESKTOP",
+        "XDG_SESSION_DESKTOP",
+        "DESKTOP_SESSION",
+    ]
+    .into_iter()
+    .filter_map(env)
+    .collect::<Vec<_>>()
+    .join(":")
+    .to_ascii_lowercase();
     if desktop.contains("kde") || desktop.contains("plasma") {
-        Some(SystemProxyBackend::Kde)
-    } else if ["gnome", "unity", "cinnamon", "mate", "pantheon"]
+        return Some(SystemProxyBackend::Kde);
+    }
+    if ["gnome", "unity", "cinnamon", "mate", "pantheon"]
         .iter()
         .any(|name| desktop.contains(name))
     {
+        return Some(SystemProxyBackend::Gnome);
+    }
+    let availability = probe();
+    if availability.gnome {
         Some(SystemProxyBackend::Gnome)
+    } else if availability.kde {
+        Some(SystemProxyBackend::Kde)
     } else {
         None
     }
+}
+
+fn probe_system_proxy_backends() -> SystemProxyBackendAvailability {
+    SystemProxyBackendAvailability {
+        gnome: gnome_proxy_backend_available(),
+        kde: executable_in_path("kwriteconfig6"),
+    }
+}
+
+fn gnome_proxy_backend_available() -> bool {
+    let Ok(output) = std::process::Command::new("gsettings")
+        .args(["list-schemas"])
+        .output()
+    else {
+        return false;
+    };
+    output.status.success()
+        && String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .any(|schema| schema.trim() == "org.gnome.system.proxy")
+}
+
+fn executable_in_path(program: &str) -> bool {
+    let Some(path) = std::env::var_os("PATH") else {
+        return false;
+    };
+    std::env::split_paths(&path).any(|directory| {
+        let candidate = directory.join(program);
+        let Ok(metadata) = std::fs::metadata(&candidate) else {
+            return false;
+        };
+        if !metadata.is_file() {
+            return false;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            metadata.permissions().mode() & 0o111 != 0
+        }
+        #[cfg(not(unix))]
+        {
+            true
+        }
+    })
 }
 
 pub fn system_proxy_commands(
@@ -309,12 +382,7 @@ pub fn system_proxy_commands(
     config: &SystemProxyConfig,
     pac_url: Option<&str>,
 ) -> HelperResult<Vec<Vec<String>>> {
-    let backend = match config.backend {
-        SystemProxyBackend::Auto => {
-            detect_system_proxy_backend().unwrap_or(SystemProxyBackend::Gnome)
-        }
-        backend => backend,
-    };
+    let backend = resolve_system_proxy_backend(config.backend)?;
     Ok(system_proxy_plan(enabled, config, backend, pac_url)?.required)
 }
 
@@ -416,8 +484,13 @@ fn kde_proxy_plan(
     } else {
         required.push(kwriteconfig("ProxyType", "0"));
     }
+    let qdbus = if executable_in_path("qdbus6") {
+        "qdbus6"
+    } else {
+        "qdbus"
+    };
     let optional = vec![vec![
-        "qdbus6".to_string(),
+        qdbus.to_string(),
         "org.kde.KIO.Scheduler".to_string(),
         "/KIO/Scheduler".to_string(),
         "reparseSlaveConfiguration".to_string(),
@@ -760,6 +833,66 @@ mod tests {
             command.contains("Proxy Config Script")
                 && command.ends_with("http://127.0.0.1:3210/pac")
         }));
+    }
+
+    #[test]
+    fn auto_backend_uses_desktop_environment_hints() {
+        let kde_session = |name: &str| match name {
+            "KDE_FULL_SESSION" => Some("true".to_string()),
+            _ => None,
+        };
+        assert_eq!(
+            detect_system_proxy_backend_with(kde_session, || {
+                SystemProxyBackendAvailability::default()
+            },),
+            Some(SystemProxyBackend::Kde)
+        );
+
+        let plasma = |name: &str| match name {
+            "XDG_SESSION_DESKTOP" => Some("plasma".to_string()),
+            _ => None,
+        };
+        assert_eq!(
+            detect_system_proxy_backend_with(plasma, SystemProxyBackendAvailability::default,),
+            Some(SystemProxyBackend::Kde)
+        );
+
+        let gnome = |name: &str| match name {
+            "XDG_CURRENT_DESKTOP" => Some("ubuntu:GNOME".to_string()),
+            _ => None,
+        };
+        assert_eq!(
+            detect_system_proxy_backend_with(gnome, SystemProxyBackendAvailability::default,),
+            Some(SystemProxyBackend::Gnome)
+        );
+    }
+
+    #[test]
+    fn auto_backend_falls_back_when_desktop_is_unknown() {
+        let niri = |name: &str| match name {
+            "XDG_CURRENT_DESKTOP" | "XDG_SESSION_DESKTOP" | "DESKTOP_SESSION" => {
+                Some("niri".to_string())
+            }
+            _ => None,
+        };
+        assert_eq!(
+            detect_system_proxy_backend_with(niri, || SystemProxyBackendAvailability {
+                gnome: true,
+                kde: true,
+            },),
+            Some(SystemProxyBackend::Gnome)
+        );
+        assert_eq!(
+            detect_system_proxy_backend_with(niri, || SystemProxyBackendAvailability {
+                gnome: false,
+                kde: true,
+            },),
+            Some(SystemProxyBackend::Kde)
+        );
+        assert_eq!(
+            detect_system_proxy_backend_with(niri, SystemProxyBackendAvailability::default,),
+            None
+        );
     }
 
     #[test]

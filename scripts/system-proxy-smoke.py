@@ -102,8 +102,12 @@ def run_smoke(args, home: Path):
             "PATH": f"{gsettings.parent}{os.pathsep}{env.get('PATH', '')}",
             "GSETTINGS_SCHEMA_DIR": str(schema_dir),
             "XDG_CURRENT_DESKTOP": "niri",
+            "XDG_SESSION_DESKTOP": "niri",
+            "DESKTOP_SESSION": "niri",
         }
     )
+    for key in ("KDE_FULL_SESSION", "GNOME_DESKTOP_SESSION_ID"):
+        env.pop(key, None)
     log = open(home / "helper.log", "wb")
     helper = subprocess.Popen(
         [args.helper, "--socket", str(socket_path)],
@@ -114,6 +118,49 @@ def run_smoke(args, home: Path):
     checks = []
     try:
         wait_socket(socket_path)
+        auto = call(
+            socket_path,
+            {
+                "operation": "system_proxy",
+                "enabled": True,
+                "config": {
+                    "backend": "auto",
+                    "http_proxy": "http://127.0.0.1:7890",
+                    "https_proxy": "http://127.0.0.1:7891",
+                    "bypass": ["localhost", "*.example.com"],
+                },
+            },
+        )
+        auto_mode = gsettings_get(
+            gsettings, schema_dir, env, "org.gnome.system.proxy", "mode"
+        )
+        checks.append(
+            (
+                "auto-niri-gnome",
+                auto.get("ok") is True
+                and "GNOME" in auto.get("message", "")
+                and auto_mode == "'manual'",
+            )
+        )
+        auto_disabled = call(
+            socket_path,
+            {
+                "operation": "system_proxy",
+                "enabled": False,
+                "config": {"backend": "auto"},
+            },
+        )
+        checks.append(
+            (
+                "auto-niri-disable",
+                auto_disabled.get("ok") is True
+                and gsettings_get(
+                    gsettings, schema_dir, env, "org.gnome.system.proxy", "mode"
+                )
+                == "'none'",
+            )
+        )
+
         gnome = call(
             socket_path,
             {
