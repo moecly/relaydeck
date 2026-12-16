@@ -146,16 +146,6 @@ def main():
             }
         )
         config["network"]["mixed_port"] = 27890
-        config["tun"].update(
-            {
-                "enabled": True,
-                "device": "relaydeck-tun0",
-                "stack": "system",
-                "auto_route": True,
-                "strict_route": False,
-                "dns_hijack": True,
-            }
-        )
         api(config_url, token, "PUT", config)
         profile = create_local_profile(
             args.port,
@@ -186,12 +176,22 @@ rules:
         )
         checks.append(("helper-available", helper_status["available"] is True))
 
-        core = api(
-            f"http://127.0.0.1:{args.port}/api/v1/core/start",
+        tun_config = {
+            "enabled": True,
+            "device": "relaydeck-tun0",
+            "stack": "system",
+            "auto_route": True,
+            "strict_route": False,
+            "dns_hijack": True,
+        }
+        tun = api(
+            f"http://127.0.0.1:{args.port}/api/v1/tun",
             token,
-            "POST",
-            {},
+            "PUT",
+            {"enabled": True, "config": tun_config},
         )
+        checks.append(("tun-enabled-state", tun["enabled"] is True))
+        core = api(f"http://127.0.0.1:{args.port}/api/v1/core/status", token)
         checks.append(("core-running", core["state"] == "running"))
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline and not link_exists("relaydeck-tun0"):
@@ -226,6 +226,32 @@ rules:
             {},
         )
         checks.append(("core-stopped", stopped["state"] == "stopped"))
+
+        tun = api(
+            f"http://127.0.0.1:{args.port}/api/v1/tun",
+            token,
+            "PUT",
+            {"enabled": True, "config": tun_config},
+        )
+        checks.append(("tun-reenabled-state", tun["enabled"] is True))
+        core = api(f"http://127.0.0.1:{args.port}/api/v1/core/status", token)
+        checks.append(("core-restarted-by-tun", core["state"] == "running"))
+        stopped = api(
+            f"http://127.0.0.1:{args.port}/api/v1/core/stop",
+            token,
+            "POST",
+            {},
+        )
+        checks.append(("core-stopped-again", stopped["state"] == "stopped"))
+        tun = api(
+            f"http://127.0.0.1:{args.port}/api/v1/tun",
+            token,
+            "PUT",
+            {"enabled": False, "config": None},
+        )
+        checks.append(("tun-disabled-without-core", tun["enabled"] is False))
+        core = api(f"http://127.0.0.1:{args.port}/api/v1/core/status", token)
+        checks.append(("core-stays-stopped", core["state"] == "stopped"))
 
         for name, ok in checks:
             print(f"{name}={'ok' if ok else 'FAIL'}")

@@ -318,6 +318,7 @@ fn api_router() -> Router<Arc<Daemon>> {
             "/system-proxy",
             get(http_system_proxy).put(http_update_system_proxy),
         )
+        .route("/proxy-controls", get(http_proxy_controls))
         .route("/webdav", get(http_webdav).put(http_update_webdav))
         .route("/webdav/backup", post(http_webdav_backup))
         .route("/webdav/restore", post(http_webdav_restore))
@@ -518,6 +519,7 @@ async fn dispatch_rpc(daemon: &Arc<Daemon>, request: RpcRequest) -> ApiResult<se
             let update = request.decode_params::<SystemProxyUpdateRequest>()?;
             to_value(daemon.update_system_proxy(update).await?)
         }
+        method::PROXY_CONTROLS => to_value(daemon.proxy_controls_status().await),
         method::WEBDAV_GET => to_value(daemon.config_redacted().await.webdav),
         method::WEBDAV_UPDATE => {
             let update = request.decode_params::<WebDavConfig>()?;
@@ -1340,6 +1342,16 @@ async fn http_update_system_proxy(
             .await
             .map_err(error_response)?,
     ))
+}
+
+async fn http_proxy_controls(
+    State(daemon): State<Arc<Daemon>>,
+    headers: HeaderMap,
+) -> Result<Json<relaydeck_protocol::ProxyControlsStatus>, (StatusCode, Json<ApiError>)> {
+    require_auth(&daemon, &headers)
+        .await
+        .map_err(error_response)?;
+    Ok(Json(daemon.proxy_controls_status().await))
 }
 
 async fn http_webdav(

@@ -1709,6 +1709,28 @@ pub struct SystemProxyUpdateRequest {
     pub config: Option<SystemProxyConfig>,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ProxyControlState {
+    #[serde(default)]
+    pub configured: bool,
+    #[serde(default)]
+    pub applied: bool,
+    #[serde(default)]
+    pub last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ProxyControlsStatus {
+    #[serde(default)]
+    pub system_proxy: ProxyControlState,
+    #[serde(default)]
+    pub tun: ProxyControlState,
+    #[serde(default)]
+    pub core_running: bool,
+    #[serde(default)]
+    pub profile_selected: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WebDavBackupRequest {
     #[serde(default)]

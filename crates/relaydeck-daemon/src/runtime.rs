@@ -1077,6 +1077,15 @@ proxy-groups:
             let mut attempts = state.attempts.lock().expect("attempts lock");
             *attempts.entry(name.clone()).or_default() += 1;
         }
+        if !(name.starts_with("node-")
+            || name.starts_with("dead-")
+            || matches!(name.as_str(), "Auto" | "DeadGroup" | "Nested"))
+        {
+            return Err((
+                StatusCode::NOT_FOUND,
+                Json(serde_json::json!({"message": "resource not found"})),
+            ));
+        }
         let in_flight = state.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
         state.max_in_flight.fetch_max(in_flight, Ordering::SeqCst);
         tokio::time::sleep(std::time::Duration::from_millis(40)).await;

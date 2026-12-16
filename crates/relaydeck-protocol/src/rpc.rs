@@ -48,6 +48,7 @@ pub mod method {
     pub const TUN_UPDATE: &str = "tun.update";
     pub const SYSTEM_PROXY_GET: &str = "system_proxy.get";
     pub const SYSTEM_PROXY_UPDATE: &str = "system_proxy.update";
+    pub const PROXY_CONTROLS: &str = "proxy.controls";
 
     pub const WEBDAV_GET: &str = "webdav.get";
     pub const WEBDAV_UPDATE: &str = "webdav.update";
