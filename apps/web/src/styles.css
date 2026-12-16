@@ -3666,60 +3666,73 @@ button.proxy-node-main:focus-visible,
 
 /* Settings appearance and diagnostics */
 
-.appearance-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--panel-gap);
+.setting-rows {
+  display: flex;
+  margin: calc(-1 * var(--panel-pad));
+  flex-direction: column;
 }
 
-.appearance-row {
+.setting-row {
   display: flex;
   min-width: 0;
+  min-height: var(--row-compact);
   align-items: center;
   justify-content: space-between;
-  gap: var(--space-5);
+  gap: var(--space-7);
   padding: var(--space-4) var(--panel-pad);
-  border: var(--hairline) solid var(--border-soft);
-  border-radius: var(--radius-tile);
-  background: var(--surface-panel);
 }
 
-.appearance-copy {
+.setting-row + .setting-row {
+  border-top: var(--hairline) solid var(--border-soft);
+}
+
+.setting-row-text {
   display: flex;
   min-width: 0;
+  flex: 1 1 auto;
   flex-direction: column;
   gap: var(--space-1);
 }
 
-.appearance-copy strong {
+.setting-row-text strong {
   font-size: var(--text-sm-lg);
-  font-weight: var(--weight-semibold);
+  font-weight: var(--weight-medium);
   line-height: var(--leading-snug);
 }
 
-.appearance-copy span {
+.setting-row-text span {
+  max-width: 52ch;
   color: var(--text-muted);
-  font-size: var(--text-xs);
+  font-size: var(--text-xs-lg);
   line-height: var(--leading-body);
 }
 
-.appearance-row .theme-toggle,
-.appearance-row .appearance-toggle {
+.setting-row-control {
+  display: flex;
+  flex: none;
+  width: clamp(
+    calc(132px * var(--ui-scale)),
+    42%,
+    calc(280px * var(--ui-scale))
+  );
+  justify-content: flex-end;
+}
+
+.setting-row-control > .segmented,
+.setting-row-control > .btn,
+.setting-row-control > .language-toggle {
+  width: 100%;
+}
+
+.setting-row-control .language-toggle {
+  justify-content: center;
   border: var(--hairline) solid var(--border);
   background: var(--surface-card);
-  flex: none;
 }
 
-.appearance-row .theme-toggle:hover,
-.appearance-row .appearance-toggle:hover {
+.setting-row-control .language-toggle:hover {
   border-color: var(--border-strong);
   background: var(--surface-hover);
-}
-
-.appearance-row .appearance-toggle.is-on {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-  color: var(--accent-ink);
 }
 
 .diagnostics-summary {
@@ -3742,8 +3755,15 @@ button.proxy-node-main:focus-visible,
 }
 
 @media (max-width: 720px) {
-  .appearance-grid {
-    grid-template-columns: minmax(0, 1fr);
+  .setting-row {
+    align-items: stretch;
+    flex-direction: column;
+    gap: var(--space-4);
+  }
+
+  .setting-row-control {
+    width: 100%;
+    max-width: none;
   }
 }
 

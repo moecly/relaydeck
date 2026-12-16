@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import type { ReactNode } from "react";
 import { api } from "../api/client";
 import {
   notificationSupport,
@@ -23,6 +24,7 @@ import type {
   WebDavConfig,
 } from "../api/types";
 import { useDraft } from "../hooks/useDraft";
+import { useAppearance } from "../hooks/useAppearance";
 import {
   clampText,
   coreTone,
@@ -99,6 +101,26 @@ function SectionActions({
   );
 }
 
+function SettingRow({
+  title,
+  description,
+  children,
+}: {
+  title: ReactNode;
+  description?: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <div className="setting-row">
+      <div className="setting-row-text">
+        <strong>{title}</strong>
+        {description && <span>{description}</span>}
+      </div>
+      <div className="setting-row-control">{children}</div>
+    </div>
+  );
+}
+
 function resultSummary(result: Record<string, unknown>) {
   return clampText(JSON.stringify(result), 220);
 }
@@ -138,6 +160,7 @@ export function SettingsPage({
   onToggleTun: (enabled: boolean, override?: TunConfig) => Promise<boolean>;
 }) {
   const { t } = useI18n();
+  const { resetAppearance } = useAppearance();
   const sectionLabel = (section: Section) =>
     t(SECTION_LABELS[section][0], SECTION_LABELS[section][1]);
   const coreDraft = useDraft<CoreConfig>(config.core, JSON.stringify(config.core));
@@ -616,68 +639,85 @@ export function SettingsPage({
 
       <SettingsGroup
         description={t(
-          "Theme, colorblind palette, high contrast and language apply immediately in this browser.",
-          "主题、色盲配色、高对比与语言会立即在此浏览器生效。",
+          "Theme, density, contrast, palette, motion and language apply immediately in this browser.",
+          "主题、密度、对比度、色板、动效与语言会立即在此浏览器生效。",
         )}
         icon="palette"
         title={t("Appearance", "外观")}
       >
-        <div className="appearance-grid">
-          <div className="appearance-row">
-            <div className="appearance-copy">
-              <strong>{t("Theme", "主题")}</strong>
-              <span>
-                {t(
-                  "Follow the system or choose a light or dark surface.",
-                  "跟随系统，或选择浅色 / 深色界面。",
-                )}
-              </span>
-            </div>
+        <div className="setting-rows">
+          <SettingRow
+            description={t(
+              "Follow the system or choose a light or dark surface.",
+              "跟随系统，或选择浅色 / 深色界面。",
+            )}
+            title={t("Theme", "主题")}
+          >
             <AppearanceField kind="theme" />
-          </div>
-          <div className="appearance-row">
-            <div className="appearance-copy">
-              <strong>{t("Colorblind palette", "色盲配色")}</strong>
-              <span>
-                {t(
-                  "Use a colorblind-safe status palette.",
-                  "使用对色盲更友好的状态配色。",
-                )}
-              </span>
-            </div>
-            <AppearanceField kind="palette" />
-          </div>
-          <div className="appearance-row">
-            <div className="appearance-copy">
-              <strong>{t("High contrast", "高对比")}</strong>
-              <span>
-                {t(
-                  "Increase border and text contrast for low-light or low-vision use.",
-                  "提高边框与文字对比度，适合弱视或低对比环境。",
-                )}
-              </span>
-            </div>
+          </SettingRow>
+          <SettingRow
+            description={t(
+              "Keep the workbench default or opt into a denser or roomier layout.",
+              "保持工作台默认，或显式切换更紧凑 / 更宽松的布局。",
+            )}
+            title={t("Density", "密度")}
+          >
+            <AppearanceField kind="density" />
+          </SettingRow>
+          <SettingRow
+            description={t(
+              "Follow the system, force standard contrast, or increase border and text contrast.",
+              "跟随系统、固定标准对比度，或提高边框与文字对比度。",
+            )}
+            title={t("Contrast", "对比度")}
+          >
             <AppearanceField kind="contrast" />
-          </div>
-          <div className="appearance-row">
-            <div className="appearance-copy">
-              <strong>{t("Language", "语言")}</strong>
-              <span>
-                {t(
-                  "Switch the interface language immediately.",
-                  "立即切换界面语言。",
-                )}
-              </span>
-            </div>
+          </SettingRow>
+          <SettingRow
+            description={t(
+              "Use a colorblind-safe status palette.",
+              "使用对色盲更友好的状态配色。",
+            )}
+            title={t("Palette", "色板")}
+          >
+            <AppearanceField kind="palette" />
+          </SettingRow>
+          <SettingRow
+            description={t(
+              "Follow system reduced motion, or choose full or reduced feedback explicitly.",
+              "跟随系统减少动态，或显式选择完整 / 减少动效。",
+            )}
+            title={t("Motion", "动效")}
+          >
+            <AppearanceField kind="motion" />
+          </SettingRow>
+          <SettingRow
+            description={t(
+              "Switch the interface language immediately.",
+              "立即切换界面语言。",
+            )}
+            title={t("Language", "语言")}
+          >
             <LanguageToggle />
-          </div>
+          </SettingRow>
+          <SettingRow
+            description={t(
+              "Restore theme, density, contrast, palette and motion to their defaults.",
+              "将主题、密度、对比度、色板与动效恢复为默认值。",
+            )}
+            title={t("Reset appearance", "重置外观")}
+          >
+            <Button onClick={resetAppearance} size="sm" variant="secondary">
+              {t("Reset", "重置")}
+            </Button>
+          </SettingRow>
         </div>
       </SettingsGroup>
 
       <SettingsGroup
         description={t(
-          "Core process, ingress ports, WebUI, helper status and managed core binaries.",
-          "内核进程、入口端口、WebUI 与托管内核二进制。",
+          "Core process, ingress ports, WebUI, managed core binaries, TUN, system proxy, DNS and Geo.",
+          "内核进程、入口端口、WebUI、托管内核二进制、TUN、系统代理、DNS 与 Geo。",
         )}
         icon="server"
         title={t("Core and network", "Core 与网络")}
@@ -1041,16 +1081,6 @@ export function SettingsPage({
           onNotice={onNotice}
           onRefresh={onRefresh}
         />
-      </SettingsGroup>
-
-      <SettingsGroup
-        description={t(
-          "TUN routing, on-demand authorization and desktop system proxy.",
-          "TUN 路由、按需授权与桌面系统代理。",
-        )}
-        icon="shield"
-        title={t("Network and proxy", "网络与代理")}
-      >
         <SettingsSection
           actions={
             <SectionActions
@@ -1402,16 +1432,6 @@ export function SettingsPage({
         </SettingsSection>
 
         <TunPermissionCard embedded onError={onError} onNotice={onNotice} />
-      </SettingsGroup>
-
-      <SettingsGroup
-        description={t(
-          "DNS resolution policy and Geo data files managed by the daemon.",
-          "由 daemon 管理的 DNS 解析策略与 Geo 数据文件。",
-        )}
-        icon="globe"
-        title={t("DNS and Geo", "DNS 与 Geo")}
-      >
         <DnsSettingsCard
           dirty={dnsDirty}
           disabled={settingsLocked}
