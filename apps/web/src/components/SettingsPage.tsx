@@ -8,10 +8,13 @@ import {
 import type {
   AppConfig,
   CoreConfig,
+  DaemonEvent,
+  DaemonStatus,
   DnsConfig,
   GeoConfig,
   HelperStatus,
   NetworkConfig,
+  ProxyControlsStatus,
   SystemProxyConfig,
   TunConfig,
   UpdateConfig,
@@ -20,20 +23,32 @@ import type {
   WebDavConfig,
 } from "../api/types";
 import { useDraft } from "../hooks/useDraft";
-import { clampText, errorMessage, updateTone } from "../format";
+import {
+  clampText,
+  coreTone,
+  errorMessage,
+  formatDate,
+  updateTone,
+} from "../format";
 import { useI18n } from "../i18n";
 import { ConfirmDialog } from "./Modal";
 import { Icon } from "./icons";
+import { proxyControlStatus } from "./ProxyControls";
 import {
   Badge,
   Banner,
   Button,
+  ContrastToggle,
   CopyValue,
   DirtyBadge,
+  EmptyState,
   Field,
+  LanguageToggle,
   PageHeader,
+  PaletteToggle,
   SettingsGroup,
   SettingsSection,
+  ThemeToggle,
   Toggle,
 } from "./primitives";
 import { SelectField } from "./SelectField";
@@ -93,19 +108,36 @@ function resultSummary(result: Record<string, unknown>) {
 export function SettingsPage({
   config,
   helper,
+  status,
   updateStatus,
+  events,
+  busy,
   onRefresh,
   onError,
   onNotice,
   onDirtyChange,
+  proxyControls,
+  onCore,
+  onToggleSystemProxy,
+  onToggleTun,
 }: {
   config: AppConfig;
   helper: HelperStatus | null;
+  status: DaemonStatus;
   updateStatus: UpdateStatus | null;
+  events: DaemonEvent[];
+  busy: string | null;
   onRefresh: () => Promise<void>;
   onError: (message: string) => void;
   onNotice: (message: string) => void;
   onDirtyChange: (dirty: boolean) => void;
+  proxyControls: ProxyControlsStatus | null;
+  onCore: (action: "start" | "stop" | "reload") => Promise<void>;
+  onToggleSystemProxy: (
+    enabled: boolean,
+    override?: SystemProxyConfig,
+  ) => Promise<boolean>;
+  onToggleTun: (enabled: boolean, override?: TunConfig) => Promise<boolean>;
 }) {
   const { t } = useI18n();
   const sectionLabel = (section: Section) =>
@@ -157,7 +189,14 @@ export function SettingsPage({
     geoDirty ||
     webdavDirty ||
     updatesDirty;
-  const actionBusy = action !== null || saving !== null;
+  const actionBusy = action !== null || saving !== null || busy !== null;
+  const settingsLocked = saving === "all" || busy !== null;
+  const tunControlStatus = proxyControls
+    ? proxyControlStatus(proxyControls.tun)
+    : null;
+  const systemProxyControlStatus = proxyControls
+    ? proxyControlStatus(proxyControls.system_proxy)
+    : null;
 
   useEffect(() => {
     onDirtyChange(anyDirty);
@@ -205,6 +244,28 @@ export function SettingsPage({
         .map((item) => item.trim())
         .filter(Boolean),
     }));
+  }
+
+  async function toggleTunNow(checked: boolean) {
+    const preserveDraft = tunDraft.dirty;
+    const saved = await onToggleTun(checked);
+    if (!saved) return;
+    if (preserveDraft) {
+      tunDraft.update((current) => ({ ...current, enabled: checked }));
+    } else {
+      tunDraft.reset();
+    }
+  }
+
+  async function toggleSystemProxyNow(checked: boolean) {
+    const preserveDraft = proxyDraft.dirty;
+    const saved = await onToggleSystemProxy(checked);
+    if (!saved) return;
+    if (preserveDraft) {
+      proxyDraft.update((current) => ({ ...current, enabled: checked }));
+    } else {
+      proxyDraft.reset();
+    }
   }
 
   async function saveAll() {
@@ -458,6 +519,7 @@ export function SettingsPage({
     webdavDirty && sectionLabel("webdav"),
     updatesDirty && sectionLabel("updates"),
   ].filter((value): value is string => Boolean(value));
+  const recentEvents = events.slice(-8).reverse();
 
   const confirmCopy =
     confirmAction === "restore"
@@ -512,7 +574,7 @@ export function SettingsPage({
               {t("Reset all", "重置全部")}
             </Button>
             <Button
-              disabled={!anyDirty || action !== null}
+              disabled={!anyDirty || action !== null || busy !== null}
               loading={saving === "all"}
               onClick={() => void saveAll()}
               size="sm"
@@ -556,8 +618,68 @@ export function SettingsPage({
 
       <SettingsGroup
         description={t(
+          "Theme, colorblind palette, high contrast and language apply immediately in this browser.",
+          "主题、色盲配色、高对比与语言会立即在此浏览器生效。",
+        )}
+        icon="palette"
+        title={t("Appearance", "外观")}
+      >
+        <div className="appearance-grid">
+          <div className="appearance-row">
+            <div className="appearance-copy">
+              <strong>{t("Theme", "主题")}</strong>
+              <span>
+                {t(
+                  "Follow the system or choose a light or dark surface.",
+                  "跟随系统，或选择浅色 / 深色界面。",
+                )}
+              </span>
+            </div>
+            <ThemeToggle />
+          </div>
+          <div className="appearance-row">
+            <div className="appearance-copy">
+              <strong>{t("Colorblind palette", "色盲配色")}</strong>
+              <span>
+                {t(
+                  "Use a colorblind-safe status palette.",
+                  "使用对色盲更友好的状态配色。",
+                )}
+              </span>
+            </div>
+            <PaletteToggle />
+          </div>
+          <div className="appearance-row">
+            <div className="appearance-copy">
+              <strong>{t("High contrast", "高对比")}</strong>
+              <span>
+                {t(
+                  "Increase border and text contrast for low-light or low-vision use.",
+                  "提高边框与文字对比度，适合弱视或低对比环境。",
+                )}
+              </span>
+            </div>
+            <ContrastToggle />
+          </div>
+          <div className="appearance-row">
+            <div className="appearance-copy">
+              <strong>{t("Language", "语言")}</strong>
+              <span>
+                {t(
+                  "Switch the interface language immediately.",
+                  "立即切换界面语言。",
+                )}
+              </span>
+            </div>
+            <LanguageToggle />
+          </div>
+        </div>
+      </SettingsGroup>
+
+      <SettingsGroup
+        description={t(
           "Core process, ingress ports, WebUI, helper status and managed core binaries.",
-          "内核进程、入口端口、WebUI、helper 状态与托管内核二进制。",
+          "内核进程、入口端口、WebUI 与托管内核二进制。",
         )}
         icon="server"
         title={t("Core and network", "Core 与网络")}
@@ -576,7 +698,7 @@ export function SettingsPage({
           )}
           title={t("Core process and ports", "内核进程与端口")}
         >
-          <fieldset className="settings-fieldset" disabled={saving === "all"}>
+          <fieldset className="settings-fieldset" disabled={settingsLocked}>
             <div className="form-grid three">
             <Field htmlFor="settings-core-kind" label="Core kind">
               <SelectField
@@ -852,7 +974,7 @@ export function SettingsPage({
           )}
           title="WebUI"
         >
-          <fieldset className="settings-fieldset" disabled={saving === "all"}>
+          <fieldset className="settings-fieldset" disabled={settingsLocked}>
             <div className="form-grid three">
             <Field htmlFor="settings-web-bind" label="Bind">
               <input
@@ -921,42 +1043,6 @@ export function SettingsPage({
           onNotice={onNotice}
           onRefresh={onRefresh}
         />
-
-        <SettingsSection
-          description={t(
-            "Privileged operations use a fixed request enum over a Unix socket.",
-            "特权操作通过固定枚举与 Unix socket 下发。",
-          )}
-          title="Helper"
-        >
-          <dl className="kv">
-            <div>
-              <dt>status</dt>
-              <dd>
-                <Badge tone={helper?.available ? "success" : "warning"}>
-                  {helper?.available ? "available" : "unavailable"}
-                </Badge>
-              </dd>
-            </div>
-            <div>
-              <dt>socket</dt>
-              <dd>
-                {helper?.socket_path ? (
-                  <CopyValue
-                    label={t("Helper socket path", "Helper socket 路径")}
-                    value={helper.socket_path}
-                  />
-                ) : (
-                  "—"
-                )}
-              </dd>
-            </div>
-            <div>
-              <dt>message</dt>
-              <dd>{helper?.message ?? "—"}</dd>
-            </div>
-          </dl>
-        </SettingsSection>
       </SettingsGroup>
 
       <SettingsGroup
@@ -976,26 +1062,40 @@ export function SettingsPage({
             />
           }
           description={t(
-            "mihomo creates the device and routes; mihomo needs CAP_NET_ADMIN.",
-            "mihomo 创建设备与路由；mihomo 需要 CAP_NET_ADMIN。",
+            "mihomo creates the device and routes; the switch applies immediately and rolls back on failure. mihomo needs CAP_NET_ADMIN.",
+            "mihomo 创建设备与路由；开关立即应用，失败会回滚；mihomo 需要 CAP_NET_ADMIN。",
           )}
           title="TUN"
         >
           <div className="section-toggle-head">
             <Toggle
-              checked={tunDraft.value.enabled}
+              checked={proxyControls?.tun.configured ?? config.tun.enabled}
+              disabled={actionBusy}
               label={t("Enable TUN", "启用 TUN")}
-              onChange={(checked) =>
-                tunDraft.update((current) => ({ ...current, enabled: checked }))
-              }
+              onChange={(checked) => void toggleTunNow(checked)}
             />
-            <Badge tone={helper?.tun_supported ? "success" : "warning"}>
-              {helper?.tun_supported
-                ? t("helper ready", "helper 就绪")
-                : t("helper not verified", "helper 未验证")}
-            </Badge>
+            <div className="button-row">
+              {busy === "tun" && (
+                <Badge tone="info">{t("Applying…", "应用中…")}</Badge>
+              )}
+              {tunControlStatus && (
+                <Badge tone={tunControlStatus.tone}>
+                  {t(tunControlStatus.label[0], tunControlStatus.label[1])}
+                </Badge>
+              )}
+              <Badge tone={helper?.tun_supported ? "success" : "warning"}>
+                {helper?.tun_supported
+                  ? t("helper ready", "helper 就绪")
+                  : t("helper not verified", "helper 未验证")}
+              </Badge>
+            </div>
           </div>
-          <fieldset className="settings-fieldset" disabled={saving === "all"}>
+          {proxyControls?.tun.last_error && (
+            <p className="proxy-control-error" role="status">
+              {proxyControls.tun.last_error}
+            </p>
+          )}
+          <fieldset className="settings-fieldset" disabled={settingsLocked}>
             <div className="form-grid">
               <Field htmlFor="settings-tun-stack" label="Stack">
                 <SelectField
@@ -1118,26 +1218,48 @@ export function SettingsPage({
             />
           }
           description={t(
-            "Supports GNOME and KDE; in auto mode the daemon serves PAC and periodically verifies the system proxy.",
-            "支持 GNOME 与 KDE；auto 模式由 daemon 提供 PAC 并周期校验系统代理。",
+            "Supports GNOME and KDE; the switch applies immediately and rolls back on failure. In auto mode the daemon serves PAC and periodically verifies the system proxy.",
+            "支持 GNOME 与 KDE；开关立即应用，失败会回滚；auto 模式由 daemon 提供 PAC 并周期校验系统代理。",
           )}
           title={t("System proxy", "系统代理")}
         >
           <div className="section-toggle-head">
             <Toggle
-              checked={proxyDraft.value.enabled}
-              label={t("Enable system proxy", "启用系统代理")}
-              onChange={(checked) =>
-                proxyDraft.update((current) => ({ ...current, enabled: checked }))
+              checked={
+                proxyControls?.system_proxy.configured ??
+                config.system_proxy.enabled
               }
+              disabled={actionBusy}
+              label={t("Enable system proxy", "启用系统代理")}
+              onChange={(checked) => void toggleSystemProxyNow(checked)}
             />
-            <Badge tone={helper?.system_proxy_supported ? "success" : "warning"}>
-              {helper?.system_proxy_supported
-                ? t("helper ready", "helper 就绪")
-                : t("helper not verified", "helper 未验证")}
-            </Badge>
+            <div className="button-row">
+              {busy === "system-proxy" && (
+                <Badge tone="info">{t("Applying…", "应用中…")}</Badge>
+              )}
+              {systemProxyControlStatus && (
+                <Badge tone={systemProxyControlStatus.tone}>
+                  {t(
+                    systemProxyControlStatus.label[0],
+                    systemProxyControlStatus.label[1],
+                  )}
+                </Badge>
+              )}
+              <Badge
+                tone={helper?.system_proxy_supported ? "success" : "warning"}
+              >
+                {helper?.system_proxy_supported
+                  ? t("helper ready", "helper 就绪")
+                  : t("helper not verified", "helper 未验证")}
+              </Badge>
+            </div>
           </div>
-          <fieldset className="settings-fieldset" disabled={saving === "all"}>
+          {proxyControls?.system_proxy.last_error && (
+            <p className="proxy-control-error" role="status">
+              {proxyControls.system_proxy.last_error}
+            </p>
+          )}
+          <fieldset className="settings-fieldset" disabled={settingsLocked}>
             <div className="form-grid">
               <Field htmlFor="settings-proxy-backend" label="Backend">
                 <SelectField
@@ -1294,7 +1416,7 @@ export function SettingsPage({
       >
         <DnsSettingsCard
           dirty={dnsDirty}
-          disabled={saving === "all"}
+          disabled={settingsLocked}
           embedded
           onChange={dnsDraft.update}
           onReset={dnsDraft.reset}
@@ -1304,7 +1426,7 @@ export function SettingsPage({
 
         <GeoSettingsCard
           dirty={geoDirty}
-          disabled={saving === "all"}
+          disabled={settingsLocked}
           embedded
           onChange={geoDraft.update}
           onError={onError}
@@ -1336,7 +1458,7 @@ export function SettingsPage({
           )}
           title="WebDAV"
         >
-          <fieldset className="settings-fieldset" disabled={saving === "all"}>
+          <fieldset className="settings-fieldset" disabled={settingsLocked}>
             <div className="form-grid three">
             <Toggle
               checked={webdavDraft.value.enabled}
@@ -1591,7 +1713,7 @@ export function SettingsPage({
             <p className="section-note update-notes">{updateStatus.notes}</p>
           )}
           <div className="section-divider" />
-          <fieldset className="settings-fieldset" disabled={saving === "all"}>
+          <fieldset className="settings-fieldset" disabled={settingsLocked}>
             <div className="form-grid three">
             <Toggle
               checked={updatesDraft.value.enabled}
@@ -1737,6 +1859,203 @@ export function SettingsPage({
               </dd>
             </div>
           </dl>
+        </SettingsSection>
+      </SettingsGroup>
+
+      <SettingsGroup
+        description={t(
+          "Core lifecycle, local paths, helper capabilities and recent daemon events for troubleshooting.",
+          "用于排查问题的核心生命周期、本地路径、helper 能力与最近 daemon 事件。",
+        )}
+        icon="terminal"
+        title={t("Diagnostics", "诊断")}
+      >
+        <SettingsSection
+          actions={
+            <div className="button-row">
+              <Button
+                disabled={actionBusy || status.core.state === "running"}
+                icon={<Icon name="activity" size={15} />}
+                onClick={() => void onCore("start")}
+                size="sm"
+                variant="secondary"
+              >
+                {t("Start", "启动")}
+              </Button>
+              <Button
+                disabled={actionBusy || status.core.state !== "running"}
+                icon={<Icon name="refresh" size={15} />}
+                onClick={() => void onCore("reload")}
+                size="sm"
+                variant="secondary"
+              >
+                {t("Reload config", "重载配置")}
+              </Button>
+              <Button
+                disabled={actionBusy || status.core.state === "stopped"}
+                icon={<Icon name="x" size={15} />}
+                onClick={() => void onCore("stop")}
+                size="sm"
+                variant="danger"
+              >
+                {t("Stop", "停止")}
+              </Button>
+            </div>
+          }
+          description={t(
+            "The fake core validates lifecycle behavior without mihomo.",
+            "fake core 用于无 mihomo 环境的生命周期验证。",
+          )}
+          title={t("Core lifecycle", "核心生命周期")}
+        >
+          <div className="diagnostics-summary">
+            <Badge tone={coreTone(status.core.state)}>
+              {status.core.state}
+            </Badge>
+            <span>
+              {status.core.kind}
+              {status.core.pid ? ` · pid ${status.core.pid}` : ""}
+              {status.core.version ? ` · ${status.core.version}` : ""}
+              {status.core.managed ? ` · ${status.core.channel}` : " · external"}
+            </span>
+            <span className="muted">
+              {status.core.message || t("No core message", "无核心消息")}
+            </span>
+          </div>
+        </SettingsSection>
+
+        <SettingsSection
+          description={t(
+            "Resolved daemon paths and core binary used by this instance.",
+            "当前实例解析出的 daemon 路径与核心 binary。",
+          )}
+          title={t("Paths", "路径")}
+        >
+          <dl className="kv">
+            <div>
+              <dt>config</dt>
+              <dd>
+                <CopyValue
+                  label={t("Config path", "配置路径")}
+                  value={status.config_path}
+                />
+              </dd>
+            </div>
+            <div>
+              <dt>data</dt>
+              <dd>
+                <CopyValue
+                  label={t("Data directory", "数据目录")}
+                  value={status.data_dir}
+                />
+              </dd>
+            </div>
+            <div>
+              <dt>{t("socket", "socket")}</dt>
+              <dd>
+                <CopyValue
+                  label={t("Daemon socket", "daemon socket")}
+                  value={status.socket_path}
+                />
+              </dd>
+            </div>
+            <div>
+              <dt>{t("core binary", "内核 binary")}</dt>
+              <dd>
+                {status.core.binary ? (
+                  <CopyValue
+                    label={t("Core binary path", "内核 binary 路径")}
+                    value={status.core.binary}
+                  />
+                ) : (
+                  "—"
+                )}
+              </dd>
+            </div>
+            <div>
+              <dt>last error</dt>
+              <dd>{status.last_error ?? status.core.last_error ?? "—"}</dd>
+            </div>
+          </dl>
+        </SettingsSection>
+
+        <SettingsSection
+          description={t(
+            "Privileged operations use a fixed request enum over a Unix socket; the daemon never runs as root.",
+            "特权操作通过固定枚举与 Unix socket 下发；daemon 不以 root 运行。",
+          )}
+          title="Helper"
+        >
+          <dl className="kv">
+            <div>
+              <dt>status</dt>
+              <dd>
+                <Badge tone={helper?.available ? "success" : "warning"}>
+                  {helper?.available ? "available" : "unavailable"}
+                </Badge>
+              </dd>
+            </div>
+            <div>
+              <dt>{t("socket", "socket")}</dt>
+              <dd>
+                {helper?.socket_path ? (
+                  <CopyValue
+                    label={t("Helper socket path", "Helper socket 路径")}
+                    value={helper.socket_path}
+                  />
+                ) : (
+                  "—"
+                )}
+              </dd>
+            </div>
+            <div>
+              <dt>TUN</dt>
+              <dd>{helper?.tun_supported ? "supported" : "not verified"}</dd>
+            </div>
+            <div>
+              <dt>system proxy</dt>
+              <dd>
+                {helper?.system_proxy_supported
+                  ? "supported"
+                  : "not verified"}
+              </dd>
+            </div>
+            <div>
+              <dt>message</dt>
+              <dd>{helper?.message ?? "—"}</dd>
+            </div>
+          </dl>
+        </SettingsSection>
+
+        <SettingsSection
+          description={t(
+            "SSE reconnects automatically; only events from the current session are kept here.",
+            "SSE 断线会自动重连；这里只保留当前会话事件。",
+          )}
+          title={t("Recent events", "最近事件")}
+        >
+          {recentEvents.length === 0 ? (
+            <EmptyState
+              hint={t(
+                "Events appear here after starting/stopping the core or changing config.",
+                "启动/停止 core 或修改配置后会出现在这里。",
+              )}
+              icon="terminal"
+              title={t("No events yet", "还没有事件")}
+            />
+          ) : (
+            <ul className="event-list">
+              {recentEvents.map((event) => (
+                <li className="event-item" key={`${event.sequence}-${event.kind}`}>
+                  <Badge tone="info">{event.kind}</Badge>
+                  <span className="mono muted">{formatDate(event.timestamp)}</span>
+                  <code className="event-payload">
+                    {clampText(JSON.stringify(event.payload), 160)}
+                  </code>
+                </li>
+              ))}
+            </ul>
+          )}
         </SettingsSection>
       </SettingsGroup>
 

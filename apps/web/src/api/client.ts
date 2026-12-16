@@ -24,6 +24,7 @@ import type {
   ProfileImportRequest,
   ProfileImportResult,
   ProfileUpdateRequest,
+  ProxyControlsStatus,
   RenderResult,
   Rule,
   RulesUpdateRequest,
@@ -457,6 +458,10 @@ class ApiClient {
       method: "PUT",
       body: JSON.stringify({ enabled, config }),
     });
+  }
+
+  proxyControls() {
+    return this.request<ProxyControlsStatus>("/api/v1/proxy-controls");
   }
 
   webdav() {

@@ -10,10 +10,15 @@ import type {
   RuntimeProviders,
   RuntimeTraffic,
 } from "../api/types";
-import { errorMessage, type Tone } from "../format";
+import { errorMessage, formatBytes } from "../format";
 import { useI18n } from "../i18n";
 import { ConfirmDialog } from "./Modal";
 import { Icon } from "./icons";
+import {
+  ProxyNodeList,
+  delayTone,
+  type DelayDisplay,
+} from "./ProxyControls";
 import { SelectField } from "./SelectField";
 import {
   Badge,
@@ -28,34 +33,7 @@ import {
   Spinner,
 } from "./primitives";
 
-function formatBytes(bytes: number) {
-  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
-  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
-  const index = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
-  return `${(bytes / 1024 ** index).toFixed(index === 0 ? 0 : 1)} ${units[index]}`;
-}
-
-function delayTone(
-  delay: number | undefined,
-): Tone {
-  if (delay === undefined || delay <= 0) return "neutral";
-  if (delay <= 150) return "success";
-  if (delay <= 400) return "warning";
-  return "danger";
-}
-
-interface DelayDisplay {
-  label: string;
-  tone: Tone;
-  title?: string;
-}
-
-function lastDelay(history: { delay: number }[]) {
-  for (let index = history.length - 1; index >= 0; index -= 1) {
-    if (history[index].delay > 0) return history[index].delay;
-  }
-  return undefined;
-}
+type RuntimeTab = "proxies" | "connections" | "logs";
 
 function matchesConnection(connection: RuntimeConnection, query: string) {
   if (!query) return true;
@@ -89,6 +67,10 @@ export function RuntimePage({
   const [mode, setMode] = useState(config.network.mode);
   const [providers, setProviders] = useState<RuntimeProviders | null>(null);
   const [delays, setDelays] = useState<Record<string, DelayDisplay>>({});
+  const [tab, setTab] = useState<RuntimeTab>("proxies");
+  const [proxyQuery, setProxyQuery] = useState("");
+  const [groupOverrides, setGroupOverrides] = useState<Record<string, boolean>>({});
+  const [providersOpen, setProvidersOpen] = useState(false);
   const [connectionQuery, setConnectionQuery] = useState("");
   const [showClosed, setShowClosed] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
@@ -102,7 +84,13 @@ export function RuntimePage({
     pausedRef.current = logsPaused;
   }, [logsPaused]);
 
-  const offline = health !== null && !health.ready;
+  const runtimeReady = health?.ready === true;
+  const offline = health !== null && !runtimeReady;
+  const canAutoStart =
+    config.core.kind === "mihomo" &&
+    config.core.auto_start &&
+    Boolean(config.active_profile);
+  const actionsOffline = offline && !canAutoStart;
 
   const load = useCallback(async () => {
     try {
@@ -148,12 +136,20 @@ export function RuntimePage({
   }, [load]);
 
   useEffect(() => {
+    if (!runtimeReady) {
+      setTrafficLive(false);
+      return;
+    }
     const controller = new AbortController();
     void api.streamRuntimeTraffic(setTraffic, controller.signal, setTrafficLive);
     return () => controller.abort();
-  }, []);
+  }, [runtimeReady]);
 
   useEffect(() => {
+    if (!runtimeReady) {
+      setLogsLive(false);
+      return;
+    }
     const controller = new AbortController();
     setLogs([]);
     void api.streamRuntimeLogs(
@@ -166,7 +162,7 @@ export function RuntimePage({
       setLogsLive,
     );
     return () => controller.abort();
-  }, [level]);
+  }, [level, runtimeReady]);
 
   async function selectNode(group: string, name: string) {
     setBusy(`select:${group}:${name}`);
@@ -393,15 +389,46 @@ export function RuntimePage({
       : entry.payload.toLowerCase().includes(logFilter.trim().toLowerCase()),
   );
   const coreVersion = health?.version ?? proxies?.version;
+  const proxySearch = proxyQuery.trim().toLowerCase();
+  const filteredProxyGroups = visibleGroups.flatMap((group) => {
+    const groupMatches =
+      !proxySearch ||
+      group.name.toLowerCase().includes(proxySearch) ||
+      group.kind.toLowerCase().includes(proxySearch);
+    const members =
+      proxySearch && !groupMatches
+        ? group.members.filter((member) => {
+            const node = proxies?.nodes[member];
+            return (
+              member.toLowerCase().includes(proxySearch) ||
+              Boolean(node?.type.toLowerCase().includes(proxySearch))
+            );
+          })
+        : group.members;
+    if (proxySearch && !groupMatches && members.length === 0) return [];
+    const defaultExpanded =
+      visibleGroups.findIndex((item) => item.name === group.name) === 0;
+    const expanded = Boolean(proxySearch) || (groupOverrides[group.name] ?? defaultExpanded);
+    return [{ group, members, expanded, defaultExpanded }];
+  });
+  const totalNodes = visibleGroups.reduce(
+    (total, group) => total + group.members.length,
+    0,
+  );
 
   return (
     <div className="page-stack motion-view-in">
       {offline && (
         <Banner title={t("Offline preview", "离线预览")} tone="warning">
-          {t(
-            "The core is stopped. Proxy groups come from the active profile; connections, traffic, logs and live actions require starting the core.",
-            "核心未运行。这里显示当前 profile 的代理组；连接、流量、日志和实时操作需要启动核心。",
-          )}
+          {canAutoStart
+            ? t(
+                "The core is stopped. Latency tests, mode and node switching start it automatically; connections, traffic and logs resume afterward.",
+                "核心未运行。测速、切换模式或节点时会自动启动核心；连接、流量与日志会在启动后恢复。",
+              )
+            : t(
+                "The core is stopped. Proxy groups come from the active profile; connections, traffic, logs and live actions require starting the core.",
+                "核心未运行。这里显示当前 profile 的代理组；连接、流量、日志和实时操作需要启动核心。",
+              )}
         </Banner>
       )}
       {error && (
@@ -445,13 +472,9 @@ export function RuntimePage({
 
       <KpiStrip columns={4} label={t("Runtime metrics", "运行指标")}>
         <KpiItem
-          label={t("Mode", "模式")}
-          note={
-            offline
-              ? t("profile preview", "profile 预览")
-              : t("Switch through daemon", "通过 daemon 切换")
-          }
-          value={mode}
+          label={t("Groups", "代理组")}
+          note={`${visibleGroups.length} ${t("groups", "个组")} · ${totalNodes} ${t("nodes", "个节点")}`}
+          value={visibleGroups.length}
         />
         <KpiItem
           label="Traffic"
@@ -467,7 +490,11 @@ export function RuntimePage({
         <KpiItem
           flashOnChange
           label="Core"
-          note={`${health?.mode ?? mode} · ${visibleGroups.length} ${t("groups", "个组")}`}
+          note={
+            offline
+              ? t("profile preview", "profile 预览")
+              : `${t("controller", "控制器")} ${health?.ready ? t("ready", "就绪") : t("offline", "离线")}`
+          }
           value={
             offline
               ? t("profile preview", "profile 预览")
@@ -478,277 +505,354 @@ export function RuntimePage({
         />
       </KpiStrip>
 
-      <div className="runtime-toolbar">
-        <div className="runtime-toolbar-copy">
-          <span className="runtime-toolbar-label">
-            {t("Runtime mode", "运行模式")}
-          </span>
-          <span className="section-note">
-            {offline
-              ? t(
-                  "Profile preview; start the core to switch modes.",
-                  "profile 预览；启动核心后可切换模式。",
-                )
-              : t(
-                  "Applied through the daemon and mihomo external-controller.",
-                  "通过 daemon 与 mihomo external-controller 应用。",
-                )}
-          </span>
-        </div>
-        <SegmentedControl
-          disabled={offline || busy === "mode"}
-          label={t("Runtime mode", "运行模式")}
-          onChange={(next) => void changeMode(next)}
+      <div className="runtime-tabs">
+        <SegmentedControl<RuntimeTab>
+          className="runtime-tabs-control"
+          label={t("Runtime views", "运行视图")}
+          onChange={setTab}
           options={[
-            { value: "rule", label: "rule" },
-            { value: "global", label: "global" },
-            { value: "direct", label: "direct" },
+            {
+              value: "proxies",
+              label: `${t("Proxies", "代理")} ${visibleGroups.length}`,
+            },
+            {
+              value: "connections",
+              label: `${t("Connections", "连接")} ${activeConnections.length}`,
+            },
+            {
+              value: "logs",
+              label: `${t("Logs", "日志")} ${logs.length}`,
+            },
           ]}
-          value={mode}
+          value={tab}
         />
       </div>
 
-      <Card
-        title={t("Proxy groups", "代理组")}
-        subtitle={t(
-          "Selector groups switch nodes directly; URLTest/Fallback show the current choice and delay.",
-          "Selector 可直接切换节点；URLTest/Fallback 显示当前选择与延迟。",
-        )}
-      >
-        {visibleGroups.length === 0 ? (
-          <EmptyState
-            title={t("No proxy groups", "没有代理组")}
-            hint={t(
-              "The configuration needs proxy-groups.",
-              "配置中需要 proxy-groups。",
+      {tab === "proxies" && (
+        <>
+          <div className="runtime-toolbar">
+            <div className="runtime-toolbar-copy">
+              <span className="runtime-toolbar-label">
+                {t("Runtime mode", "运行模式")}
+              </span>
+              <span className="section-note">
+                {actionsOffline
+                  ? t(
+                      "Profile preview; start the core to switch modes.",
+                      "profile 预览；启动核心后可切换模式。",
+                    )
+                  : offline
+                    ? t(
+                        "Profile preview; switching starts the core automatically.",
+                        "profile 预览；切换时会自动启动核心。",
+                      )
+                  : t(
+                      "Applied through the daemon and mihomo external-controller.",
+                      "通过 daemon 与 mihomo external-controller 应用。",
+                    )}
+              </span>
+            </div>
+            <SegmentedControl
+              disabled={actionsOffline || busy === "mode"}
+              label={t("Runtime mode", "运行模式")}
+              onChange={(next) => void changeMode(next)}
+              options={[
+                { value: "rule", label: "rule" },
+                { value: "global", label: "global" },
+                { value: "direct", label: "direct" },
+              ]}
+              value={mode}
+            />
+          </div>
+
+          <Card
+            actions={
+              <input
+                aria-label={t(
+                  "Search proxy groups or nodes",
+                  "搜索代理组或节点",
+                )}
+                className="input input-compact"
+                onChange={(event) => setProxyQuery(event.target.value)}
+                placeholder={t(
+                  "Search groups or nodes",
+                  "搜索组或节点",
+                )}
+                type="search"
+                value={proxyQuery}
+              />
+            }
+            title={t("Proxy groups", "代理组")}
+            subtitle={t(
+              "Selector groups switch nodes directly; URLTest/Fallback show the current choice and delay.",
+              "Selector 可直接切换节点；URLTest/Fallback 显示当前选择与延迟。",
             )}
-          />
-        ) : (
-          <div className="proxy-groups">
-            {visibleGroups.map((group) => {
-              const selector = group.kind.toLowerCase() === "selector";
-              return (
-                <section className="proxy-group" key={group.name}>
-                  <header>
-                    <div>
-                      <strong>{group.name}</strong>
-                      <span className="muted"> {group.kind}</span>
-                    </div>
-                    <div className="button-row">
-                      {delays[group.name] && (
-                        <Badge
-                          title={delays[group.name].title}
-                          tone={delays[group.name].tone}
+          >
+            {visibleGroups.length === 0 ? (
+              <EmptyState
+                title={t("No proxy groups", "没有代理组")}
+                hint={t(
+                  "The configuration needs proxy-groups.",
+                  "配置中需要 proxy-groups。",
+                )}
+              />
+            ) : filteredProxyGroups.length === 0 ? (
+              <EmptyState
+                action={
+                  <Button
+                    onClick={() => setProxyQuery("")}
+                    size="sm"
+                    variant="secondary"
+                  >
+                    {t("Clear search", "清除搜索")}
+                  </Button>
+                }
+                hint={t(
+                  "Try a different group or node name, or clear the search.",
+                  "请尝试其他代理组或节点名称，或清除搜索。",
+                )}
+                title={t(
+                  "No proxy groups match the search",
+                  "没有匹配的代理组或节点",
+                )}
+              />
+            ) : (
+              <div className="proxy-groups">
+                {filteredProxyGroups.map(({ group, members, expanded }) => {
+                  const selector = group.kind.toLowerCase() === "selector";
+                  const groupIndex = visibleGroups.findIndex(
+                    (item) => item.name === group.name,
+                  );
+                  const panelId = `runtime-proxy-group-${groupIndex}`;
+                  return (
+                    <section className="proxy-group" key={group.name}>
+                      <header className="proxy-group-head">
+                        <button
+                          aria-controls={panelId}
+                          aria-expanded={expanded}
+                          className="proxy-group-toggle"
+                          disabled={Boolean(proxySearch)}
+                          onClick={() =>
+                            setGroupOverrides((current) => ({
+                              ...current,
+                              [group.name]: !expanded,
+                            }))
+                          }
+                          title={
+                            proxySearch
+                              ? t(
+                                  "Clear search to collapse groups.",
+                                  "清除搜索后可折叠代理组。",
+                                )
+                              : expanded
+                                ? t("Collapse group", "折叠代理组")
+                                : t("Expand group", "展开代理组")
+                          }
+                          type="button"
                         >
-                          {delays[group.name].label}
-                        </Badge>
-                      )}
-                      <Badge tone="info">{group.now ?? "—"}</Badge>
-                      <Button
-                        disabled={offline || busy === `delay:${group.name}`}
-                        onClick={() => void testDelay(group.name, true)}
-                        size="sm"
-                        variant="secondary"
-                      >
-                        {t("Test group", "整组测速")}
-                      </Button>
-                      {group.now && (
-                        <Button
-                          disabled={offline || busy === `delay:${group.now}`}
-                          onClick={() => void testDelay(group.now!, false)}
-                          size="sm"
-                          variant="secondary"
-                        >
-                          {t("Test current node", "当前节点测速")}
-                        </Button>
-                      )}
-                    </div>
-                  </header>
-                  {selector ? (
-                    <div className="chip-row">
-                      {group.members.map((member) => {
-                        const node = proxies?.nodes[member];
-                        const delay = node ? lastDelay(node.history) : undefined;
-                        const current = group.now === member;
-                        return (
-                          <span className="chip-wrap" key={member}>
-                            <button
-                              aria-busy={
-                                busy === `select:${group.name}:${member}` ||
-                                undefined
-                              }
-                              aria-pressed={current}
-                              className={`chip ${current ? "chip-active" : ""}`}
+                          <Icon
+                            className={`proxy-group-chevron${
+                              expanded ? " is-expanded" : ""
+                            }`}
+                            name="chevron-down"
+                            size={16}
+                          />
+                          <span className="proxy-group-title">
+                            <strong>{group.name}</strong>
+                            <span className="muted">
+                              {group.kind} · {members.length}
+                              {proxySearch &&
+                              members.length !== group.members.length
+                                ? `/${group.members.length}`
+                                : ""}{" "}
+                              {t("nodes", "个节点")}
+                            </span>
+                          </span>
+                        </button>
+                        <div className="proxy-group-meta">
+                          {delays[group.name] && (
+                            <Badge
+                              title={delays[group.name].title}
+                              tone={delays[group.name].tone}
+                            >
+                              {delays[group.name].label}
+                            </Badge>
+                          )}
+                          <span className="proxy-group-current">
+                            <Badge
+                              tone="accent"
+                              title={group.now ?? undefined}
+                            >
+                              {group.now ?? "—"}
+                            </Badge>
+                          </span>
+                          {!selector && (
+                            <Badge tone="neutral">
+                              {t("auto", "自动")}
+                            </Badge>
+                          )}
+                          <Button
+                            disabled={
+                              actionsOffline || busy === `delay:${group.name}`
+                            }
+                            onClick={() => void testDelay(group.name, true)}
+                            size="sm"
+                            variant="secondary"
+                          >
+                            {t("Test group", "整组测速")}
+                          </Button>
+                          {group.now && (
+                            <Button
                               disabled={
-                                offline || busy === `select:${group.name}:${member}`
+                                actionsOffline || busy === `delay:${group.now}`
                               }
-                              onClick={() => void selectNode(group.name, member)}
-                              title={node?.type}
-                              type="button"
+                              onClick={() => void testDelay(group.now!, false)}
+                              size="sm"
+                              variant="secondary"
                             >
-                              <span>{member}</span>
-                              {delay !== undefined && (
-                                <Badge tone={delayTone(delay)}>{delay} ms</Badge>
-                              )}
-                              {delays[member] && (
-                                <Badge
-                                  title={delays[member].title}
-                                  tone={delays[member].tone}
-                                >
-                                  {delays[member].label}
-                                </Badge>
-                              )}
-                            </button>
-                            <button
-                              aria-busy={
-                                busy === `delay:${member}` || undefined
-                              }
-                              aria-label={t(
-                                "Test {name} delay",
-                                "测试 {name} 延迟",
-                                { name: member },
-                              )}
-                              className="chip-delay"
-                              disabled={offline || busy === `delay:${member}`}
-                              onClick={() => void testDelay(member, false)}
-                              title={t("Test {name} delay", "测试 {name} 延迟", {
-                                name: member,
-                              })}
-                              type="button"
-                            >
-                              <Icon name="zap" size={14} />
-                            </button>
-                          </span>
-                        );
-                      })}
-                    </div>
-                  ) : (
-                    <div className="chip-row">
-                      {group.members.slice(0, 40).map((member) => (
-                        <span className="chip-wrap" key={member}>
-                          <span
-                            className={`chip ${group.now === member ? "chip-active" : ""}`}
-                          >
-                            {member}
-                            {delays[member] && (
-                              <Badge
-                                title={delays[member].title}
-                                tone={delays[member].tone}
-                              >
-                                {delays[member].label}
-                              </Badge>
-                            )}
-                          </span>
-                          <button
-                            aria-busy={busy === `delay:${member}` || undefined}
-                            aria-label={t(
-                              "Test {name} delay",
-                              "测试 {name} 延迟",
-                              { name: member },
-                            )}
-                            className="chip-delay"
-                            disabled={offline || busy === `delay:${member}`}
-                            onClick={() => void testDelay(member, false)}
-                            title={t("Test {name} delay", "测试 {name} 延迟", {
-                              name: member,
-                            })}
-                            type="button"
-                          >
-                            <Icon name="zap" size={14} />
-                          </button>
-                        </span>
-                      ))}
-                      {group.members.length > 40 && (
-                        <span className="muted">
-                          +{group.members.length - 40} {t("more", "更多")}
-                        </span>
+                              {t("Test current node", "当前节点测速")}
+                            </Button>
+                          )}
+                        </div>
+                      </header>
+                      {expanded && (
+                        <div className="proxy-group-body" id={panelId}>
+                          <ProxyNodeList
+                            busy={busy}
+                            delays={delays}
+                            group={{ ...group, members }}
+                            nodes={proxies?.nodes ?? {}}
+                            offline={actionsOffline}
+                            onSelect={(groupName, nodeName) =>
+                              void selectNode(groupName, nodeName)
+                            }
+                            onTestDelay={(nodeName) =>
+                              void testDelay(nodeName, false)
+                            }
+                          />
+                        </div>
                       )}
-                    </div>
-                  )}
-                </section>
-              );
-            })}
-          </div>
-        )}
-      </Card>
-
-      <Card
-        actions={
-          <Badge tone="neutral">
-            {(providers?.proxies.length ?? 0) + (providers?.rules.length ?? 0)}{" "}
-            {t("items", "个")}
-          </Badge>
-        }
-        icon="cloud"
-        subtitle={t(
-          "mihomo owns provider content; the daemon lists metadata and triggers refreshes.",
-          "provider 内容由 mihomo 管理；daemon 只列出元数据并触发刷新。",
-        )}
-        title="Provider"
-      >
-        {!providers || (providers.proxies.length === 0 && providers.rules.length === 0) ? (
-          <EmptyState
-            title={t("No providers", "没有 provider")}
-            hint={t(
-              "Providers appear after configuring proxy-providers or rule-providers.",
-              "配置 proxy-providers 或 rule-providers 后会显示。",
+                    </section>
+                  );
+                })}
+              </div>
             )}
-          />
-        ) : (
-          <div className="table-wrap">
-            <table className="data-table">
-              <caption className="sr-only">
-                {t("Proxy and rule providers", "代理与规则 provider")}
-              </caption>
-              <thead>
-                <tr>
-                  <th scope="col">{t("Type", "类型")}</th>
-                  <th scope="col">{t("Name", "名称")}</th>
-                  <th scope="col">vehicle</th>
-                  <th className="num" scope="col">
-                    {t("Items", "条目")}
-                  </th>
-                  <th scope="col">{t("Updated", "更新时间")}</th>
-                  <th scope="col">
-                    <span className="sr-only">{t("Actions", "操作")}</span>
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {[...providers.proxies, ...providers.rules].map((provider) => (
-                  <tr key={`${provider.kind}:${provider.name}`}>
-                    <td>
-                      <Badge tone={provider.kind === "proxy" ? "info" : "neutral"}>
-                        {provider.kind}
-                      </Badge>
-                    </td>
-                    <td className="mono">{provider.name}</td>
-                    <td className="mono">{provider.vehicle_type || "—"}</td>
-                    <td className="mono num">{provider.item_count}</td>
-                    <td className="mono">{provider.updated_at ?? "—"}</td>
-                    <td>
-                      <Button
-                        disabled={
-                          offline ||
-                          busy === `provider:${provider.kind}:${provider.name}`
-                        }
-                        onClick={() =>
-                          void refreshProvider(provider.kind, provider.name)
-                        }
-                        size="sm"
-                        variant="secondary"
-                      >
-                        {t("Refresh", "刷新")}
-                      </Button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </Card>
+          </Card>
 
+          <Card
+            actions={
+              <div className="button-row">
+                <Badge tone="neutral">
+                  {(providers?.proxies.length ?? 0) +
+                    (providers?.rules.length ?? 0)}{" "}
+                  {t("items", "个")}
+                </Badge>
+                <Button
+                  aria-expanded={providersOpen}
+                  onClick={() => setProvidersOpen((current) => !current)}
+                  size="sm"
+                  variant="secondary"
+                >
+                  {providersOpen ? t("Hide", "收起") : t("Show", "展开")}
+                </Button>
+              </div>
+            }
+            className="runtime-provider-card"
+            icon="cloud"
+            subtitle={t(
+              "mihomo owns provider content; the daemon lists metadata and triggers refreshes.",
+              "provider 内容由 mihomo 管理；daemon 只列出元数据并触发刷新。",
+            )}
+            title="Provider"
+          >
+            {!providersOpen ? (
+              <p className="section-note">
+                {t(
+                  "Provider metadata is collapsed to keep proxy groups easy to scan.",
+                  "Provider 元数据默认折叠，避免干扰代理组扫读。",
+                )}
+              </p>
+            ) : !providers ||
+              (providers.proxies.length === 0 && providers.rules.length === 0) ? (
+              <EmptyState
+                title={t("No providers", "没有 provider")}
+                hint={t(
+                  "Providers appear after configuring proxy-providers or rule-providers.",
+                  "配置 proxy-providers 或 rule-providers 后会显示。",
+                )}
+              />
+            ) : (
+              <div className="table-wrap">
+                <table className="data-table">
+                  <caption className="sr-only">
+                    {t("Proxy and rule providers", "代理与规则 provider")}
+                  </caption>
+                  <thead>
+                    <tr>
+                      <th scope="col">{t("Type", "类型")}</th>
+                      <th scope="col">{t("Name", "名称")}</th>
+                      <th scope="col">vehicle</th>
+                      <th className="num" scope="col">
+                        {t("Items", "条目")}
+                      </th>
+                      <th scope="col">{t("Updated", "更新时间")}</th>
+                      <th scope="col">
+                        <span className="sr-only">
+                          {t("Actions", "操作")}
+                        </span>
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {[...providers.proxies, ...providers.rules].map(
+                      (provider) => (
+                        <tr key={`${provider.kind}:${provider.name}`}>
+                          <td>
+                            <Badge
+                              tone={
+                                provider.kind === "proxy" ? "info" : "neutral"
+                              }
+                            >
+                              {provider.kind}
+                            </Badge>
+                          </td>
+                          <td className="mono">{provider.name}</td>
+                          <td className="mono">
+                            {provider.vehicle_type || "—"}
+                          </td>
+                          <td className="mono num">{provider.item_count}</td>
+                          <td className="mono">{provider.updated_at ?? "—"}</td>
+                          <td>
+                            <Button
+                              disabled={
+                                offline ||
+                                busy ===
+                                  `provider:${provider.kind}:${provider.name}`
+                              }
+                              onClick={() =>
+                                void refreshProvider(
+                                  provider.kind,
+                                  provider.name,
+                                )
+                              }
+                              size="sm"
+                              variant="secondary"
+                            >
+                              {t("Refresh", "刷新")}
+                            </Button>
+                          </td>
+                        </tr>
+                      ),
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </Card>
+        </>
+      )}
+
+      {tab === "connections" && (
       <Card
         title={t("Connections", "连接")}
         subtitle={t(
@@ -939,7 +1043,9 @@ export function RuntimePage({
           </>
         )}
       </Card>
+      )}
 
+      {tab === "logs" && (
       <Card
         title={t("Core logs", "内核日志")}
         subtitle={t(
@@ -1031,6 +1137,7 @@ export function RuntimePage({
           </ul>
         )}
       </Card>
+      )}
       <ConfirmDialog
         busy={busy === "close-all"}
         confirmLabel={t("Close all", "关闭全部")}

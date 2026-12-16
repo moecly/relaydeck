@@ -15,6 +15,7 @@ export type IconName =
   | "globe"
   | "info"
   | "logout"
+  | "more"
   | "moon"
   | "monitor"
   | "overview"
@@ -88,6 +89,13 @@ const paths: Record<IconName, ReactNode> = {
     <>
       <path d="M10 4H5v16h5" />
       <path d="M14 8l4 4-4 4M9 12h9" />
+    </>
+  ),
+  more: (
+    <>
+      <circle cx="5" cy="12" r="1.6" fill="currentColor" stroke="none" />
+      <circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none" />
+      <circle cx="19" cy="12" r="1.6" fill="currentColor" stroke="none" />
     </>
   ),
   moon: <path d="M20.4 14.4A8.4 8.4 0 0 1 9.6 3.6 8.6 8.6 0 1 0 20.4 14.4Z" />,

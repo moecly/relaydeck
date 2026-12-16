@@ -19,12 +19,21 @@ import {
   CopyValue,
   EmptyState,
   Field,
+  IconButton,
   PageHeader,
   Toggle,
 } from "./primitives";
 import { SelectField } from "./SelectField";
+import { ActionMenu } from "./ActionMenu";
+import type { ActionMenuItem, ActionMenuAnchor } from "./ActionMenu";
 
 const DEFAULT_CONTENT = "proxies: []\n";
+
+interface ProfileMenuState {
+  profileId: string;
+  anchor: ActionMenuAnchor;
+  returnFocusTo: HTMLElement;
+}
 
 export function ProfilesPage({
   profiles,
@@ -60,6 +69,7 @@ export function ProfilesPage({
   const [editError, setEditError] = useState<string | null>(null);
   const [discard, setDiscard] = useState<"create" | "edit" | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Profile | null>(null);
+  const [menu, setMenu] = useState<ProfileMenuState | null>(null);
   const [importOpen, setImportOpen] = useState(false);
   const [importUrl, setImportUrl] = useState("");
   const [importName, setImportName] = useState("");
@@ -96,6 +106,12 @@ export function ProfilesPage({
     },
     [onDirtyChange],
   );
+
+  useEffect(() => {
+    if (menu && !profiles.some((profile) => profile.id === menu.profileId)) {
+      setMenu(null);
+    }
+  }, [menu, profiles]);
 
   function resetCreate() {
     setName("");
@@ -213,6 +229,7 @@ export function ProfilesPage({
   }
 
   async function selectProfile(profile: Profile) {
+    if (busy || profile.selected) return;
     setBusy(profile.id);
     try {
       await api.selectProfile(profile.id);
@@ -388,6 +405,38 @@ export function ProfilesPage({
     setDiscard(null);
   }
 
+  const menuProfile = menu
+    ? profiles.find((profile) => profile.id === menu.profileId) ?? null
+    : null;
+  const menuItems: ActionMenuItem[] = menuProfile
+    ? [
+        {
+          id: "edit",
+          icon: "edit",
+          label: t("Edit", "编辑"),
+          onSelect: () => void openEditor(menuProfile),
+        },
+        ...(menuProfile.kind === "subscription"
+          ? [
+              {
+                id: "update",
+                icon: "refresh" as const,
+                label: t("Update", "更新"),
+                onSelect: () => void updateSubscription(menuProfile),
+              },
+            ]
+          : []),
+        {
+          id: "delete",
+          icon: "trash",
+          tone: "danger" as const,
+          disabled: menuProfile.selected || busy === menuProfile.id,
+          label: t("Delete", "删除"),
+          onSelect: () => setDeleteTarget(menuProfile),
+        },
+      ]
+    : [];
+
   return (
     <div className="page-stack motion-view-in">
       <PageHeader
@@ -467,8 +516,50 @@ export function ProfilesPage({
             {profiles.map((profile) => {
               const rowBusy = busy === profile.id;
               const quota = parseSubscriptionUserinfo(profile.subscription_userinfo);
+              const rowLabel = profile.selected
+                ? t(
+                    "{name} is the active profile",
+                    "{name} 当前已激活",
+                    { name: profile.name },
+                  )
+                : t("Switch to {name}", "切换到 {name}", {
+                    name: profile.name,
+                  });
+              const menuOpen = menu?.profileId === profile.id;
               return (
-                <div className="profile-row" key={profile.id}>
+                <div
+                  className={`profile-row${profile.selected ? " is-selected" : ""}${
+                    rowBusy ? " is-busy" : ""
+                  }`}
+                  key={profile.id}
+                  onContextMenu={(event) => {
+                    if (rowBusy) return;
+                    event.preventDefault();
+                    const focusTarget =
+                      event.currentTarget.querySelector<HTMLButtonElement>(
+                        ".profile-hit",
+                      );
+                    if (!focusTarget) return;
+                    setMenu({
+                      profileId: profile.id,
+                      anchor: {
+                        kind: "point",
+                        x: event.clientX,
+                        y: event.clientY,
+                      },
+                      returnFocusTo: focusTarget,
+                    });
+                  }}
+                >
+                  <button
+                    aria-label={rowLabel}
+                    aria-pressed={profile.selected}
+                    className="profile-hit"
+                    disabled={rowBusy || profile.selected}
+                    onClick={() => void selectProfile(profile)}
+                    title={rowLabel}
+                    type="button"
+                  />
                   <div className="profile-main">
                     <div className="profile-title">
                       <strong>{profile.name}</strong>
@@ -520,44 +611,39 @@ export function ProfilesPage({
                     </div>
                   </div>
                   <div className="profile-actions">
-                    <Button
-                      disabled={rowBusy || profile.selected}
-                      onClick={() => void selectProfile(profile)}
-                      size="sm"
-                      variant="secondary"
-                    >
-                      {t("Select", "选择")}
-                    </Button>
-                    <Button
+                    <IconButton
+                      aria-expanded={menuOpen}
+                      aria-haspopup="menu"
+                      aria-label={t(
+                        "Profile actions for {name}",
+                        "{name} 的操作",
+                        { name: profile.name },
+                      )}
+                      className="profile-menu-trigger"
                       disabled={rowBusy}
-                      icon={<Icon name="edit" size={14} />}
-                      onClick={() => void openEditor(profile)}
-                      size="sm"
-                      variant="secondary"
+                      label={t(
+                        "Profile actions for {name}",
+                        "{name} 的操作",
+                        { name: profile.name },
+                      )}
+                      onClick={(event) => {
+                        const trigger = event.currentTarget;
+                        setMenu((current) =>
+                          current?.profileId === profile.id
+                            ? null
+                            : {
+                                profileId: profile.id,
+                                anchor: {
+                                  kind: "element",
+                                  element: trigger,
+                                },
+                                returnFocusTo: trigger,
+                              },
+                        );
+                      }}
                     >
-                      {t("Edit", "编辑")}
-                    </Button>
-                    {profile.kind === "subscription" && (
-                      <Button
-                        disabled={rowBusy}
-                        icon={<Icon name="refresh" size={14} />}
-                        onClick={() => void updateSubscription(profile)}
-                        size="sm"
-                        variant="secondary"
-                      >
-                        {t("Update", "更新")}
-                      </Button>
-                    )}
-                    <Button
-                      className="btn-quiet-danger"
-                      disabled={rowBusy || profile.selected}
-                      icon={<Icon name="trash" size={14} />}
-                      onClick={() => setDeleteTarget(profile)}
-                      size="sm"
-                      variant="ghost"
-                    >
-                      {t("Delete", "删除")}
-                    </Button>
+                      <Icon name="more" size={16} />
+                    </IconButton>
                   </div>
                 </div>
               );
@@ -906,6 +992,21 @@ export function ProfilesPage({
           value={editContent}
         />
       </Modal>
+
+      <ActionMenu
+        anchor={menu?.anchor ?? null}
+        items={menuItems}
+        label={
+          menuProfile
+            ? t("Actions for {name}", "{name} 的操作", {
+                name: menuProfile.name,
+              })
+            : t("Profile actions", "Profile 操作")
+        }
+        onClose={() => setMenu(null)}
+        open={menu !== null && menuProfile !== null}
+        returnFocusTo={menu?.returnFocusTo ?? null}
+      />
 
       <ConfirmDialog
         confirmLabel={t("Delete", "删除")}
