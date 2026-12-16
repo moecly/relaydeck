@@ -32,23 +32,21 @@ import {
 } from "../format";
 import { useI18n } from "../i18n";
 import { ConfirmDialog } from "./Modal";
+import { AppearanceField } from "./AppearanceMenu";
 import { Icon } from "./icons";
 import { proxyControlStatus } from "./ProxyControls";
 import {
   Badge,
   Banner,
   Button,
-  ContrastToggle,
   CopyValue,
   DirtyBadge,
   EmptyState,
   Field,
   LanguageToggle,
   PageHeader,
-  PaletteToggle,
   SettingsGroup,
   SettingsSection,
-  ThemeToggle,
   Toggle,
 } from "./primitives";
 import { SelectField } from "./SelectField";
@@ -635,7 +633,7 @@ export function SettingsPage({
                 )}
               </span>
             </div>
-            <ThemeToggle />
+            <AppearanceField kind="theme" />
           </div>
           <div className="appearance-row">
             <div className="appearance-copy">
@@ -647,7 +645,7 @@ export function SettingsPage({
                 )}
               </span>
             </div>
-            <PaletteToggle />
+            <AppearanceField kind="palette" />
           </div>
           <div className="appearance-row">
             <div className="appearance-copy">
@@ -659,7 +657,7 @@ export function SettingsPage({
                 )}
               </span>
             </div>
-            <ContrastToggle />
+            <AppearanceField kind="contrast" />
           </div>
           <div className="appearance-row">
             <div className="appearance-copy">

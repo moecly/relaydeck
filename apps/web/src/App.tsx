@@ -15,6 +15,7 @@ import type {
   UpdateStatus,
 } from "./api/types";
 import { AccountPage } from "./components/AccountPage";
+import { AppearanceMenu } from "./components/AppearanceMenu";
 import { LoginScreen } from "./components/LoginScreen";
 import type { LoginSubmission } from "./components/LoginScreen";
 import { ConfirmDialog } from "./components/Modal";
@@ -31,9 +32,9 @@ import {
   Button,
   Card,
   EmptyState,
+  IconButton,
   LanguageToggle,
   Spinner,
-  ThemeToggle,
 } from "./components/primitives";
 import { coreTone, errorMessage } from "./format";
 import { useI18n } from "./i18n";
@@ -55,7 +56,7 @@ type ConfirmState =
   | null;
 
 export default function App() {
-  const { t } = useI18n();
+  const { language, t } = useI18n();
   const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
   const [authChecking, setAuthChecking] = useState(true);
   const [authError, setAuthError] = useState<string | null>(null);
@@ -74,6 +75,7 @@ export default function App() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const [lastRefreshedAt, setLastRefreshedAt] = useState<Date | null>(null);
   const [page, setPage] = useState<Page>("overview");
   const [dirtyByPage, setDirtyByPage] = useState<Record<Page, boolean>>(EMPTY_DIRTY);
   const [confirm, setConfirm] = useState<ConfirmState>(null);
@@ -209,6 +211,7 @@ export default function App() {
       (result): result is PromiseRejectedResult => result.status === "rejected",
     );
     setLoadError(failed ? errorMessage(failed.reason) : null);
+    setLastRefreshedAt(new Date());
   }, []);
 
   const manualRefresh = useCallback(async () => {
@@ -586,6 +589,14 @@ export default function App() {
     pageItems.findIndex((item) => item.key === page),
     0,
   );
+  const refreshedTime = lastRefreshedAt
+    ? new Intl.DateTimeFormat(language === "zh-CN" ? "zh-CN" : "en", {
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+        hour12: false,
+      }).format(lastRefreshedAt)
+    : null;
 
   return (
     <div className="app-shell">
@@ -642,7 +653,6 @@ export default function App() {
           </div>
           <div className="sidebar-actions">
             <LanguageToggle />
-            <ThemeToggle />
             <Button
               aria-label={t("Sign out", "退出登录")}
               icon={<Icon name="logout" size={15} />}
@@ -671,15 +681,43 @@ export default function App() {
                   {t("Incomplete data", "数据不完整")}
                 </span>
               )}
-              <Button
-                icon={<Icon name="refresh" size={15} />}
-                loading={refreshing}
+              {refreshedTime && (
+                <span
+                  className="topbar-updated"
+                  title={
+                    lastRefreshedAt
+                      ? lastRefreshedAt.toLocaleString(
+                          language === "zh-CN" ? "zh-CN" : "en",
+                        )
+                      : undefined
+                  }
+                >
+                  {t("Updated {time}", "更新于 {time}", {
+                    time: refreshedTime,
+                  })}
+                </span>
+              )}
+              <IconButton
+                aria-busy={refreshing || undefined}
+                className={refreshing ? "topbar-action is-loading" : "topbar-action"}
+                disabled={refreshing}
+                label={t("Refresh", "刷新")}
                 onClick={() => void manualRefresh()}
-                size="sm"
-                variant="secondary"
+                tooltip={
+                  refreshing
+                    ? t("Refreshing daemon state…", "正在刷新 daemon 状态…")
+                    : refreshedTime
+                      ? t(
+                          "Refresh daemon state · Updated {time}",
+                          "刷新 daemon 状态 · 更新于 {time}",
+                          { time: refreshedTime },
+                        )
+                      : t("Refresh daemon state", "刷新 daemon 状态")
+                }
               >
-                {t("Refresh", "刷新")}
-              </Button>
+                <Icon name="refresh" size={18} />
+              </IconButton>
+              <AppearanceMenu className="topbar-action" />
             </div>
           </div>
         </header>

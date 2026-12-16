@@ -293,21 +293,3 @@ export function useTheme() {
     setPreference: setTheme,
   };
 }
-
-export function usePalette() {
-  const snapshot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
-  return {
-    enabled: snapshot.palette === "colorblind",
-    setEnabled: (enabled: boolean) =>
-      setPalette(enabled ? "colorblind" : "default"),
-  };
-}
-
-export function useContrast() {
-  const snapshot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
-  return {
-    enabled: snapshot.resolvedContrast === "high",
-    setEnabled: (enabled: boolean) =>
-      setContrast(enabled ? "high" : "system"),
-  };
-}

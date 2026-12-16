@@ -2,8 +2,10 @@ import {
   Children,
   cloneElement,
   isValidElement,
+  useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
@@ -14,12 +16,11 @@ import type {
   ReactElement,
   ReactNode,
 } from "react";
+import { createPortal } from "react-dom";
 import type { Tone } from "../format";
 import { Icon } from "./icons";
 import type { IconName } from "./icons";
 import { SelectField } from "./SelectField";
-import { useContrast, usePalette } from "../hooks/useAppearance";
-import { useTheme } from "../hooks/useTheme";
 import { useI18n } from "../i18n";
 
 function cx(...values: Array<string | false | null | undefined>) {
@@ -186,27 +187,163 @@ export function Button({
 
 export function IconButton({
   label,
+  tooltip,
   variant = "ghost",
   size = "md",
   className,
   children,
   type = "button",
+  onMouseEnter,
+  onMouseLeave,
+  onFocus,
+  onBlur,
+  onKeyDown,
+  "aria-describedby": ariaDescribedBy,
   ...rest
 }: ButtonHTMLAttributes<HTMLButtonElement> & {
   label: string;
+  tooltip?: ReactNode;
   variant?: "primary" | "secondary" | "ghost" | "danger";
   size?: "sm" | "md";
 }) {
+  const descriptionId = useId();
+  const tooltipId = useId();
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const tooltipRef = useRef<HTMLDivElement>(null);
+  const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const [dismissed, setDismissed] = useState(false);
+  const [tipPosition, setTipPosition] = useState<{
+    left: number;
+    top: number;
+    placement: "top" | "bottom";
+  } | null>(null);
+  const summary = tooltip ?? label;
+  const tooltipOpen = (hovered || focused) && !dismissed;
+
+  const updateTooltip = useCallback(() => {
+    const button = buttonRef.current;
+    const tip = tooltipRef.current;
+    if (!button || !tip) return;
+    const scale =
+      Number.parseFloat(
+        window
+          .getComputedStyle(document.documentElement)
+          .getPropertyValue("--ui-scale"),
+      ) || 1;
+    const margin = 8 * scale;
+    const gap = 6 * scale;
+    const rect = button.getBoundingClientRect();
+    const tipRect = tip.getBoundingClientRect();
+    let placement: "top" | "bottom" = "top";
+    let top = rect.top - gap - tipRect.height;
+    if (top < margin) {
+      placement = "bottom";
+      top = rect.bottom + gap;
+    }
+    let left = rect.left + rect.width / 2 - tipRect.width / 2;
+    left = Math.min(
+      Math.max(left, margin),
+      Math.max(margin, window.innerWidth - margin - tipRect.width),
+    );
+    top = Math.min(
+      Math.max(top, margin),
+      Math.max(margin, window.innerHeight - margin - tipRect.height),
+    );
+    setTipPosition({ left, top, placement });
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!tooltipOpen) {
+      setTipPosition(null);
+      return;
+    }
+    updateTooltip();
+    window.addEventListener("resize", updateTooltip);
+    window.addEventListener("scroll", updateTooltip, true);
+    return () => {
+      window.removeEventListener("resize", updateTooltip);
+      window.removeEventListener("scroll", updateTooltip, true);
+    };
+  }, [tooltipOpen, updateTooltip]);
+
+  const portalTarget =
+    tooltipOpen && typeof document !== "undefined"
+      ? buttonRef.current?.closest("dialog[open]") ?? document.body
+      : null;
+
   return (
-    <button
-      {...rest}
-      aria-label={label}
-      className={cx("icon-btn", `icon-btn-${variant}`, `icon-btn-${size}`, className)}
-      title={label}
-      type={type}
-    >
-      {children}
-    </button>
+    <>
+      <button
+        {...rest}
+        aria-describedby={[descriptionId, ariaDescribedBy]
+          .filter(Boolean)
+          .join(" ")}
+        aria-label={label}
+        className={cx(
+          "icon-btn",
+          `icon-btn-${variant}`,
+          `icon-btn-${size}`,
+          className,
+        )}
+        onBlur={(event) => {
+          setFocused(false);
+          setDismissed(false);
+          onBlur?.(event);
+        }}
+        onFocus={(event) => {
+          setFocused(true);
+          setDismissed(false);
+          onFocus?.(event);
+        }}
+        onKeyDown={(event) => {
+          if (event.key === "Escape" && tooltipOpen) {
+            event.preventDefault();
+            event.stopPropagation();
+            setDismissed(true);
+          }
+          onKeyDown?.(event);
+        }}
+        onMouseEnter={(event) => {
+          setHovered(true);
+          setDismissed(false);
+          onMouseEnter?.(event);
+        }}
+        onMouseLeave={(event) => {
+          setHovered(false);
+          onMouseLeave?.(event);
+        }}
+        ref={buttonRef}
+        type={type}
+      >
+        {children}
+        <span className="sr-only" id={descriptionId}>
+          {summary}
+        </span>
+      </button>
+      {portalTarget &&
+        createPortal(
+          <div
+            aria-hidden="true"
+            className={cx(
+              "icon-tooltip",
+              tipPosition &&
+                `icon-tooltip-${tipPosition.placement}`,
+            )}
+            id={tooltipId}
+            ref={tooltipRef}
+            role="tooltip"
+            style={{
+              left: tipPosition?.left ?? 0,
+              top: tipPosition?.top ?? 0,
+              visibility: tipPosition ? "visible" : "hidden",
+            }}
+          >
+            {summary}
+          </div>,
+          portalTarget,
+        )}
+    </>
   );
 }
 
@@ -646,6 +783,7 @@ export function SegmentedControl<T extends string>({
   onChange,
   disabled = false,
   className,
+  dataSetting,
 }: {
   label: string;
   value: T;
@@ -653,6 +791,7 @@ export function SegmentedControl<T extends string>({
   onChange: (value: T) => void;
   disabled?: boolean;
   className?: string;
+  dataSetting?: string;
 }) {
   const selectedIndex = Math.max(
     options.findIndex((option) => option.value === value),
@@ -696,6 +835,7 @@ export function SegmentedControl<T extends string>({
     <div
       aria-label={label}
       className={cx("segmented", className)}
+      data-setting={dataSetting}
       onKeyDown={onKeyDown}
       role="group"
       style={
@@ -710,6 +850,7 @@ export function SegmentedControl<T extends string>({
         <button
           aria-pressed={option.value === value}
           className="segmented-item"
+          data-value={option.value}
           disabled={disabled}
           key={option.value}
           onClick={() => {
@@ -812,36 +953,6 @@ export function DirtyBadge({ dirty }: { dirty: boolean }) {
   );
 }
 
-export function ThemeToggle() {
-  const { preference, setPreference } = useTheme();
-  const { t } = useI18n();
-  const themeLabels = {
-    system: t("System", "跟随系统"),
-    light: t("Light", "浅色"),
-    dark: t("Dark", "深色"),
-  } as const;
-  const next = preference === "system" ? "light" : preference === "light" ? "dark" : "system";
-  const icon = preference === "system" ? "monitor" : preference === "light" ? "sun" : "moon";
-  return (
-    <button
-      aria-label={t(
-        "Theme: {current}. Switch to {next}.",
-        "主题：{current}，切换为{next}",
-        { current: themeLabels[preference], next: themeLabels[next] },
-      )}
-      className={cx("theme-toggle", `theme-${preference}`)}
-      onClick={() => setPreference(next)}
-      title={t("Theme: {current}", "主题：{current}", {
-        current: themeLabels[preference],
-      })}
-      type="button"
-    >
-      <Icon name={icon} size={16} />
-      <span className="theme-toggle-label">{themeLabels[preference]}</span>
-    </button>
-  );
-}
-
 export function LanguageToggle() {
   const { language, toggleLanguage } = useI18n();
   const label = language === "en" ? "中文" : "English";
@@ -850,59 +961,13 @@ export function LanguageToggle() {
       aria-label={
         language === "en" ? "Switch language to Chinese" : "切换语言为英文"
       }
-      className="theme-toggle language-toggle"
+      className="language-toggle"
       onClick={toggleLanguage}
       title={language === "en" ? "切换到中文" : "Switch to English"}
       type="button"
     >
       <Icon name="globe" size={16} />
-      <span className="theme-toggle-label">{label}</span>
-    </button>
-  );
-}
-
-export function PaletteToggle() {
-  const { enabled, setEnabled } = usePalette();
-  const { t } = useI18n();
-  const label = enabled
-    ? t("Colorblind palette: on", "色盲配色：开")
-    : t("Colorblind palette: off", "色盲配色：关");
-  return (
-    <button
-      aria-label={label}
-      aria-pressed={enabled}
-      className={cx("appearance-toggle palette-toggle", enabled && "is-on")}
-      onClick={() => setEnabled(!enabled)}
-      title={label}
-      type="button"
-    >
-      <Icon name="palette" size={16} />
-      <span className="appearance-toggle-label">
-        {t("Colorblind", "色盲")}
-      </span>
-    </button>
-  );
-}
-
-export function ContrastToggle() {
-  const { enabled, setEnabled } = useContrast();
-  const { t } = useI18n();
-  const label = enabled
-    ? t("High contrast: on", "高对比：开")
-    : t("High contrast: off", "高对比：关");
-  return (
-    <button
-      aria-label={label}
-      aria-pressed={enabled}
-      className={cx("appearance-toggle contrast-toggle", enabled && "is-on")}
-      onClick={() => setEnabled(!enabled)}
-      title={label}
-      type="button"
-    >
-      <Icon name="contrast" size={16} />
-      <span className="appearance-toggle-label">
-        {t("Contrast", "高对比")}
-      </span>
+      <span className="language-toggle-label">{label}</span>
     </button>
   );
 }
