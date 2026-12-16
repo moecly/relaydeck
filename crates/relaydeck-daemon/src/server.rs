@@ -16,10 +16,11 @@ use relaydeck_protocol::{
     ConfigUpdateResult, CoreInstallRequest, CoreRollbackRequest, CoreUpdateStatus, ErrorCode,
     GeoStatus, GeoUpdateResult, ProfileCreateRequest, ProfileImportRequest, ProfileImportResult,
     ProfileUpdateRequest, RenderRequest, RpcRequest, RpcResponse, RulesUpdateRequest,
-    RuntimeCloseResult, RuntimeConnections, RuntimeDelayRequest, RuntimeDelayResult, RuntimeHealth,
-    RuntimeMode, RuntimeProviderRefreshRequest, RuntimeProviders, RuntimeProxies, RuntimeRules,
-    RuntimeSelectRequest, RuntimeSelectionResult, RuntimeVersion, SystemProxyUpdateRequest,
-    TunConfig, TunPermissionStatus, TunUpdateRequest, WebDavConfig, method,
+    RuntimeCloseResult, RuntimeConnections, RuntimeDelayNode, RuntimeDelayRequest,
+    RuntimeDelayResult, RuntimeHealth, RuntimeMode, RuntimeProviderRefreshRequest,
+    RuntimeProviders, RuntimeProxies, RuntimeRules, RuntimeSelectRequest, RuntimeSelectionResult,
+    RuntimeVersion, SystemProxyUpdateRequest, TunConfig, TunPermissionStatus, TunUpdateRequest,
+    WebDavConfig, method,
 };
 use serde::Deserialize;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -294,6 +295,7 @@ fn api_router() -> Router<Arc<Daemon>> {
         .route("/runtime/rules", get(http_runtime_rules))
         .route("/runtime/proxies/select", post(http_runtime_select_proxy))
         .route("/runtime/delay", post(http_runtime_delay))
+        .route("/runtime/delay/stream", post(http_runtime_delay_stream))
         .route("/runtime/providers", get(http_runtime_providers))
         .route(
             "/runtime/providers/refresh",
@@ -318,6 +320,7 @@ fn api_router() -> Router<Arc<Daemon>> {
             "/system-proxy",
             get(http_system_proxy).put(http_update_system_proxy),
         )
+        .route("/proxy-controls", get(http_proxy_controls))
         .route("/webdav", get(http_webdav).put(http_update_webdav))
         .route("/webdav/backup", post(http_webdav_backup))
         .route("/webdav/restore", post(http_webdav_restore))
@@ -518,6 +521,7 @@ async fn dispatch_rpc(daemon: &Arc<Daemon>, request: RpcRequest) -> ApiResult<se
             let update = request.decode_params::<SystemProxyUpdateRequest>()?;
             to_value(daemon.update_system_proxy(update).await?)
         }
+        method::PROXY_CONTROLS => to_value(daemon.proxy_controls_status().await),
         method::WEBDAV_GET => to_value(daemon.config_redacted().await.webdav),
         method::WEBDAV_UPDATE => {
             let update = request.decode_params::<WebDavConfig>()?;
@@ -1102,6 +1106,57 @@ async fn http_runtime_delay(
     ))
 }
 
+async fn http_runtime_delay_stream(
+    State(daemon): State<Arc<Daemon>>,
+    headers: HeaderMap,
+    Json(request): Json<RuntimeDelayRequest>,
+) -> Result<
+    Sse<impl tokio_stream::Stream<Item = Result<SseEvent, Infallible>>>,
+    (StatusCode, Json<ApiError>),
+> {
+    require_auth(&daemon, &headers)
+        .await
+        .map_err(error_response)?;
+    if request.name.trim().is_empty() {
+        return Err(error_response(ApiError::bad_request(
+            "proxy name must not be empty",
+        )));
+    }
+    let (event_sender, event_receiver) =
+        tokio::sync::mpsc::channel::<Result<SseEvent, Infallible>>(128);
+    let (progress_sender, mut progress_receiver) =
+        tokio::sync::mpsc::channel::<RuntimeDelayNode>(64);
+    let progress_events = event_sender.clone();
+    let progress_forwarder = tokio::spawn(async move {
+        while let Some(node) = progress_receiver.recv().await {
+            let event = SseEvent::default()
+                .event("delay")
+                .data(serde_json::to_string(&node).unwrap_or_default());
+            if progress_events.send(Ok(event)).await.is_err() {
+                break;
+            }
+        }
+    });
+    tokio::spawn(async move {
+        let result = daemon.runtime_delay_stream(request, progress_sender).await;
+        let _ = progress_forwarder.await;
+        let event = match result {
+            Ok(result) => SseEvent::default()
+                .event("done")
+                .data(serde_json::to_string(&result).unwrap_or_default()),
+            Err(error) => SseEvent::default()
+                .event("error")
+                .data(serde_json::to_string(&error).unwrap_or_default()),
+        };
+        let _ = event_sender.send(Ok(event)).await;
+    });
+    Ok(Sse::new(ReceiverStream::new(event_receiver)).keep_alive(
+        KeepAlive::new()
+            .interval(Duration::from_secs(15))
+            .text("keep-alive"),
+    ))
+}
+
 async fn http_runtime_providers(
     State(daemon): State<Arc<Daemon>>,
     headers: HeaderMap,
@@ -1340,6 +1395,16 @@ async fn http_update_system_proxy(
             .await
             .map_err(error_response)?,
     ))
+}
+
+async fn http_proxy_controls(
+    State(daemon): State<Arc<Daemon>>,
+    headers: HeaderMap,
+) -> Result<Json<relaydeck_protocol::ProxyControlsStatus>, (StatusCode, Json<ApiError>)> {
+    require_auth(&daemon, &headers)
+        .await
+        .map_err(error_response)?;
+    Ok(Json(daemon.proxy_controls_status().await))
 }
 
 async fn http_webdav(

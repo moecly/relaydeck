@@ -124,6 +124,7 @@ impl Daemon {
                 "unsupported mode: {mode}; expected rule, global or direct"
             )));
         }
+        self.ensure_core_for_runtime("changing mode").await?;
         let config = self.raw_config().await;
         self.runtime_client(&config)?
             .set_mode(&mode)
@@ -158,35 +159,68 @@ impl Daemon {
         &self,
         request: RuntimeDelayRequest,
     ) -> ApiResult<RuntimeDelayResult> {
+        self.runtime_delay_inner(request, None).await
+    }
+
+    pub async fn runtime_delay_stream(
+        &self,
+        request: RuntimeDelayRequest,
+        progress: tokio::sync::mpsc::Sender<RuntimeDelayNode>,
+    ) -> ApiResult<RuntimeDelayResult> {
+        self.runtime_delay_inner(request, Some(progress)).await
+    }
+
+    async fn runtime_delay_inner(
+        &self,
+        request: RuntimeDelayRequest,
+        progress: Option<tokio::sync::mpsc::Sender<RuntimeDelayNode>>,
+    ) -> ApiResult<RuntimeDelayResult> {
         if request.name.trim().is_empty() {
             return Err(ApiError::bad_request("proxy name must not be empty"));
         }
-        self.ensure_core_for_delay().await?;
+        self.ensure_core_for_runtime("testing delay").await?;
         let config = self.raw_config().await;
         let client = self.runtime_client(&config)?;
         let url = request.url.as_deref().unwrap_or_default();
         let timeout = request.timeout_ms.unwrap_or(DEFAULT_DELAY_TIMEOUT_MS);
         if request.group {
-            return Ok(measure_group_delay(&client, &request.name, url, timeout).await);
+            return Ok(measure_group_delay_with_progress(
+                &client,
+                &request.name,
+                url,
+                timeout,
+                progress,
+            )
+            .await);
         }
         let result = proxy_delay_with_retry(&client, &request.name, url, timeout).await;
-        Ok(match result {
+        let node_result = match result {
             Ok(delay) => RuntimeDelayResult {
-                name: request.name,
+                name: request.name.clone(),
                 delay,
                 error: None,
                 results: Vec::new(),
             },
             Err(error) => RuntimeDelayResult {
-                name: request.name,
+                name: request.name.clone(),
                 delay: 0,
                 error: Some(delay_error_message(&error)),
                 results: Vec::new(),
             },
-        })
+        };
+        if let Some(sender) = progress {
+            let _ = sender
+                .send(RuntimeDelayNode {
+                    name: node_result.name.clone(),
+                    delay: node_result.delay,
+                    error: node_result.error.clone(),
+                })
+                .await;
+        }
+        Ok(node_result)
     }
 
-    async fn ensure_core_for_delay(&self) -> ApiResult<()> {
+    async fn ensure_core_for_runtime(&self, action: &str) -> ApiResult<()> {
         let config = self.raw_config().await;
         if config.core.kind != CoreKind::Mihomo || !config.core.auto_start {
             return Ok(());
@@ -204,7 +238,7 @@ impl Daemon {
             CoreState::Stopping => {
                 return Err(ApiError::new(
                     ErrorCode::Core,
-                    "mihomo core is stopping; retry the delay test",
+                    "mihomo core is stopping; retry after it settles",
                 ));
             }
             CoreState::Starting => {
@@ -217,7 +251,7 @@ impl Daemon {
                         CoreState::Stopping => {
                             return Err(ApiError::new(
                                 ErrorCode::Core,
-                                "mihomo core is stopping; retry the delay test",
+                                "mihomo core is stopping; retry after it settles",
                             ));
                         }
                     }
@@ -226,11 +260,13 @@ impl Daemon {
             CoreState::Stopped | CoreState::Failed => {}
         }
         if config.selected_profile().is_none() {
-            return Err(ApiError::bad_request(
-                "select a profile before testing delay",
-            ));
+            return Err(ApiError::bad_request(format!(
+                "select a profile before {action}"
+            )));
         }
-        self.start_core().await.map(|_| ())
+        self.start_core().await.map(|_| ())?;
+        let _ = self.wait_for_controller_ready().await;
+        Ok(())
     }
 
     pub async fn runtime_providers(&self) -> ApiResult<RuntimeProviders> {
@@ -296,6 +332,7 @@ impl Daemon {
         if request.group.trim().is_empty() || request.name.trim().is_empty() {
             return Err(ApiError::bad_request("group and name must not be empty"));
         }
+        self.ensure_core_for_runtime("selecting a proxy").await?;
         let config = self.raw_config().await;
         let client = self.runtime_client(&config)?;
         let before = client.proxies().await.map_err(runtime_error)?;
@@ -478,11 +515,22 @@ impl Daemon {
     }
 }
 
+#[cfg(test)]
 async fn measure_group_delay(
     client: &RuntimeClient,
     name: &str,
     url: &str,
     timeout_ms: u64,
+) -> RuntimeDelayResult {
+    measure_group_delay_with_progress(client, name, url, timeout_ms, None).await
+}
+
+async fn measure_group_delay_with_progress(
+    client: &RuntimeClient,
+    name: &str,
+    url: &str,
+    timeout_ms: u64,
+    progress: Option<tokio::sync::mpsc::Sender<RuntimeDelayNode>>,
 ) -> RuntimeDelayResult {
     let proxies = match client.proxies().await {
         Ok(proxies) => proxies,
@@ -505,7 +553,7 @@ async fn measure_group_delay(
     if members.is_empty() {
         return group_delay_error(name, format!("proxy group {name} has no members"));
     }
-    let results = match measure_group_members(client, &members, url, timeout_ms).await {
+    let results = match measure_group_members(client, &members, url, timeout_ms, progress).await {
         Ok(results) => results,
         Err(error) => return group_delay_error(name, error),
     };
@@ -547,6 +595,7 @@ async fn measure_group_members(
     members: &[String],
     url: &str,
     timeout_ms: u64,
+    progress: Option<tokio::sync::mpsc::Sender<RuntimeDelayNode>>,
 ) -> std::result::Result<Vec<RuntimeDelayNode>, String> {
     let mut results = vec![RuntimeDelayNode::default(); members.len()];
     let mut tasks = tokio::task::JoinSet::new();
@@ -569,19 +618,27 @@ async fn measure_group_members(
         };
         match joined {
             Ok((index, member, Ok(delay))) => {
-                results[index] = RuntimeDelayNode {
+                let node_result = RuntimeDelayNode {
                     name: member,
                     delay,
                     error: None,
                 };
+                if let Some(sender) = &progress {
+                    let _ = sender.send(node_result.clone()).await;
+                }
+                results[index] = node_result;
                 completed += 1;
             }
             Ok((index, member, Err(error))) => {
-                results[index] = RuntimeDelayNode {
+                let node_result = RuntimeDelayNode {
                     name: member,
                     delay: 0,
                     error: Some(delay_error_message(&error)),
                 };
+                if let Some(sender) = &progress {
+                    let _ = sender.send(node_result.clone()).await;
+                }
+                results[index] = node_result;
                 completed += 1;
             }
             Err(error) => {
@@ -799,7 +856,7 @@ fn preview_proxy_view(
                 name.to_string(),
                 RuntimeProxyNode {
                     name: name.to_string(),
-                    kind: yaml_string(group, "type"),
+                    kind: normalize_group_kind(&yaml_string(group, "type")),
                     now,
                     all: members,
                     hidden: yaml_bool(group, "hidden"),
@@ -811,6 +868,17 @@ fn preview_proxy_view(
     }
 
     build_proxy_view(None, mode, nodes, &group_order)
+}
+
+fn normalize_group_kind(kind: &str) -> String {
+    match kind.to_ascii_lowercase().as_str() {
+        "select" | "selector" => "Selector".to_string(),
+        "url-test" | "urltest" => "URLTest".to_string(),
+        "fallback" => "Fallback".to_string(),
+        "load-balance" | "loadbalance" => "LoadBalance".to_string(),
+        "relay" => "Relay".to_string(),
+        _ => kind.to_string(),
+    }
 }
 
 fn yaml_string(value: &serde_yaml_ng::Value, key: &str) -> String {
@@ -962,8 +1030,10 @@ proxy-groups:
         assert_eq!(view.mode, "rule");
         assert_eq!(view.groups.len(), 2);
         assert_eq!(view.groups[0].name, "Proxy");
+        assert_eq!(view.groups[0].kind, "Selector");
         assert_eq!(view.groups[0].now.as_deref(), Some("node-b"));
         assert_eq!(view.groups[1].name, "Auto");
+        assert_eq!(view.groups[1].kind, "URLTest");
         assert_eq!(view.groups[1].now.as_deref(), Some("node-a"));
         assert!(view.nodes.contains_key("node-a"));
         assert!(view.nodes.contains_key("node-b"));
@@ -1076,6 +1146,15 @@ proxy-groups:
         {
             let mut attempts = state.attempts.lock().expect("attempts lock");
             *attempts.entry(name.clone()).or_default() += 1;
+        }
+        if !(name.starts_with("node-")
+            || name.starts_with("dead-")
+            || matches!(name.as_str(), "Auto" | "DeadGroup" | "Nested"))
+        {
+            return Err((
+                StatusCode::NOT_FOUND,
+                Json(serde_json::json!({"message": "resource not found"})),
+            ));
         }
         let in_flight = state.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
         state.max_in_flight.fetch_max(in_flight, Ordering::SeqCst);
@@ -1386,6 +1465,90 @@ proxy-groups:
                 .is_some_and(|error| error.contains("HTTP 404"))
         );
         assert_eq!(attempts_for(&state, "missing"), 1);
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn runtime_delay_stream_emits_progress_and_final_result() {
+        let Some(listener) = delay_fixture_listener().await else {
+            return;
+        };
+        let port = listener.local_addr().expect("addr").port();
+        let state = Arc::new(DelayFixture::default());
+        let app = Router::new()
+            .route("/proxies", get(delay_fixture_proxies))
+            .route("/proxies/{name}/delay", get(delay_fixture_proxy_delay))
+            .with_state(state.clone());
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.expect("serve");
+        });
+
+        let root = tempfile::tempdir().expect("temp");
+        let paths = Paths::from_dirs(
+            root.path().join("config"),
+            root.path().join("data"),
+            root.path().join("state"),
+            root.path().join("run"),
+        );
+        let daemon = crate::Daemon::load(paths, None).await.expect("load daemon");
+        let mut config = daemon.raw_config().await;
+        config.core.kind = CoreKind::Mihomo;
+        config.core.auto_start = false;
+        config.core.api_host = "127.0.0.1".into();
+        config.core.api_port = port;
+        config.core.api_secret = String::new();
+        daemon.update_config(config).await.expect("update config");
+
+        let (sender, mut receiver) = tokio::sync::mpsc::channel(32);
+        let result = daemon
+            .runtime_delay_stream(
+                RuntimeDelayRequest {
+                    name: "Auto".into(),
+                    group: true,
+                    url: None,
+                    timeout_ms: None,
+                },
+                sender,
+            )
+            .await
+            .expect("stream group delay");
+        let mut progress = Vec::new();
+        while let Some(node) = receiver.recv().await {
+            progress.push(node);
+        }
+        assert_eq!(progress.len(), 13);
+        let mut sorted_progress = progress;
+        sorted_progress.sort_by(|left, right| left.name.cmp(&right.name));
+        let mut sorted_results = result.results.clone();
+        sorted_results.sort_by(|left, right| left.name.cmp(&right.name));
+        assert_eq!(sorted_progress, sorted_results);
+        assert_eq!(result.delay, 100);
+        assert_eq!(result.error, None);
+
+        let (sender, mut receiver) = tokio::sync::mpsc::channel(4);
+        let single = daemon
+            .runtime_delay_stream(
+                RuntimeDelayRequest {
+                    name: "node-0".into(),
+                    group: false,
+                    url: None,
+                    timeout_ms: None,
+                },
+                sender,
+            )
+            .await
+            .expect("stream single delay");
+        assert_eq!(
+            receiver.recv().await,
+            Some(RuntimeDelayNode {
+                name: "node-0".into(),
+                delay: 100,
+                error: None,
+            })
+        );
+        assert_eq!(single.delay, 100);
+        assert_eq!(single.error, None);
 
         server.abort();
     }

@@ -124,6 +124,19 @@ export interface SystemProxyConfig {
   use_default_bypass: boolean;
 }
 
+export interface ProxyControlState {
+  configured: boolean;
+  applied: boolean;
+  last_error: string | null;
+}
+
+export interface ProxyControlsStatus {
+  system_proxy: ProxyControlState;
+  tun: ProxyControlState;
+  core_running: boolean;
+  profile_selected: boolean;
+}
+
 export interface WebConfig {
   bind: string;
   port: number;

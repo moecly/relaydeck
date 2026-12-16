@@ -41,11 +41,22 @@
           if (theme === "light" || theme === "dark") {
             root.dataset.theme = theme;
           }
+          const density = localStorage.getItem("relaydeck.density");
+          if (density === "compact" || density === "comfortable") {
+            root.dataset.density = density;
+          }
           if (localStorage.getItem("relaydeck.palette") === "colorblind") {
             root.dataset.palette = "colorblind";
           }
-          if (localStorage.getItem("relaydeck.contrast") === "more") {
-            root.dataset.contrast = "more";
+          const contrast = localStorage.getItem("relaydeck.contrast");
+          if (contrast === "high" || contrast === "more") {
+            root.dataset.contrast = "high";
+          } else if (contrast === "standard") {
+            root.dataset.contrast = "standard";
+          }
+          const motion = localStorage.getItem("relaydeck.motion");
+          if (motion === "full" || motion === "reduced") {
+            root.dataset.motionMode = motion;
           }
           const language = localStorage.getItem("relaydeck.lang");
           root.lang = language === "zh-CN" ? "zh-CN" : "en";

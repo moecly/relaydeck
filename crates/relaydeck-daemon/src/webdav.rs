@@ -167,8 +167,13 @@ impl Daemon {
             {
                 tracing::error!(%restore_error, "failed to re-apply previous config after WebDAV failure");
             }
+            self.set_system_proxy_state(false, Some(error.message.clone()))
+                .await;
+            self.set_tun_state(false, Some(error.message.clone())).await;
             return Err(error);
         }
+        self.set_system_proxy_state(true, None).await;
+        self.set_tun_state(true, None).await;
         self.emit("webdav.restore", serde_json::json!({"url": url}));
         self.request_backup();
         Ok(serde_json::json!({"ok": true, "url": url, "encrypted": encrypted}))

@@ -1,15 +1,13 @@
 import { useState } from "react";
 import { useI18n } from "../i18n";
+import { AppearanceMenu } from "./AppearanceMenu";
 import { Icon } from "./icons";
 import {
   Banner,
   Button,
-  ContrastToggle,
   Field,
   IconButton,
   LanguageToggle,
-  PaletteToggle,
-  ThemeToggle,
 } from "./primitives";
 
 export interface LoginSubmission {
@@ -101,9 +99,7 @@ export function LoginScreen({
     <div className="login-shell">
       <div className="login-theme">
         <LanguageToggle />
-        <ThemeToggle />
-        <PaletteToggle />
-        <ContrastToggle />
+        <AppearanceMenu />
       </div>
       <main className="login-panel">
         <div className="login-brand">

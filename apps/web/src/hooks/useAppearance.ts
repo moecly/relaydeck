@@ -2,18 +2,28 @@ import { useSyncExternalStore } from "react";
 
 export type ThemePreference = "system" | "light" | "dark";
 export type ResolvedTheme = "light" | "dark";
+export type DensityPreference = "workbench" | "compact" | "comfortable";
+export type ContrastPreference = "system" | "standard" | "high";
+export type ResolvedContrast = "standard" | "high";
 export type PalettePreference = "default" | "colorblind";
-export type ContrastPreference = "default" | "more";
+export type MotionPreference = "system" | "full" | "reduced";
+export type ResolvedMotion = "full" | "reduced";
 
 const THEME_KEY = "relaydeck.theme";
-const PALETTE_KEY = "relaydeck.palette";
+const DENSITY_KEY = "relaydeck.density";
 const CONTRAST_KEY = "relaydeck.contrast";
+const PALETTE_KEY = "relaydeck.palette";
+const MOTION_KEY = "relaydeck.motion";
 
 interface AppearanceState {
   theme: ThemePreference;
-  palette: PalettePreference;
+  density: DensityPreference;
   contrast: ContrastPreference;
+  palette: PalettePreference;
+  motion: MotionPreference;
   resolvedTheme: ResolvedTheme;
+  resolvedContrast: ResolvedContrast;
+  resolvedMotion: ResolvedMotion;
 }
 
 function readStored(key: string): string | null {
@@ -25,49 +35,109 @@ function readStored(key: string): string | null {
   }
 }
 
+function writeStored(key: string, value: string) {
+  try {
+    window.localStorage.setItem(key, value);
+  } catch {
+    // The in-memory preference still applies for this session.
+  }
+}
+
 function systemTheme(): ResolvedTheme {
   if (typeof window === "undefined") return "light";
   return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
 }
 
+function systemContrast(): ResolvedContrast {
+  if (typeof window === "undefined") return "standard";
+  return window.matchMedia("(prefers-contrast: more)").matches
+    ? "high"
+    : "standard";
+}
+
+function systemMotion(): ResolvedMotion {
+  if (typeof window === "undefined") return "full";
+  return window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    ? "reduced"
+    : "full";
+}
+
+function normalizeTheme(value: string | null): ThemePreference {
+  return value === "light" || value === "dark" ? value : "system";
+}
+
+function normalizeDensity(value: string | null): DensityPreference {
+  return value === "compact" || value === "comfortable" ? value : "workbench";
+}
+
+function normalizeContrast(value: string | null): ContrastPreference {
+  if (value === "more" || value === "high") return "high";
+  if (value === "standard") return "standard";
+  return "system";
+}
+
+function normalizePalette(value: string | null): PalettePreference {
+  return value === "colorblind" ? "colorblind" : "default";
+}
+
+function normalizeMotion(value: string | null): MotionPreference {
+  return value === "full" || value === "reduced" ? value : "system";
+}
+
+function resolveContrast(
+  preference: ContrastPreference,
+  system: ResolvedContrast,
+): ResolvedContrast {
+  return preference === "system" ? system : preference;
+}
+
+function resolveMotion(
+  preference: MotionPreference,
+  system: ResolvedMotion,
+): ResolvedMotion {
+  return preference === "system" ? system : preference;
+}
+
 function readState(): AppearanceState {
-  const storedTheme = readStored(THEME_KEY);
-  const theme: ThemePreference =
-    storedTheme === "light" || storedTheme === "dark" ? storedTheme : "system";
-  const palette: PalettePreference =
-    readStored(PALETTE_KEY) === "colorblind" ? "colorblind" : "default";
-  const contrast: ContrastPreference =
-    readStored(CONTRAST_KEY) === "more" ? "more" : "default";
+  const theme = normalizeTheme(readStored(THEME_KEY));
+  const contrast = normalizeContrast(readStored(CONTRAST_KEY));
+  const motion = normalizeMotion(readStored(MOTION_KEY));
+  const systemContrastValue = systemContrast();
+  const systemMotionValue = systemMotion();
   return {
     theme,
-    palette,
+    density: normalizeDensity(readStored(DENSITY_KEY)),
     contrast,
+    palette: normalizePalette(readStored(PALETTE_KEY)),
+    motion,
     resolvedTheme: theme === "system" ? systemTheme() : theme,
+    resolvedContrast: resolveContrast(contrast, systemContrastValue),
+    resolvedMotion: resolveMotion(motion, systemMotionValue),
   };
 }
 
 let state = readState();
 const listeners = new Set<() => void>();
-let mediaQuery: MediaQueryList | null = null;
+let mediaInitialized = false;
 
 function applyToDocument(next: AppearanceState) {
   if (typeof document === "undefined") return;
   const root = document.documentElement;
-  if (next.theme === "system") {
-    delete root.dataset.theme;
-  } else {
-    root.dataset.theme = next.theme;
-  }
-  if (next.palette === "colorblind") {
-    root.dataset.palette = "colorblind";
-  } else {
-    delete root.dataset.palette;
-  }
-  if (next.contrast === "more") {
-    root.dataset.contrast = "more";
-  } else {
-    delete root.dataset.contrast;
-  }
+  if (next.theme === "system") delete root.dataset.theme;
+  else root.dataset.theme = next.theme;
+
+  if (next.density === "workbench") delete root.dataset.density;
+  else root.dataset.density = next.density;
+
+  if (next.contrast === "system") delete root.dataset.contrast;
+  else root.dataset.contrast = next.contrast;
+
+  if (next.palette === "colorblind") root.dataset.palette = "colorblind";
+  else delete root.dataset.palette;
+
+  if (next.motion === "system") delete root.dataset.motionMode;
+  else root.dataset.motionMode = next.motion;
+
   const themeColor = window
     .getComputedStyle(root)
     .getPropertyValue("--surface-page")
@@ -87,20 +157,43 @@ function notify() {
   for (const listener of listeners) listener();
 }
 
-function handleSystemThemeChange() {
-  if (state.theme !== "system") return;
-  const next = systemTheme();
-  if (next === state.resolvedTheme) return;
-  state = { ...state, resolvedTheme: next };
+function handleSystemChange() {
+  const nextTheme = systemTheme();
+  const nextContrast = systemContrast();
+  const nextMotion = systemMotion();
+  const next: AppearanceState = {
+    ...state,
+    resolvedTheme: state.theme === "system" ? nextTheme : state.theme,
+    resolvedContrast: resolveContrast(state.contrast, nextContrast),
+    resolvedMotion: resolveMotion(state.motion, nextMotion),
+  };
+  if (
+    next.resolvedTheme === state.resolvedTheme &&
+    next.resolvedContrast === state.resolvedContrast &&
+    next.resolvedMotion === state.resolvedMotion
+  ) {
+    return;
+  }
+  state = next;
   notify();
+}
+
+function ensureSystemListeners() {
+  if (mediaInitialized || typeof window === "undefined") return;
+  mediaInitialized = true;
+  const queries = [
+    "(prefers-color-scheme: dark)",
+    "(prefers-contrast: more)",
+    "(prefers-reduced-motion: reduce)",
+  ];
+  for (const query of queries) {
+    window.matchMedia(query).addEventListener("change", handleSystemChange);
+  }
 }
 
 function subscribe(listener: () => void) {
   listeners.add(listener);
-  if (!mediaQuery && typeof window !== "undefined") {
-    mediaQuery = window.matchMedia("(prefers-color-scheme: dark)");
-    mediaQuery.addEventListener("change", handleSystemThemeChange);
-  }
+  ensureSystemListeners();
   applyToDocument(state);
   return () => {
     listeners.delete(listener);
@@ -111,43 +204,80 @@ function getSnapshot() {
   return state;
 }
 
+function updatePreference(
+  key: string,
+  value: string,
+  patch: Partial<AppearanceState>,
+) {
+  state = { ...state, ...patch };
+  writeStored(key, value);
+  notify();
+}
+
 function setTheme(theme: ThemePreference) {
   if (theme === state.theme) return;
-  state = {
-    ...state,
+  updatePreference(THEME_KEY, theme, {
     theme,
     resolvedTheme: theme === "system" ? systemTheme() : theme,
-  };
-  try {
-    window.localStorage.setItem(THEME_KEY, theme);
-  } catch {
-    // The in-memory preference still applies for this session.
-  }
-  notify();
+  });
 }
 
-function setPalette(enabled: boolean) {
-  const palette: PalettePreference = enabled ? "colorblind" : "default";
-  if (palette === state.palette) return;
-  state = { ...state, palette };
-  try {
-    window.localStorage.setItem(PALETTE_KEY, palette);
-  } catch {
-    // The in-memory preference still applies for this session.
-  }
-  notify();
+function setDensity(density: DensityPreference) {
+  if (density === state.density) return;
+  updatePreference(DENSITY_KEY, density, { density });
 }
 
-function setContrast(enabled: boolean) {
-  const contrast: ContrastPreference = enabled ? "more" : "default";
+function setContrast(contrast: ContrastPreference) {
   if (contrast === state.contrast) return;
-  state = { ...state, contrast };
-  try {
-    window.localStorage.setItem(CONTRAST_KEY, contrast);
-  } catch {
-    // The in-memory preference still applies for this session.
-  }
+  updatePreference(CONTRAST_KEY, contrast, {
+    contrast,
+    resolvedContrast: resolveContrast(contrast, systemContrast()),
+  });
+}
+
+function setPalette(palette: PalettePreference) {
+  if (palette === state.palette) return;
+  updatePreference(PALETTE_KEY, palette, { palette });
+}
+
+function setMotion(motion: MotionPreference) {
+  if (motion === state.motion) return;
+  updatePreference(MOTION_KEY, motion, {
+    motion,
+    resolvedMotion: resolveMotion(motion, systemMotion()),
+  });
+}
+
+function resetAppearance() {
+  state = {
+    theme: "system",
+    density: "workbench",
+    contrast: "system",
+    palette: "default",
+    motion: "system",
+    resolvedTheme: systemTheme(),
+    resolvedContrast: systemContrast(),
+    resolvedMotion: systemMotion(),
+  };
+  writeStored(THEME_KEY, "system");
+  writeStored(DENSITY_KEY, "workbench");
+  writeStored(CONTRAST_KEY, "system");
+  writeStored(PALETTE_KEY, "default");
+  writeStored(MOTION_KEY, "system");
   notify();
+}
+
+export function useAppearance() {
+  const snapshot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  return {
+    ...snapshot,
+    setTheme,
+    setDensity,
+    setContrast,
+    setPalette,
+    setMotion,
+    resetAppearance,
+  };
 }
 
 export function useTheme() {
@@ -156,21 +286,5 @@ export function useTheme() {
     preference: snapshot.theme,
     resolved: snapshot.resolvedTheme,
     setPreference: setTheme,
-  };
-}
-
-export function usePalette() {
-  const snapshot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
-  return {
-    enabled: snapshot.palette === "colorblind",
-    setEnabled: setPalette,
-  };
-}
-
-export function useContrast() {
-  const snapshot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
-  return {
-    enabled: snapshot.contrast === "more",
-    setEnabled: setContrast,
   };
 }

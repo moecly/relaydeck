@@ -14,9 +14,10 @@ use relaydeck_protocol::{
     ApiError, ApiResult, AppConfig, ApplyReport, ConfigEffect, ConfigEffectKind,
     ConfigUpdateResult, CoreKind, CoreState, CoreStatus, CoreUpdateStatus, DaemonStatus, Event,
     OnboardingStatus, OnboardingStep, PingResult, ProfileContent, ProfileCreateRequest,
-    ProfileKind, ProfileUpdateRequest, RenderRequest, RenderResult, Rule, RulesUpdateRequest,
-    RuntimeConnection, SystemProxyConfig, SystemProxyMode, SystemProxyUpdateRequest, TunConfig,
-    TunUpdateRequest, UpdateState, UpdateStatus, WebRuntimeStatus,
+    ProfileKind, ProfileUpdateRequest, ProxyControlState, ProxyControlsStatus, RenderRequest,
+    RenderResult, Rule, RulesUpdateRequest, RuntimeConnection, SystemProxyConfig, SystemProxyMode,
+    SystemProxyUpdateRequest, TunConfig, TunUpdateRequest, UpdateState, UpdateStatus,
+    WebRuntimeStatus,
 };
 use tokio::sync::{Mutex, RwLock, broadcast, watch};
 use uuid::Uuid;
@@ -48,7 +49,16 @@ pub struct Daemon {
     pub(crate) last_apply: RwLock<Option<ApplyReport>>,
     pub(crate) connections: Mutex<ConnectionTracker>,
     pub(crate) geo_lock: Mutex<()>,
+    pub(crate) proxy_controls: RwLock<ProxyControlRuntime>,
     pub(crate) web_dist: Option<PathBuf>,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct ProxyControlRuntime {
+    pub(crate) system_proxy_applied: bool,
+    pub(crate) system_proxy_error: Option<String>,
+    pub(crate) tun_applied: bool,
+    pub(crate) tun_error: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -116,6 +126,12 @@ impl Daemon {
         let (events, _) = broadcast::channel(256);
         let (shutdown, _) = watch::channel(false);
         let core_kind = config.core.kind;
+        let proxy_controls = ProxyControlRuntime {
+            system_proxy_applied: !config.system_proxy.enabled,
+            system_proxy_error: None,
+            tun_applied: !config.tun.enabled,
+            tun_error: None,
+        };
         let core_update = match &core_service {
             Some(service) => CoreUpdateStatus {
                 managed: false,
@@ -161,6 +177,7 @@ impl Daemon {
             last_apply: RwLock::new(None),
             connections: Mutex::new(ConnectionTracker::default()),
             geo_lock: Mutex::new(()),
+            proxy_controls: RwLock::new(proxy_controls),
             web_dist,
         });
         daemon.emit(
@@ -171,16 +188,18 @@ impl Daemon {
     }
 
     pub async fn start_auto(&self) {
-        let (auto_start, proxy, kind, has_profile) = {
+        let (auto_start, proxy, tun_enabled, kind, has_profile) = {
             let config = self.config.read().await;
             (
                 config.core.auto_start,
                 config.system_proxy.clone(),
+                config.tun.enabled,
                 config.core.kind,
                 config.selected_profile().is_some(),
             )
         };
-        if auto_start && has_profile {
+        let needs_core = has_profile && (auto_start || proxy.enabled || tun_enabled);
+        if needs_core {
             let available = {
                 let config = self.config.read().await;
                 kind == CoreKind::Fake
@@ -194,6 +213,9 @@ impl Daemon {
                         "core.start_failed",
                         serde_json::json!({"error": error.message}),
                     );
+                    if tun_enabled {
+                        self.set_tun_state(false, Some(error.message.clone())).await;
+                    }
                 }
             } else {
                 self.emit(
@@ -202,16 +224,25 @@ impl Daemon {
                         "message": "managed mihomo is not installed; open settings or run core.install"
                     }),
                 );
+                if tun_enabled {
+                    self.set_tun_state(false, Some("managed mihomo is not installed".to_string()))
+                        .await;
+                }
             }
         }
-        if proxy.enabled
-            && let Err(error) = self.apply_system_proxy_config(&proxy).await
-        {
-            tracing::warn!(%error, "failed to reapply system proxy on startup");
-            self.emit(
-                "system_proxy.reapply_failed",
-                serde_json::json!({"error": error.message}),
-            );
+        if proxy.enabled {
+            match self.apply_system_proxy_config(&proxy).await {
+                Ok(()) => self.set_system_proxy_state(true, None).await,
+                Err(error) => {
+                    tracing::warn!(%error, "failed to reapply system proxy on startup");
+                    self.set_system_proxy_state(false, Some(error.message.clone()))
+                        .await;
+                    self.emit(
+                        "system_proxy.reapply_failed",
+                        serde_json::json!({"error": error.message}),
+                    );
+                }
+            }
         }
     }
 
@@ -588,14 +619,13 @@ impl Daemon {
 
     pub async fn start_core(&self) -> ApiResult<CoreStatus> {
         let config = self.config.read().await.clone();
-        let effective = self.ensure_core_available(&config).await?;
-        let rendered = self
-            .render(RenderRequest {
-                profile_id: None,
-                include_content: false,
-            })
-            .await?;
-        let mut validate_config = config.clone();
+        self.start_core_with_config(&config).await
+    }
+
+    pub(crate) async fn start_core_with_config(&self, config: &AppConfig) -> ApiResult<CoreStatus> {
+        let effective = self.ensure_core_available(config).await?;
+        let rendered = self.render_with_config(config, None)?;
+        let mut validate_config = (*config).clone();
         validate_config.core = effective.clone();
         self.validate_rendered_config(&rendered.yaml, &validate_config)
             .await?;
@@ -611,22 +641,30 @@ impl Daemon {
                     let mut restart = self.restart_state.lock().await;
                     *restart = RestartState::default();
                 }
-                if config.tun.enabled
-                    && let Err(error) = self
+                if config.tun.enabled {
+                    match self
                         .call_helper(HelperRequest::Tun {
                             enabled: true,
                             config: config.tun.clone(),
                         })
                         .await
-                {
-                    if let Err(stop_error) = self.stop_core().await {
-                        tracing::warn!(%stop_error, "failed to stop core after TUN verification failure");
+                    {
+                        Ok(()) => self.set_tun_state(true, None).await,
+                        Err(error) => {
+                            if let Err(stop_error) = self.stop_core().await {
+                                tracing::warn!(
+                                    %stop_error,
+                                    "failed to stop core after TUN verification failure"
+                                );
+                            }
+                            self.set_tun_state(false, Some(error.message.clone())).await;
+                            self.emit(
+                                "core.start_failed",
+                                serde_json::json!({"error": error.message}),
+                            );
+                            return Err(error);
+                        }
                     }
-                    self.emit(
-                        "core.start_failed",
-                        serde_json::json!({"error": error.message}),
-                    );
-                    return Err(error);
                 }
                 self.replay_proxy_selections().await;
                 self.emit("core.started", serde_json::json!({"status": status}));
@@ -1089,79 +1127,216 @@ impl Daemon {
 
     pub async fn update_tun(&self, request: TunUpdateRequest) -> ApiResult<TunConfig> {
         let _guard = self.tun_lock.lock().await;
-        let previous = self.config.read().await.clone();
+        let previous = self.raw_config().await;
+        let was_applied = self.proxy_controls.read().await.tun_applied;
         let mut candidate = previous.clone();
         if let Some(tun) = request.config {
             candidate.tun = tun;
         }
         candidate.tun.enabled = request.enabled;
+        let result = if candidate.tun.enabled {
+            self.enable_tun(&previous, &candidate).await
+        } else {
+            self.disable_tun(&previous, &candidate).await
+        };
+        if let Err(error) = &result {
+            self.set_tun_state(was_applied, Some(error.message.clone()))
+                .await;
+        }
+        result
+    }
+
+    async fn enable_tun(
+        &self,
+        previous: &AppConfig,
+        candidate: &AppConfig,
+    ) -> ApiResult<TunConfig> {
         let tun = candidate.tun.clone();
-        let core_was_running = self.core_status().await.state == CoreState::Running;
-        if !core_was_running {
-            self.save_config_and_replace(&candidate).await?;
-            self.emit("tun.updated", serde_json::json!({"enabled": tun.enabled}));
+        self.ensure_helper_available().await?;
+        if previous.selected_profile().is_none() {
+            return Err(ApiError::bad_request(
+                "select a profile before enabling TUN",
+            ));
+        }
+        if previous.core.kind != CoreKind::Mihomo {
+            return Err(ApiError::bad_request(
+                "TUN requires core.kind=mihomo; switch to mihomo first",
+            ));
+        }
+        if let Some(error) = self.tun_capability_error().await {
+            return Err(error);
+        }
+
+        let previous_runtime = std::fs::read_to_string(&self.paths.runtime_config).ok();
+        let core_state = self.core_status().await.state;
+        if core_state == CoreState::Running {
+            let effective = self.ensure_core_available(candidate).await?;
+            let rendered = self.render_with_config(candidate, None)?;
+            let mut validate_config = candidate.clone();
+            validate_config.core = effective.clone();
+            self.validate_rendered_config(&rendered.yaml, &validate_config)
+                .await?;
+            self.store
+                .write_runtime_config(&rendered.yaml)
+                .map_err(|error| ApiError::internal(error.to_string()))?;
+            let reload_result = {
+                let mut core = self.core.lock().await;
+                core.reload(&self.paths.runtime_config, &effective)
+                    .await
+                    .map_err(|error| {
+                        ApiError::new(relaydeck_protocol::ErrorCode::Core, error.to_string())
+                    })
+            };
+            if let Err(error) = reload_result {
+                self.restore_runtime(previous_runtime.as_deref(), previous)
+                    .await;
+                return Err(error);
+            }
+            if let Err(error) = self
+                .call_helper(HelperRequest::Tun {
+                    enabled: true,
+                    config: tun.clone(),
+                })
+                .await
+            {
+                self.restore_runtime(previous_runtime.as_deref(), previous)
+                    .await;
+                return Err(error);
+            }
+            if let Err(error) = self.save_config_and_replace(candidate).await {
+                self.restore_runtime(previous_runtime.as_deref(), previous)
+                    .await;
+                return Err(error);
+            }
+            self.set_tun_state(true, None).await;
+            self.emit("tun.updated", serde_json::json!({"enabled": true}));
             self.request_backup();
             self.record_apply(
                 "tun.update",
                 vec![ConfigEffect {
                     field: "tun".to_string(),
-                    effect: ConfigEffectKind::CoreReload,
+                    effect: ConfigEffectKind::CoreRestart,
                 }],
-                vec!["core.next_start".to_string()],
+                vec!["tun.verified".to_string(), "core.restart".to_string()],
                 Vec::new(),
             )
             .await;
             return Ok(tun);
         }
 
-        let previous_runtime = std::fs::read_to_string(&self.paths.runtime_config).ok();
-        let rendered = self.render_with_config(&candidate, None)?;
-        let effective = self.ensure_core_available(&candidate).await?;
-        let mut validate_config = candidate.clone();
-        validate_config.core = effective.clone();
-        self.validate_rendered_config(&rendered.yaml, &validate_config)
-            .await?;
-        self.store
-            .write_runtime_config(&rendered.yaml)
-            .map_err(|error| ApiError::internal(error.to_string()))?;
-        let reload_result = {
-            let mut core = self.core.lock().await;
-            core.reload(&self.paths.runtime_config, &effective)
-                .await
-                .map_err(|error| {
-                    ApiError::new(relaydeck_protocol::ErrorCode::Core, error.to_string())
-                })
-        };
-        if let Err(error) = reload_result {
-            self.restore_runtime(previous_runtime.as_deref(), &previous)
+        if matches!(core_state, CoreState::Starting | CoreState::Stopping) {
+            return Err(ApiError::new(
+                relaydeck_protocol::ErrorCode::Core,
+                "core is transitioning; retry TUN enable",
+            ));
+        }
+
+        if let Err(error) = self.start_core_with_config(candidate).await {
+            self.restore_runtime_file(previous_runtime.as_deref(), previous)
                 .await;
             return Err(error);
         }
-        if let Err(error) = self
-            .call_helper(HelperRequest::Tun {
-                enabled: tun.enabled,
-                config: tun.clone(),
-            })
-            .await
-        {
-            self.restore_runtime(previous_runtime.as_deref(), &previous)
+        if let Err(error) = self.save_config_and_replace(candidate).await {
+            if let Err(stop_error) = self.stop_core().await {
+                tracing::warn!(%stop_error, "failed to stop core after TUN config save failure");
+            }
+            self.restore_runtime_file(previous_runtime.as_deref(), previous)
                 .await;
             return Err(error);
         }
-        if let Err(error) = self.save_config_and_replace(&candidate).await {
-            self.restore_runtime(previous_runtime.as_deref(), &previous)
-                .await;
-            return Err(error);
-        }
-        self.emit("tun.updated", serde_json::json!({"enabled": tun.enabled}));
+        self.set_tun_state(true, None).await;
+        self.emit("tun.updated", serde_json::json!({"enabled": true}));
         self.request_backup();
         self.record_apply(
             "tun.update",
             vec![ConfigEffect {
                 field: "tun".to_string(),
-                effect: ConfigEffectKind::CoreRestart,
+                effect: ConfigEffectKind::CoreReload,
             }],
-            vec!["tun.verified".to_string(), "core.restart".to_string()],
+            vec!["tun.verified".to_string(), "core.started".to_string()],
+            Vec::new(),
+        )
+        .await;
+        Ok(tun)
+    }
+
+    async fn disable_tun(
+        &self,
+        previous: &AppConfig,
+        candidate: &AppConfig,
+    ) -> ApiResult<TunConfig> {
+        let tun = candidate.tun.clone();
+        let core_state = self.core_status().await.state;
+        if matches!(core_state, CoreState::Starting | CoreState::Stopping) {
+            return Err(ApiError::new(
+                relaydeck_protocol::ErrorCode::Core,
+                "core is transitioning; retry TUN disable",
+            ));
+        }
+        let previous_runtime = std::fs::read_to_string(&self.paths.runtime_config).ok();
+        let core_was_running = core_state == CoreState::Running;
+        if core_was_running {
+            let effective = self.ensure_core_available(candidate).await?;
+            let rendered = self.render_with_config(candidate, None)?;
+            let mut validate_config = candidate.clone();
+            validate_config.core = effective.clone();
+            self.validate_rendered_config(&rendered.yaml, &validate_config)
+                .await?;
+            self.store
+                .write_runtime_config(&rendered.yaml)
+                .map_err(|error| ApiError::internal(error.to_string()))?;
+            let reload_result = {
+                let mut core = self.core.lock().await;
+                core.reload(&self.paths.runtime_config, &effective)
+                    .await
+                    .map_err(|error| {
+                        ApiError::new(relaydeck_protocol::ErrorCode::Core, error.to_string())
+                    })
+            };
+            if let Err(error) = reload_result {
+                self.restore_runtime(previous_runtime.as_deref(), previous)
+                    .await;
+                return Err(error);
+            }
+        }
+        if let Err(error) = self
+            .call_helper(HelperRequest::Tun {
+                enabled: false,
+                config: tun.clone(),
+            })
+            .await
+        {
+            if core_was_running {
+                self.restore_runtime(previous_runtime.as_deref(), previous)
+                    .await;
+            }
+            return Err(error);
+        }
+        if let Err(error) = self.save_config_and_replace(candidate).await {
+            if core_was_running {
+                self.restore_runtime(previous_runtime.as_deref(), previous)
+                    .await;
+            }
+            return Err(error);
+        }
+        self.set_tun_state(true, None).await;
+        self.emit("tun.updated", serde_json::json!({"enabled": false}));
+        self.request_backup();
+        self.record_apply(
+            "tun.update",
+            vec![ConfigEffect {
+                field: "tun".to_string(),
+                effect: if core_was_running {
+                    ConfigEffectKind::CoreRestart
+                } else {
+                    ConfigEffectKind::Immediate
+                },
+            }],
+            vec![if core_was_running {
+                "tun.verified".to_string()
+            } else {
+                "tun.cleaned".to_string()
+            }],
             Vec::new(),
         )
         .await;
@@ -1172,19 +1347,25 @@ impl Daemon {
         &self,
         request: SystemProxyUpdateRequest,
     ) -> ApiResult<SystemProxyConfig> {
-        let mut candidate = self.raw_config().await;
+        let previous = self.raw_config().await;
+        let was_applied = self.proxy_controls.read().await.system_proxy_applied;
+        let mut candidate = previous.clone();
         if let Some(proxy) = request.config {
             candidate.system_proxy = proxy;
         }
         candidate.system_proxy.enabled = request.enabled;
         let proxy = candidate.system_proxy.clone();
-        self.apply_system_proxy_config(&proxy).await?;
-        let mut config = self.config.write().await;
-        config.system_proxy = proxy.clone();
-        self.store
-            .save(&config)
-            .map_err(|error| ApiError::internal(error.to_string()))?;
-        drop(config);
+        let result = if proxy.enabled {
+            self.enable_system_proxy(&previous, &candidate).await
+        } else {
+            self.disable_system_proxy(&candidate).await
+        };
+        if let Err(error) = &result {
+            self.set_system_proxy_state(was_applied, Some(error.message.clone()))
+                .await;
+            return Err(error.clone());
+        }
+        self.set_system_proxy_state(true, None).await;
         self.emit(
             "system_proxy.updated",
             serde_json::json!({"enabled": proxy.enabled}),
@@ -1201,6 +1382,51 @@ impl Daemon {
         )
         .await;
         Ok(proxy)
+    }
+
+    async fn enable_system_proxy(
+        &self,
+        previous: &AppConfig,
+        candidate: &AppConfig,
+    ) -> ApiResult<()> {
+        self.ensure_helper_available().await?;
+        if previous.selected_profile().is_none() {
+            return Err(ApiError::bad_request(
+                "select a profile before enabling the system proxy",
+            ));
+        }
+        let started_core = self.ensure_core_running().await?;
+        if previous.core.kind == CoreKind::Mihomo
+            && let Err(error) = self.wait_for_controller_ready().await
+        {
+            if started_core {
+                let _ = self.stop_core().await;
+            }
+            return Err(error);
+        }
+        if let Err(error) = self
+            .apply_system_proxy_config(&candidate.system_proxy)
+            .await
+        {
+            if started_core {
+                let _ = self.stop_core().await;
+            }
+            return Err(error);
+        }
+        if let Err(error) = self.save_config_and_replace(candidate).await {
+            if started_core {
+                let _ = self.stop_core().await;
+            }
+            let _ = self.apply_system_proxy_config(&previous.system_proxy).await;
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    async fn disable_system_proxy(&self, candidate: &AppConfig) -> ApiResult<()> {
+        self.apply_system_proxy_config(&candidate.system_proxy)
+            .await?;
+        self.save_config_and_replace(candidate).await
     }
 
     pub(crate) async fn apply_system_proxy_config(
@@ -1224,6 +1450,164 @@ impl Daemon {
             pac_url,
         })
         .await
+    }
+
+    pub async fn proxy_controls_status(&self) -> ProxyControlsStatus {
+        let config = self.raw_config().await;
+        let (system_proxy_applied, system_proxy_error, tun_applied, tun_error) = {
+            let runtime = self.proxy_controls.read().await;
+            (
+                runtime.system_proxy_applied,
+                runtime.system_proxy_error.clone(),
+                runtime.tun_applied,
+                runtime.tun_error.clone(),
+            )
+        };
+        let core_running = self.core_status().await.state == CoreState::Running;
+        let tun_applied = tun_applied && (!config.tun.enabled || core_running);
+        ProxyControlsStatus {
+            system_proxy: ProxyControlState {
+                configured: config.system_proxy.enabled,
+                applied: system_proxy_applied,
+                last_error: system_proxy_error,
+            },
+            tun: ProxyControlState {
+                configured: config.tun.enabled,
+                applied: tun_applied,
+                last_error: tun_error,
+            },
+            core_running,
+            profile_selected: config.selected_profile().is_some(),
+        }
+    }
+
+    pub(crate) async fn set_system_proxy_state(&self, applied: bool, error: Option<String>) {
+        let mut runtime = self.proxy_controls.write().await;
+        runtime.system_proxy_applied = applied;
+        runtime.system_proxy_error = error;
+    }
+
+    pub(crate) async fn set_tun_state(&self, applied: bool, error: Option<String>) {
+        let mut runtime = self.proxy_controls.write().await;
+        runtime.tun_applied = applied;
+        runtime.tun_error = error;
+    }
+
+    async fn ensure_helper_available(&self) -> ApiResult<()> {
+        let client = HelperClient::new(&self.paths.helper_socket);
+        match client.call(&HelperRequest::Status).await {
+            Ok(response) if response.ok => Ok(()),
+            Ok(response) => Err(ApiError::new(
+                relaydeck_protocol::ErrorCode::Privileged,
+                response.message,
+            )),
+            Err(error) => Err(ApiError::new(
+                relaydeck_protocol::ErrorCode::Privileged,
+                format!(
+                    "privileged helper is unavailable at {}: {error}",
+                    self.paths.helper_socket.display()
+                ),
+            )),
+        }
+    }
+
+    async fn ensure_core_running(&self) -> ApiResult<bool> {
+        match self.core_status().await.state {
+            CoreState::Running => Ok(false),
+            CoreState::Stopping => Err(ApiError::new(
+                relaydeck_protocol::ErrorCode::Core,
+                "core is stopping; retry the proxy toggle",
+            )),
+            CoreState::Starting => {
+                for _ in 0..100 {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    match self.core_status().await.state {
+                        CoreState::Running => return Ok(false),
+                        CoreState::Starting => continue,
+                        CoreState::Stopping => {
+                            return Err(ApiError::new(
+                                relaydeck_protocol::ErrorCode::Core,
+                                "core is stopping; retry the proxy toggle",
+                            ));
+                        }
+                        CoreState::Stopped | CoreState::Failed => {
+                            return Err(ApiError::new(
+                                relaydeck_protocol::ErrorCode::Core,
+                                "core stopped before becoming ready",
+                            ));
+                        }
+                    }
+                }
+                Err(ApiError::new(
+                    relaydeck_protocol::ErrorCode::Core,
+                    "timed out waiting for the core to start",
+                ))
+            }
+            CoreState::Stopped | CoreState::Failed => {
+                self.start_core().await?;
+                Ok(true)
+            }
+        }
+    }
+
+    pub(crate) async fn wait_for_controller_ready(&self) -> ApiResult<()> {
+        for _ in 0..50 {
+            if let Ok(health) = self.runtime_health().await
+                && health.ready
+            {
+                return Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        Err(ApiError::new(
+            relaydeck_protocol::ErrorCode::Core,
+            "mihomo external-controller is not ready; check the API address and secret",
+        ))
+    }
+
+    async fn tun_capability_error(&self) -> Option<ApiError> {
+        if self.core_service.is_some() {
+            return None;
+        }
+        let permission = self.tun_permission().await;
+        if !permission.supported {
+            return Some(ApiError::new(
+                relaydeck_protocol::ErrorCode::Privileged,
+                "TUN is only supported on Linux",
+            ));
+        }
+        if permission.root || (permission.cap_net_admin && permission.cap_net_raw) {
+            return None;
+        }
+        if permission.binary.is_none()
+            || permission.command.is_none()
+            || !crate::core_manager::capability_check_available()
+        {
+            return None;
+        }
+        Some(ApiError::new(
+            relaydeck_protocol::ErrorCode::Privileged,
+            permission.message,
+        ))
+    }
+
+    async fn restore_runtime_file(&self, previous_runtime: Option<&str>, previous: &AppConfig) {
+        if let Some(yaml) = previous_runtime {
+            if let Err(error) = self.store.write_runtime_config(yaml) {
+                tracing::error!(%error, "failed to restore previous runtime config");
+            }
+            return;
+        }
+        match self.render_with_config(previous, None) {
+            Ok(rendered) => {
+                if let Err(error) = self.store.write_runtime_config(&rendered.yaml) {
+                    tracing::error!(%error, "failed to restore previous runtime config");
+                }
+            }
+            Err(error) => {
+                tracing::error!(%error, "failed to re-render previous runtime config");
+            }
+        }
     }
 
     async fn save_config_and_replace(&self, candidate: &AppConfig) -> ApiResult<()> {
@@ -1458,10 +1842,14 @@ impl Daemon {
         };
         if let Err(error) = self.apply_system_proxy_config(&proxy).await {
             tracing::warn!(%error, "system proxy guard failed");
+            self.set_system_proxy_state(false, Some(error.message.clone()))
+                .await;
             self.emit(
                 "system_proxy.guard_failed",
                 serde_json::json!({"error": error.message}),
             );
+        } else {
+            self.set_system_proxy_state(true, None).await;
         }
         interval
     }
@@ -1607,6 +1995,98 @@ pub(crate) fn update_state_label(state: UpdateState) -> &'static str {
 mod tests {
     use super::*;
     use tempfile::TempDir;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+
+    struct MockHelper {
+        calls: Arc<Mutex<Vec<serde_json::Value>>>,
+        fail_tun: Arc<AtomicBool>,
+        fail_system_proxy: Arc<AtomicBool>,
+        handle: tokio::task::JoinHandle<()>,
+    }
+
+    impl MockHelper {
+        fn start(socket_path: std::path::PathBuf) -> Self {
+            if let Some(parent) = socket_path.parent() {
+                std::fs::create_dir_all(parent).expect("create helper socket dir");
+            }
+            let listener = tokio::net::UnixListener::bind(&socket_path).expect("bind mock helper");
+            let calls = Arc::new(Mutex::new(Vec::new()));
+            let fail_tun = Arc::new(AtomicBool::new(false));
+            let fail_system_proxy = Arc::new(AtomicBool::new(false));
+            let handle = {
+                let calls = calls.clone();
+                let fail_tun = fail_tun.clone();
+                let fail_system_proxy = fail_system_proxy.clone();
+                tokio::spawn(async move {
+                    loop {
+                        let Ok((stream, _)) = listener.accept().await else {
+                            break;
+                        };
+                        let calls = calls.clone();
+                        let fail_tun = fail_tun.clone();
+                        let fail_system_proxy = fail_system_proxy.clone();
+                        tokio::spawn(async move {
+                            let (read_half, mut write_half) = stream.into_split();
+                            let mut reader = tokio::io::BufReader::new(read_half);
+                            let mut line = String::new();
+                            if reader.read_line(&mut line).await.unwrap_or(0) == 0 {
+                                return;
+                            }
+                            let Ok(request) = serde_json::from_str::<serde_json::Value>(&line)
+                            else {
+                                return;
+                            };
+                            let operation = request
+                                .get("operation")
+                                .and_then(|value| value.as_str())
+                                .unwrap_or_default()
+                                .to_string();
+                            calls.lock().await.push(request);
+                            let failed = match operation.as_str() {
+                                "tun" => fail_tun.load(Ordering::Relaxed),
+                                "system_proxy" => fail_system_proxy.load(Ordering::Relaxed),
+                                _ => false,
+                            };
+                            let response = if failed {
+                                serde_json::json!({
+                                    "ok": false,
+                                    "message": format!("{operation} failed in test"),
+                                    "changed": false
+                                })
+                            } else {
+                                serde_json::json!({
+                                    "ok": true,
+                                    "message": "ok",
+                                    "changed": operation != "status"
+                                })
+                            };
+                            let mut payload =
+                                serde_json::to_vec(&response).expect("serialize helper response");
+                            payload.push(b'\n');
+                            let _ = write_half.write_all(&payload).await;
+                            let _ = write_half.flush().await;
+                        });
+                    }
+                })
+            };
+            Self {
+                calls,
+                fail_tun,
+                fail_system_proxy,
+                handle,
+            }
+        }
+
+        async fn calls(&self) -> Vec<serde_json::Value> {
+            self.calls.lock().await.clone()
+        }
+    }
+
+    impl Drop for MockHelper {
+        fn drop(&mut self) {
+            self.handle.abort();
+        }
+    }
 
     async fn test_daemon() -> (TempDir, Arc<Daemon>) {
         let root = tempfile::tempdir().expect("temp dir");
@@ -2021,21 +2501,372 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn update_tun_persists_when_core_is_stopped() {
+    async fn update_tun_enable_requires_profile_and_helper() {
         let (_root, daemon) = test_daemon().await;
-        let tun = daemon
+        let _helper = MockHelper::start(daemon.paths.helper_socket.clone());
+        let error = daemon
             .update_tun(TunUpdateRequest {
                 enabled: true,
                 config: None,
             })
             .await
-            .expect("persist TUN config");
-        assert!(tun.enabled);
-        assert!(daemon.raw_config().await.tun.enabled);
+            .expect_err("TUN without a profile must fail");
+        assert_eq!(error.code, relaydeck_protocol::ErrorCode::BadRequest);
+        assert!(!daemon.raw_config().await.tun.enabled);
+
+        let root2 = tempfile::tempdir().expect("temp dir");
+        let paths = Paths::from_dirs(
+            root2.path().join("config"),
+            root2.path().join("data"),
+            root2.path().join("state"),
+            root2.path().join("run"),
+        );
+        let no_helper_daemon = Daemon::load(paths, None).await.expect("load daemon");
+        add_test_profile(&no_helper_daemon, "proxies: []\nrules:\n  - MATCH,DIRECT\n").await;
+        let error = no_helper_daemon
+            .update_tun(TunUpdateRequest {
+                enabled: true,
+                config: None,
+            })
+            .await
+            .expect_err("TUN without helper must fail");
+        assert_eq!(error.code, relaydeck_protocol::ErrorCode::Privileged);
+        assert!(!no_helper_daemon.raw_config().await.tun.enabled);
+    }
+
+    #[tokio::test]
+    async fn update_tun_enable_checks_capability_without_persisting() {
+        let root = tempfile::tempdir().expect("temp dir");
+        let binary = root.path().join("mihomo");
+        std::fs::write(&binary, "#!/bin/sh\nsleep 30\n").expect("write fake mihomo");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755))
+                .expect("chmod fake mihomo");
+        }
+        let (_root, daemon) = test_daemon().await;
+        let _helper = MockHelper::start(daemon.paths.helper_socket.clone());
+        let mut config = daemon.raw_config().await;
+        config.core.kind = CoreKind::Mihomo;
+        config.core.binary = binary.display().to_string();
+        config.core.validate_config = false;
+        daemon
+            .update_config(config)
+            .await
+            .expect("configure fake mihomo");
+        add_test_profile(&daemon, "proxies: []\nrules:\n  - MATCH,DIRECT\n").await;
+
+        if daemon.tun_permission().await.root {
+            let tun = daemon
+                .update_tun(TunUpdateRequest {
+                    enabled: true,
+                    config: None,
+                })
+                .await
+                .expect("root can enable TUN with helper verification");
+            assert!(tun.enabled);
+            daemon.stop_core().await.expect("stop fake mihomo");
+            return;
+        }
+        let error = daemon
+            .update_tun(TunUpdateRequest {
+                enabled: true,
+                config: None,
+            })
+            .await
+            .expect_err("missing TUN capability must fail");
+        assert_eq!(error.code, relaydeck_protocol::ErrorCode::Privileged);
+        assert!(!daemon.raw_config().await.tun.enabled);
+        assert_eq!(daemon.core_status().await.state, CoreState::Stopped);
+    }
+
+    #[tokio::test]
+    async fn start_core_rolls_back_when_tun_helper_rejects_device() {
+        let root = tempfile::tempdir().expect("temp dir");
+        let binary = root.path().join("mihomo");
+        std::fs::write(&binary, "#!/bin/sh\nsleep 30\n").expect("write fake mihomo");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755))
+                .expect("chmod fake mihomo");
+        }
+        let (_root, daemon) = test_daemon().await;
+        let helper = MockHelper::start(daemon.paths.helper_socket.clone());
+        helper.fail_tun.store(true, Ordering::Relaxed);
+        let mut config = daemon.raw_config().await;
+        config.core.kind = CoreKind::Mihomo;
+        config.core.binary = binary.display().to_string();
+        config.core.validate_config = false;
+        daemon
+            .update_config(config)
+            .await
+            .expect("configure fake mihomo");
+        add_test_profile(&daemon, "proxies: []\nrules:\n  - MATCH,DIRECT\n").await;
+        let mut candidate = daemon.raw_config().await;
+        candidate.tun.enabled = true;
+
+        let error = daemon
+            .start_core_with_config(&candidate)
+            .await
+            .expect_err("helper must reject missing TUN device");
+        assert_eq!(error.code, relaydeck_protocol::ErrorCode::Privileged);
+        assert_eq!(daemon.core_status().await.state, CoreState::Stopped);
+        assert!(!daemon.raw_config().await.tun.enabled);
+        let calls = helper.calls().await;
+        assert!(calls.iter().any(|call| {
+            call.get("operation").and_then(|value| value.as_str()) == Some("tun")
+                && call.get("enabled").and_then(|value| value.as_bool()) == Some(true)
+        }));
+    }
+
+    #[tokio::test]
+    async fn update_tun_disable_cleans_up_when_core_is_stopped() {
+        let (_root, daemon) = test_daemon().await;
+        let helper = MockHelper::start(daemon.paths.helper_socket.clone());
+        let mut config = daemon.raw_config().await;
+        config.tun.enabled = true;
+        daemon
+            .store
+            .save(&config)
+            .expect("persist enabled TUN fixture");
+        *daemon.config.write().await = config;
+
+        let tun = daemon
+            .update_tun(TunUpdateRequest {
+                enabled: false,
+                config: None,
+            })
+            .await
+            .expect("disable TUN while core is stopped");
+        assert!(!tun.enabled);
+        assert!(!daemon.raw_config().await.tun.enabled);
         let saved = ConfigStore::new(daemon.paths.clone())
             .load()
             .expect("load saved config");
-        assert!(saved.tun.enabled);
+        assert!(!saved.tun.enabled);
+        let calls = helper.calls().await;
+        assert!(calls.iter().any(|call| {
+            call.get("operation").and_then(|value| value.as_str()) == Some("tun")
+                && call.get("enabled").and_then(|value| value.as_bool()) == Some(false)
+        }));
+        let status = daemon.proxy_controls_status().await;
+        assert!(!status.tun.configured);
+        assert!(status.tun.applied);
+    }
+
+    #[tokio::test]
+    async fn update_system_proxy_starts_core_and_can_disable_when_stopped() {
+        let (_root, daemon) = test_daemon().await;
+        let helper = MockHelper::start(daemon.paths.helper_socket.clone());
+        let mut config = daemon.raw_config().await;
+        config.core.kind = CoreKind::Fake;
+        config.core.auto_start = false;
+        daemon
+            .update_config(config)
+            .await
+            .expect("configure fake core");
+        add_test_profile(&daemon, "proxies: []\nrules:\n  - MATCH,DIRECT\n").await;
+
+        let enabled = daemon
+            .update_system_proxy(SystemProxyUpdateRequest {
+                enabled: true,
+                config: None,
+            })
+            .await
+            .expect("enable system proxy");
+        assert!(enabled.enabled);
+        assert_eq!(daemon.core_status().await.state, CoreState::Running);
+        let status = daemon.proxy_controls_status().await;
+        assert!(status.system_proxy.configured);
+        assert!(status.system_proxy.applied);
+        assert!(status.core_running);
+
+        daemon.stop_core().await.expect("stop core");
+        let disabled = daemon
+            .update_system_proxy(SystemProxyUpdateRequest {
+                enabled: false,
+                config: None,
+            })
+            .await
+            .expect("disable system proxy while core is stopped");
+        assert!(!disabled.enabled);
+        assert!(!daemon.raw_config().await.system_proxy.enabled);
+        assert_eq!(daemon.core_status().await.state, CoreState::Stopped);
+        let calls = helper.calls().await;
+        assert!(calls.iter().any(|call| {
+            call.get("operation").and_then(|value| value.as_str()) == Some("system_proxy")
+                && call.get("enabled").and_then(|value| value.as_bool()) == Some(true)
+        }));
+        assert!(calls.iter().any(|call| {
+            call.get("operation").and_then(|value| value.as_str()) == Some("system_proxy")
+                && call.get("enabled").and_then(|value| value.as_bool()) == Some(false)
+        }));
+    }
+
+    #[tokio::test]
+    async fn update_system_proxy_failure_does_not_persist_or_leave_core_running() {
+        let (_root, daemon) = test_daemon().await;
+        let helper = MockHelper::start(daemon.paths.helper_socket.clone());
+        helper.fail_system_proxy.store(true, Ordering::Relaxed);
+        let mut config = daemon.raw_config().await;
+        config.core.kind = CoreKind::Fake;
+        config.core.auto_start = false;
+        daemon
+            .update_config(config)
+            .await
+            .expect("configure fake core");
+        add_test_profile(&daemon, "proxies: []\nrules:\n  - MATCH,DIRECT\n").await;
+
+        let error = daemon
+            .update_system_proxy(SystemProxyUpdateRequest {
+                enabled: true,
+                config: None,
+            })
+            .await
+            .expect_err("system proxy helper failure must fail");
+        assert_eq!(error.code, relaydeck_protocol::ErrorCode::Privileged);
+        assert!(!daemon.raw_config().await.system_proxy.enabled);
+        assert_eq!(daemon.core_status().await.state, CoreState::Stopped);
+        let status = daemon.proxy_controls_status().await;
+        assert!(!status.system_proxy.configured);
+        assert!(status.system_proxy.applied);
+        assert!(status.system_proxy.last_error.is_some());
+    }
+
+    #[tokio::test]
+    async fn start_auto_starts_core_for_persisted_proxy_controls() {
+        let (_root, daemon) = test_daemon().await;
+        let _helper = MockHelper::start(daemon.paths.helper_socket.clone());
+        let mut config = daemon.raw_config().await;
+        config.core.kind = CoreKind::Fake;
+        config.core.auto_start = false;
+        config.system_proxy.enabled = true;
+        daemon.store.save(&config).expect("persist proxy fixture");
+        *daemon.config.write().await = config;
+        add_test_profile(&daemon, "proxies: []\nrules:\n  - MATCH,DIRECT\n").await;
+
+        daemon.start_auto().await;
+        assert_eq!(daemon.core_status().await.state, CoreState::Running);
+        let status = daemon.proxy_controls_status().await;
+        assert!(status.system_proxy.configured);
+        assert!(status.system_proxy.applied);
+    }
+
+    #[tokio::test]
+    async fn runtime_actions_start_core_on_demand_when_auto_start_enabled() {
+        let binary_root = tempfile::tempdir().expect("temp dir");
+        let binary = binary_root.path().join("mihomo");
+        std::fs::write(&binary, "#!/bin/sh\nsleep 30\n").expect("write fake mihomo");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755))
+                .expect("chmod fake mihomo");
+        }
+        let unused_port = u16::MAX;
+
+        let (_root, daemon) = test_daemon().await;
+        let mut config = daemon.raw_config().await;
+        config.core.kind = CoreKind::Mihomo;
+        config.core.binary = binary.display().to_string();
+        config.core.auto_start = true;
+        config.core.validate_config = false;
+        config.core.api_host = "127.0.0.1".to_string();
+        config.core.api_port = unused_port;
+        config.core.api_secret = String::new();
+        daemon
+            .update_config(config)
+            .await
+            .expect("configure fake mihomo");
+        add_test_profile(
+            &daemon,
+            "proxies: []\nproxy-groups:\n  - name: PROXY\n    type: select\n    proxies:\n      - DIRECT\nrules:\n  - MATCH,DIRECT\n",
+        )
+        .await;
+        assert_eq!(daemon.core_status().await.state, CoreState::Stopped);
+
+        daemon
+            .set_runtime_mode("global".to_string())
+            .await
+            .expect_err("controller is unavailable");
+        assert_eq!(daemon.core_status().await.state, CoreState::Running);
+        daemon.stop_core().await.expect("stop fake mihomo");
+
+        daemon
+            .select_runtime_proxy(relaydeck_protocol::RuntimeSelectRequest {
+                group: "PROXY".to_string(),
+                name: "DIRECT".to_string(),
+            })
+            .await
+            .expect_err("controller is unavailable");
+        assert_eq!(daemon.core_status().await.state, CoreState::Running);
+        daemon.stop_core().await.expect("stop fake mihomo");
+
+        let delay = daemon
+            .runtime_delay(relaydeck_protocol::RuntimeDelayRequest {
+                name: "DIRECT".to_string(),
+                group: false,
+                url: None,
+                timeout_ms: None,
+            })
+            .await
+            .expect("delay result");
+        assert!(delay.error.is_some());
+        assert_eq!(daemon.core_status().await.state, CoreState::Running);
+        daemon.stop_core().await.expect("stop fake mihomo");
+    }
+
+    #[tokio::test]
+    async fn runtime_actions_keep_core_stopped_when_auto_start_disabled() {
+        let binary_root = tempfile::tempdir().expect("temp dir");
+        let binary = binary_root.path().join("mihomo");
+        std::fs::write(&binary, "#!/bin/sh\nsleep 30\n").expect("write fake mihomo");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755))
+                .expect("chmod fake mihomo");
+        }
+        let unused_port = u16::MAX;
+
+        let (_root, daemon) = test_daemon().await;
+        let mut config = daemon.raw_config().await;
+        config.core.kind = CoreKind::Mihomo;
+        config.core.binary = binary.display().to_string();
+        config.core.auto_start = false;
+        config.core.validate_config = false;
+        config.core.api_host = "127.0.0.1".to_string();
+        config.core.api_port = unused_port;
+        config.core.api_secret = String::new();
+        daemon
+            .update_config(config)
+            .await
+            .expect("configure fake mihomo");
+        add_test_profile(
+            &daemon,
+            "proxies: []\nproxy-groups:\n  - name: PROXY\n    type: select\n    proxies:\n      - DIRECT\nrules:\n  - MATCH,DIRECT\n",
+        )
+        .await;
+
+        daemon
+            .set_runtime_mode("global".to_string())
+            .await
+            .expect_err("controller is unavailable");
+        assert_eq!(daemon.core_status().await.state, CoreState::Stopped);
+
+        let delay = daemon
+            .runtime_delay(relaydeck_protocol::RuntimeDelayRequest {
+                name: "DIRECT".to_string(),
+                group: false,
+                url: None,
+                timeout_ms: None,
+            })
+            .await
+            .expect("delay result");
+        assert!(delay.error.is_some());
+        assert_eq!(daemon.core_status().await.state, CoreState::Stopped);
     }
 
     #[tokio::test]

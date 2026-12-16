@@ -2,63 +2,94 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../api/client";
 import type {
   AppConfig,
-  DaemonEvent,
   DaemonStatus,
-  HelperStatus,
   Profile,
+  ProxyControlState,
+  ProxyControlsStatus,
   RuntimeConnections,
   RuntimeHealth,
+  RuntimeProxies,
+  RuntimeRules,
+  SystemProxyConfig,
+  TunConfig,
   UpdateStatus,
 } from "../api/types";
 import {
-  Badge,
-  Banner,
-  Button,
-  Card,
-  CopyValue,
-  EmptyState,
-  KpiItem,
-  KpiStrip,
-  Meter,
-  PageHeader,
-} from "./primitives";
-import { Icon } from "./icons";
-import {
-  clampText,
-  coreTone,
   errorMessage,
   formatBytes,
   formatDate,
   formatUptime,
   parseSubscriptionUserinfo,
+  profileKindTone,
 } from "../format";
 import { useI18n } from "../i18n";
+import { Icon } from "./icons";
+import {
+  Badge,
+  Banner,
+  Button,
+  Card,
+  EmptyState,
+  Field,
+  KpiItem,
+  KpiStrip,
+  Meter,
+  PageHeader,
+  SegmentedControl,
+} from "./primitives";
+import {
+  ProxyControlSwitches,
+  CurrentProxySummary,
+  ProxyNodeList,
+  resolveCurrentProxyExit,
+  TrafficPanel,
+} from "./ProxyControls";
+import { SelectField } from "./SelectField";
+
+function fallbackControlState(configured: boolean): ProxyControlState {
+  return { configured, applied: !configured, last_error: null };
+}
 
 export function StatusPage({
   status,
   config,
   profiles,
-  helper,
   updateStatus,
-  events,
+  proxyControls,
   busy,
-  onCore,
+  onToggleSystemProxy,
+  onToggleTun,
+  onNavigate,
+  onRefresh,
+  onNotice,
+  onError,
 }: {
-  status: DaemonStatus | null;
+  status: DaemonStatus;
   config: AppConfig | null;
   profiles: Profile[];
-  helper: HelperStatus | null;
   updateStatus: UpdateStatus | null;
-  events: DaemonEvent[];
-  busy: boolean;
-  onCore: (action: "start" | "stop" | "reload") => Promise<void>;
+  proxyControls: ProxyControlsStatus | null;
+  busy: string | null;
+  onToggleSystemProxy: (
+    enabled: boolean,
+    override?: SystemProxyConfig,
+  ) => Promise<boolean>;
+  onToggleTun: (enabled: boolean, override?: TunConfig) => Promise<boolean>;
+  onNavigate: (page: "runtime" | "profiles" | "settings") => void;
+  onRefresh: () => Promise<void>;
+  onNotice: (message: string) => void;
+  onError: (message: string) => void;
 }) {
   const { t } = useI18n();
   const [runtimeHealth, setRuntimeHealth] = useState<RuntimeHealth | null>(null);
+  const [runtimeProxies, setRuntimeProxies] = useState<RuntimeProxies | null>(null);
   const [runtimeConnections, setRuntimeConnections] =
     useState<RuntimeConnections | null>(null);
+  const [runtimeRules, setRuntimeRules] = useState<RuntimeRules | null>(null);
   const [runtimeLoading, setRuntimeLoading] = useState(true);
   const [runtimeError, setRuntimeError] = useState<string | null>(null);
+  const [selectedGroupName, setSelectedGroupName] = useState("");
+  const [actionBusy, setActionBusy] = useState<string | null>(null);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -70,20 +101,52 @@ export function StatusPage({
   const loadRuntime = useCallback(async () => {
     setRuntimeLoading(true);
     try {
-      const health = await api.runtimeHealth();
+      const [healthResult, proxiesResult] = await Promise.allSettled([
+        api.runtimeHealth(),
+        api.runtimeProxies(),
+      ]);
       if (!mountedRef.current) return;
-      setRuntimeHealth(health);
-      setRuntimeError(null);
-      if (health.ready) {
-        const connections = await api.runtimeConnections();
-        if (mountedRef.current) setRuntimeConnections(connections);
+      let nextError: string | null = null;
+
+      if (healthResult.status === "fulfilled") {
+        setRuntimeHealth(healthResult.value);
+      } else {
+        setRuntimeHealth(null);
+        nextError = errorMessage(healthResult.reason);
+      }
+
+      if (proxiesResult.status === "fulfilled") {
+        setRuntimeProxies(proxiesResult.value);
+      } else {
+        nextError ??= errorMessage(proxiesResult.reason);
+      }
+
+      if (
+        healthResult.status === "fulfilled" &&
+        healthResult.value.ready
+      ) {
+        const [connectionsResult, rulesResult] = await Promise.allSettled([
+          api.runtimeConnections(),
+          api.runtimeRules(),
+        ]);
+        if (!mountedRef.current) return;
+        if (connectionsResult.status === "fulfilled") {
+          setRuntimeConnections(connectionsResult.value);
+        } else {
+          setRuntimeConnections(null);
+          nextError ??= errorMessage(connectionsResult.reason);
+        }
+        setRuntimeRules(
+          rulesResult.status === "fulfilled" ? rulesResult.value : null,
+        );
       } else {
         setRuntimeConnections(null);
+        setRuntimeRules(null);
       }
+
+      setRuntimeError(nextError);
     } catch (error) {
       if (!mountedRef.current) return;
-      setRuntimeHealth(null);
-      setRuntimeConnections(null);
       setRuntimeError(errorMessage(error));
     } finally {
       if (mountedRef.current) setRuntimeLoading(false);
@@ -93,29 +156,11 @@ export function StatusPage({
   useEffect(() => {
     void loadRuntime();
     const timer = window.setInterval(() => void loadRuntime(), 5000);
-    return () => {
-      window.clearInterval(timer);
-    };
+    return () => window.clearInterval(timer);
   }, [loadRuntime]);
-
-  if (!status) {
-    return (
-      <Card>
-        <EmptyState
-          hint={t(
-            "Check your session and daemon status, then retry.",
-            "检查会话与 daemon 状态后重试。",
-          )}
-          icon="server"
-          title={t("Not connected to daemon", "尚未连接 daemon")}
-        />
-      </Card>
-    );
-  }
 
   const active = profiles.find((profile) => profile.id === status.active_profile);
   const quota = parseSubscriptionUserinfo(active?.subscription_userinfo);
-  const recentEvents = events.slice(-8).reverse();
   const onboardingDone = status.onboarding.steps.filter((step) => step.done).length;
   const quotaSummary = quota
     ? t(
@@ -137,13 +182,127 @@ export function StatusPage({
     ? updateStatus.state
     : t("unknown", "未知");
   const activeProfileNoteTitle = `${status.profile_count} ${t("profiles", "个 profile")} · ${t("update:", "更新：")} ${updateState} · ${quotaSummary}`;
+  const systemProxyState =
+    proxyControls?.system_proxy ??
+    fallbackControlState(config?.system_proxy.enabled ?? false);
+  const tunState =
+    proxyControls?.tun ?? fallbackControlState(config?.tun.enabled ?? false);
+  const visibleGroups = runtimeProxies?.groups.filter((group) => !group.hidden) ?? [];
+  const activeGroup =
+    visibleGroups.find((group) => group.name === selectedGroupName) ??
+    visibleGroups.find((group) => group.kind.toLowerCase() === "selector") ??
+    visibleGroups[0] ??
+    null;
+  const mode = runtimeProxies?.mode ?? config?.network.mode ?? "rule";
+  const currentExit = resolveCurrentProxyExit(
+    mode,
+    runtimeProxies,
+    runtimeConnections,
+    runtimeRules,
+    activeGroup,
+  );
+  const runtimeReady = runtimeHealth?.ready === true;
+  const canAutoStart =
+    config?.core.kind === "mihomo" &&
+    config.core.auto_start &&
+    Boolean(config.active_profile ?? status.active_profile);
+  const actionsOffline = !runtimeReady && !canAutoStart;
+  const controlsBusy = busy !== null || actionBusy !== null;
+  const systemProxyLabel = !systemProxyState.configured
+    ? t("off", "关")
+    : systemProxyState.applied
+      ? t("on", "开")
+      : t("on (pending)", "开（未生效）");
+  const tunLabel = !tunState.configured
+    ? t("off", "关")
+    : tunState.applied
+      ? t("on", "开")
+      : t("on (pending)", "开（未生效）");
+
+  async function waitAndRefresh() {
+    await loadRuntime();
+    await onRefresh();
+  }
+
+  async function selectNode(group: string, name: string) {
+    if (actionBusy || actionsOffline) return;
+    setActionBusy(`select:${group}:${name}`);
+    try {
+      const result = await api.selectRuntimeProxy(group, name);
+      await loadRuntime();
+      onNotice(
+        t(
+          "{group} → {name}{parent}",
+          "{group} → {name}{parent}",
+          {
+            group,
+            name,
+            parent: result.followed_group
+              ? t(" (parent group {group})", "（父组 {group}）", {
+                  group: result.followed_group,
+                })
+              : "",
+          },
+        ),
+      );
+    } catch (error) {
+      onError(errorMessage(error));
+    } finally {
+      setActionBusy(null);
+    }
+  }
+
+  async function changeMode(next: string) {
+    if (actionBusy || actionsOffline) return;
+    setActionBusy("mode");
+    try {
+      const result = await api.setRuntimeMode(next);
+      await waitAndRefresh();
+      onNotice(
+        t("Proxy mode: {mode}", "代理模式：{mode}", { mode: result.mode }),
+      );
+    } catch (error) {
+      onError(errorMessage(error));
+    } finally {
+      setActionBusy(null);
+    }
+  }
+
+  async function selectProfile(id: string) {
+    if (actionBusy || id === status.active_profile) return;
+    setActionBusy("profile");
+    try {
+      await api.selectProfile(id);
+      await waitAndRefresh();
+      const profile = profiles.find((item) => item.id === id);
+      onNotice(
+        t("Selected {name}.", "已选择 {name}。", {
+          name: profile?.name ?? id,
+        }),
+      );
+    } catch (error) {
+      onError(errorMessage(error));
+    } finally {
+      setActionBusy(null);
+    }
+  }
 
   return (
     <div className="page-stack motion-view-in">
       <PageHeader
+        actions={
+          <Button
+            icon={<Icon name="activity" size={15} />}
+            onClick={() => onNavigate("runtime")}
+            size="sm"
+            variant="secondary"
+          >
+            {t("Open runtime", "打开运行页")}
+          </Button>
+        }
         description={t(
-          "The daemon is the sole state owner. Actions here are sent over the loopback HTTP API.",
-          "daemon 是唯一状态所有者。这里的操作通过 loopback HTTP API 下发。",
+          "Daily proxy controls, mode and traffic. Core lifecycle and diagnostics live in Settings.",
+          "日常代理开关、模式与流量；内核生命周期与诊断信息位于设置页。",
         )}
         eyebrow="OVERVIEW"
         title={t("Runtime overview", "运行概览")}
@@ -251,8 +410,8 @@ export function StatusPage({
                   {formatBytes(runtimeConnections?.uploadTotal ?? 0)}
                 </span>
                 <span>
-                  TUN {config?.tun.enabled ? t("on", "开") : t("off", "关")} ·{" "}
-                  {runtimeHealth?.mode ?? t("mode unknown", "模式未知")}
+                  {t("mode", "模式")} {mode} · {t("System Proxy", "系统代理")}{" "}
+                  {systemProxyLabel} · TUN {tunLabel}
                 </span>
               </>
             )
@@ -260,7 +419,7 @@ export function StatusPage({
           noteTitle={
             runtimeError
               ? runtimeError
-              : `${runtimeConnections?.connections.length ?? 0} ${t("connections", "条连接")} · ↓ ${formatBytes(runtimeConnections?.downloadTotal ?? 0)} · ↑ ${formatBytes(runtimeConnections?.uploadTotal ?? 0)} · TUN ${config?.tun.enabled ? t("on", "开") : t("off", "关")} · ${runtimeHealth?.mode ?? t("mode unknown", "模式未知")}`
+              : `${runtimeConnections?.connections.length ?? 0} ${t("connections", "条连接")} · ↓ ${formatBytes(runtimeConnections?.downloadTotal ?? 0)} · ↑ ${formatBytes(runtimeConnections?.uploadTotal ?? 0)} · ${mode} · System Proxy ${systemProxyLabel} · TUN ${tunLabel}`
           }
           value={
             runtimeLoading && !runtimeHealth
@@ -379,170 +538,222 @@ export function StatusPage({
         </Card>
       )}
 
-      <div className="workbench-grid">
+      <div className="home-grid">
         <Card
-          actions={<Badge tone={coreTone(status.core.state)}>{status.core.state}</Badge>}
-          icon="server"
-          subtitle={t(
-            "The fake core validates lifecycle behavior without mihomo.",
-            "fake core 用于无 mihomo 环境的生命周期验证。",
-          )}
-          title={t("Core control", "核心控制")}
-        >
-          <div className="button-row">
-            <Button
-              disabled={busy || status.core.state === "running"}
-              icon={<Icon name="activity" size={15} />}
-              onClick={() => void onCore("start")}
-              variant="primary"
-            >
-              {t("Start", "启动")}
-            </Button>
-            <Button
-              disabled={busy || status.core.state !== "running"}
-              icon={<Icon name="refresh" size={15} />}
-              onClick={() => void onCore("reload")}
-              variant="secondary"
-            >
-              {t("Reload config", "重载配置")}
-            </Button>
-            <Button
-              disabled={busy || status.core.state === "stopped"}
-              icon={<Icon name="x" size={15} />}
-              onClick={() => void onCore("stop")}
-              variant="danger"
-            >
-              {t("Stop", "停止")}
-            </Button>
-          </div>
-          <dl className="kv">
-            <div>
-              <dt>config</dt>
-              <dd>
-                <CopyValue
-                  label={t("Config path", "配置路径")}
-                  value={status.config_path}
-                />
-              </dd>
-            </div>
-            <div>
-              <dt>data</dt>
-              <dd>
-                <CopyValue
-                  label={t("Data directory", "数据目录")}
-                  value={status.data_dir}
-                />
-              </dd>
-            </div>
-            <div>
-              <dt>{t("socket", "socket")}</dt>
-              <dd>
-                <CopyValue
-                  label={t("Daemon socket", "daemon socket")}
-                  value={status.socket_path}
-                />
-              </dd>
-            </div>
-            <div>
-              <dt>{t("core binary", "内核 binary")}</dt>
-              <dd>
-                {status.core.binary ? (
-                  <CopyValue
-                    label={t("Core binary path", "内核 binary 路径")}
-                    value={status.core.binary}
-                  />
-                ) : (
-                  "—"
-                )}
-              </dd>
-            </div>
-            <div>
-              <dt>last error</dt>
-              <dd>{status.last_error ?? status.core.last_error ?? "—"}</dd>
-            </div>
-          </dl>
-        </Card>
-
-        <Card
+          actions={
+            <Badge tone={runtimeReady ? "success" : "neutral"}>
+              {runtimeReady
+                ? t("controller ready", "控制器就绪")
+                : t("profile preview", "profile 预览")}
+            </Badge>
+          }
+          className="home-proxy-card"
           icon="shield"
           subtitle={t(
-            "The helper exposes only fixed privileged operations; the daemon never runs as root.",
-            "helper 只暴露固定特权操作，daemon 不以 root 运行。",
+            "Switches take effect immediately through the daemon; failures leave configuration unchanged.",
+            "开关通过 daemon 立即生效；失败不会修改配置。",
           )}
-          title={t("System capabilities", "系统能力")}
+          title={t("Proxy controls", "代理控制")}
         >
-          <dl className="kv">
-            <div>
-              <dt>helper</dt>
-              <dd>
-                {helper ? (
-                  <Badge tone={helper.available ? "success" : "warning"}>
-                    {helper.available ? "available" : "unavailable"}
-                  </Badge>
-                ) : (
-                  "—"
-                )}
-              </dd>
+          <CurrentProxySummary exit={currentExit} mode={mode} />
+          <ProxyControlSwitches
+            busy={busy}
+            onToggleSystemProxy={(enabled) =>
+              void onToggleSystemProxy(enabled)
+            }
+            onToggleTun={(enabled) => void onToggleTun(enabled)}
+            systemProxy={systemProxyState}
+            tun={tunState}
+          />
+
+          <div className="section-divider" />
+
+          <div className="proxy-mode-row">
+            <div className="proxy-mode-copy">
+              <strong>{t("Proxy mode", "代理模式")}</strong>
+              <span className="section-note">
+                {runtimeReady
+                  ? t(
+                      "Applied to mihomo and saved in the daemon config.",
+                      "应用到 mihomo 并保存到 daemon 配置。",
+                    )
+                  : canAutoStart
+                    ? t(
+                        "Switching starts the core automatically.",
+                        "切换时会自动启动核心。",
+                      )
+                    : t(
+                        "Start the core to switch modes.",
+                        "启动内核后可切换模式。",
+                      )}
+              </span>
             </div>
-            <div>
-              <dt>{t("socket", "socket")}</dt>
-              <dd>
-                {helper?.socket_path ? (
-                  <CopyValue
-                    label={t("Helper socket path", "Helper socket 路径")}
-                    value={helper.socket_path}
-                  />
-                ) : (
-                  "—"
-                )}
-              </dd>
-            </div>
-            <div>
-              <dt>TUN</dt>
-              <dd>{helper?.tun_supported ? "supported" : "not verified"}</dd>
-            </div>
-            <div>
-              <dt>system proxy</dt>
-              <dd>
-                {helper?.system_proxy_supported ? "supported" : "not verified"}
-              </dd>
-            </div>
-            <div>
-              <dt>message</dt>
-              <dd>{helper?.message ?? "—"}</dd>
-            </div>
-          </dl>
+            <SegmentedControl
+              disabled={actionsOffline || controlsBusy}
+              label={t("Proxy mode", "代理模式")}
+              onChange={(next) => void changeMode(next)}
+              options={[
+                { value: "rule", label: "rule" },
+                { value: "global", label: "global" },
+                { value: "direct", label: "direct" },
+              ]}
+              value={mode}
+            />
+          </div>
+
+          <div className="section-divider" />
+
+          <div className="proxy-group-picker">
+            <Field htmlFor="home-proxy-group" label={t("Proxy group", "代理组")}>
+              <SelectField
+                disabled={visibleGroups.length === 0 || controlsBusy}
+                id="home-proxy-group"
+                onChange={setSelectedGroupName}
+                options={visibleGroups.map((group) => ({
+                  value: group.name,
+                  label: group.name,
+                  description: group.kind,
+                }))}
+                placeholder={t("No proxy groups", "没有代理组")}
+                value={activeGroup?.name ?? ""}
+              />
+            </Field>
+            {activeGroup && (
+              <Badge tone="info">{activeGroup.kind}</Badge>
+            )}
+          </div>
+
+          {!runtimeReady && runtimeProxies && visibleGroups.length > 0 && (
+            <p className="section-note">
+              {canAutoStart
+                ? t(
+                    "The core is stopped; node and mode changes start it automatically. System Proxy and TUN are not required.",
+                    "核心未运行；切换节点或模式会自动启动核心，无需开启系统代理或 TUN。",
+                  )
+                : t(
+                    "The core is stopped; this is the active profile preview. Start the core in Settings to switch nodes.",
+                    "核心未运行，这里显示当前 profile 预览；在设置中启动内核后可切换节点。",
+                  )}
+            </p>
+          )}
+
+          <ProxyNodeList
+            busy={actionBusy}
+            disabled={controlsBusy}
+            emptyHint={t(
+              "Import a profile with proxy-groups in Profiles.",
+              "请在 Profiles 中导入包含 proxy-groups 的 profile。",
+            )}
+            emptyTitle={t("No proxy groups", "没有代理组")}
+            group={activeGroup}
+            nodes={runtimeProxies?.nodes ?? {}}
+            offline={actionsOffline}
+            onSelect={(group, name) => void selectNode(group, name)}
+          />
         </Card>
 
         <Card
+          actions={
+            <Badge tone={runtimeReady ? "success" : "neutral"}>
+              {runtimeReady ? t("live", "实时") : t("offline", "离线")}
+            </Badge>
+          }
+          className="home-traffic-card"
           icon="activity"
           subtitle={t(
-            "SSE reconnects automatically; only events from the current session are kept here.",
-            "SSE 断线会自动重连；这里只保留当前会话事件。",
+            "Rates come from the mihomo traffic stream; totals and connections come from the runtime snapshot.",
+            "速率来自 mihomo 流量流；累计流量与连接数来自运行快照。",
           )}
-          title={t("Recent events", "最近事件")}
+          title="Traffic Stats"
         >
-          {recentEvents.length === 0 ? (
+          <TrafficPanel connections={runtimeConnections} live={runtimeReady} />
+        </Card>
+
+        <Card
+          actions={
+            <Button
+              onClick={() => onNavigate("profiles")}
+              size="sm"
+              variant="secondary"
+            >
+              {t("Manage profiles", "管理配置")}
+            </Button>
+          }
+          className="home-profile-card"
+          icon="profiles"
+          subtitle={t(
+            "Switch the active profile directly; profile editing stays in Profiles.",
+            "可直接切换当前 profile；编辑操作仍位于 Profiles。",
+          )}
+          title={t("Active profile", "当前配置")}
+        >
+          {profiles.length === 0 ? (
             <EmptyState
+              action={
+                <Button
+                  onClick={() => onNavigate("profiles")}
+                  size="sm"
+                  variant="secondary"
+                >
+                  {t("Open Profiles", "打开 Profiles")}
+                </Button>
+              }
               hint={t(
-                "Events appear here after starting/stopping the core or changing config.",
-                "启动/停止 core 或修改配置后会出现在这里。",
+                "Import a subscription or create a local profile first.",
+                "请先导入订阅或创建本地 profile。",
               )}
-              icon="terminal"
-              title={t("No events yet", "还没有事件")}
+              icon="profiles"
+              title={t("No profiles yet", "还没有 profile")}
             />
           ) : (
-            <ul className="event-list">
-              {recentEvents.map((event) => (
-                <li className="event-item" key={`${event.sequence}-${event.kind}`}>
-                  <Badge tone="info">{event.kind}</Badge>
-                  <span className="mono muted">{formatDate(event.timestamp)}</span>
-                  <code className="event-payload">
-                    {clampText(JSON.stringify(event.payload), 160)}
-                  </code>
-                </li>
-              ))}
-            </ul>
+            <>
+              <Field
+                htmlFor="home-active-profile"
+                label={t("Active profile", "当前 profile")}
+              >
+                <SelectField
+                  disabled={controlsBusy}
+                  id="home-active-profile"
+                  onChange={(id) => void selectProfile(id)}
+                  options={profiles.map((profile) => ({
+                    value: profile.id,
+                    label: profile.name,
+                    description: profile.kind,
+                  }))}
+                  placeholder={t("Select a profile", "选择 profile")}
+                  value={status.active_profile ?? ""}
+                />
+              </Field>
+              {active ? (
+                <div className="home-profile-summary">
+                  <div className="home-profile-meta">
+                    <Badge tone={profileKindTone(active.kind)}>
+                      {active.kind}
+                    </Badge>
+                    {active.updated_at && (
+                      <span className="muted">
+                        {t("Updated", "更新于")} {formatDate(active.updated_at)}
+                      </span>
+                    )}
+                  </div>
+                  <p className="home-profile-quota">{quotaSummary}</p>
+                  {quota?.total ? (
+                    <Meter
+                      label={t("Subscription quota", "订阅配额")}
+                      max={quota.total}
+                      value={(quota.download ?? 0) + (quota.upload ?? 0)}
+                    />
+                  ) : null}
+                </div>
+              ) : (
+                <p className="section-note">
+                  {t(
+                    "No active profile is selected.",
+                    "当前尚未选择激活的 profile。",
+                  )}
+                </p>
+              )}
+            </>
           )}
         </Card>
       </div>

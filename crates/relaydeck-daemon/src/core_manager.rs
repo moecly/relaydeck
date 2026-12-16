@@ -772,6 +772,10 @@ fn command_available(program: &str) -> bool {
     find_in_path(program).is_some()
 }
 
+pub(crate) fn capability_check_available() -> bool {
+    command_available("getcap")
+}
+
 fn shell_escape(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }

@@ -145,6 +145,17 @@ export function AccountPage({
   return (
     <div className="page-stack motion-view-in">
       <PageHeader
+        actions={
+          <Button
+            icon={<Icon name="refresh" size={15} />}
+            loading={sessionsLoading}
+            onClick={() => void loadSessions()}
+            size="sm"
+            variant="secondary"
+          >
+            {t("Refresh sessions", "刷新会话")}
+          </Button>
+        }
         description={t(
           "Manage the password and device sessions for this single-user daemon.",
           "管理此单用户 daemon 的密码与设备会话。",

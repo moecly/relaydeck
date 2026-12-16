@@ -12,6 +12,18 @@ export interface SelectOption<T extends string> {
   description?: ReactNode;
 }
 
+function optionSearchText<T extends string>(option: SelectOption<T>) {
+  const label =
+    typeof option.label === "string"
+      ? option.label
+      : typeof option.label === "number"
+        ? String(option.label)
+        : "";
+  const description =
+    typeof option.description === "string" ? option.description : "";
+  return `${option.value} ${label} ${description}`.toLowerCase();
+}
+
 export function SelectField<T extends string>({
   id,
   value,
@@ -19,6 +31,7 @@ export function SelectField<T extends string>({
   onChange,
   disabled = false,
   placeholder,
+  label,
   ariaLabel,
   ariaDescribedBy,
   ariaInvalid = false,
@@ -30,6 +43,7 @@ export function SelectField<T extends string>({
   onChange: (value: T) => void;
   disabled?: boolean;
   placeholder?: string;
+  label?: ReactNode;
   ariaLabel?: string;
   ariaDescribedBy?: string;
   ariaInvalid?: boolean;
@@ -42,11 +56,28 @@ export function SelectField<T extends string>({
   const wrapperRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const popupRef = useRef<HTMLDivElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
   const [open, setOpen] = useState(false);
   const [above, setAbove] = useState(false);
   const [maxHeight, setMaxHeight] = useState<number | null>(null);
+  const [query, setQuery] = useState("");
   const selectedIndex = options.findIndex((option) => option.value === value);
   const [activeIndex, setActiveIndex] = useState(Math.max(selectedIndex, 0));
+  const showSearch = options.length > 8;
+  const normalizedQuery = query.trim().toLowerCase();
+  const visibleOptions = options
+    .map((option, index) => ({ option, index }))
+    .filter(
+      ({ option }) =>
+        !normalizedQuery ||
+        optionSearchText(option).includes(normalizedQuery),
+    );
+  const safeActiveIndex =
+    visibleOptions.length === 0
+      ? -1
+      : Math.min(Math.max(activeIndex, 0), visibleOptions.length - 1);
+  const activeEntry =
+    safeActiveIndex >= 0 ? visibleOptions[safeActiveIndex] : undefined;
 
   const updatePlacement = useCallback(() => {
     const trigger = triggerRef.current;
@@ -90,12 +121,14 @@ export function SelectField<T extends string>({
 
   function openMenu(index = Math.max(selectedIndex, 0)) {
     if (disabled) return;
+    setQuery("");
     setActiveIndex(Math.min(Math.max(index, 0), options.length - 1));
     setOpen(true);
   }
 
   const closeMenu = useCallback((returnFocus = false) => {
     setOpen(false);
+    setQuery("");
     if (returnFocus) triggerRef.current?.focus();
   }, []);
 
@@ -121,16 +154,22 @@ export function SelectField<T extends string>({
     (candidates[index + (backward ? -1 : 1)] ?? trigger).focus();
   }, []);
 
-  function choose(index: number) {
-    const option = options[index];
-    if (!option) return;
-    onChange(option.value);
+  function choose(visibleIndex: number) {
+    const entry = visibleOptions[visibleIndex];
+    if (!entry) return;
+    onChange(entry.option.value);
     closeMenu(true);
   }
 
   function move(delta: number) {
-    if (!options.length) return;
-    setActiveIndex((current) => (current + delta + options.length) % options.length);
+    if (!visibleOptions.length) return;
+    setActiveIndex((current) => {
+      const base = Math.min(
+        Math.max(current, 0),
+        visibleOptions.length - 1,
+      );
+      return (base + delta + visibleOptions.length) % visibleOptions.length;
+    });
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLButtonElement>) {
@@ -157,10 +196,29 @@ export function SelectField<T extends string>({
       setActiveIndex(0);
     } else if (event.key === "End") {
       event.preventDefault();
-      setActiveIndex(options.length - 1);
+      setActiveIndex(Math.max(visibleOptions.length - 1, 0));
     } else if (event.key === "Enter" || event.key === " ") {
       event.preventDefault();
-      choose(activeIndex);
+      choose(safeActiveIndex);
+    }
+  }
+
+  function onSearchKeyDown(event: KeyboardEvent<HTMLInputElement>) {
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      move(1);
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      move(-1);
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      setActiveIndex(0);
+    } else if (event.key === "End") {
+      event.preventDefault();
+      setActiveIndex(Math.max(visibleOptions.length - 1, 0));
+    } else if (event.key === "Enter") {
+      event.preventDefault();
+      choose(safeActiveIndex);
     }
   }
 
@@ -187,9 +245,17 @@ export function SelectField<T extends string>({
   }
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || !showSearch) return;
+    const frame = window.requestAnimationFrame(() => {
+      searchRef.current?.focus();
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [open, showSearch]);
+
+  useEffect(() => {
+    if (!open || !activeEntry) return;
     const popup = popupRef.current;
-    const option = document.getElementById(optionId(activeIndex));
+    const option = document.getElementById(optionId(activeEntry.index));
     if (!popup || !option) return;
     const popupRect = popup.getBoundingClientRect();
     const optionRect = option.getBoundingClientRect();
@@ -198,7 +264,7 @@ export function SelectField<T extends string>({
     } else if (optionRect.bottom > popupRect.bottom) {
       popup.scrollTop += optionRect.bottom - popupRect.bottom;
     }
-  }, [activeIndex, open, maxHeight]);
+  }, [activeEntry?.index, maxHeight, open]);
 
   useLayoutEffect(() => {
     if (!open) return;
@@ -209,7 +275,7 @@ export function SelectField<T extends string>({
       window.removeEventListener("resize", updatePlacement);
       window.removeEventListener("scroll", updatePlacement, true);
     };
-  }, [open, options.length, updatePlacement]);
+  }, [open, options.length, query, showSearch, updatePlacement]);
 
   useEffect(() => {
     if (!open) return;
@@ -240,6 +306,7 @@ export function SelectField<T extends string>({
   const selected = options.find((option) => option.value === value);
   const selectedTitle =
     typeof selected?.label === "string" ? selected.label : undefined;
+  const listLabel = ariaLabel ?? t("Options", "选项");
 
   return (
     <div
@@ -249,7 +316,11 @@ export function SelectField<T extends string>({
       ref={wrapperRef}
     >
       <button
-        aria-activedescendant={open ? optionId(activeIndex) : undefined}
+        aria-activedescendant={
+          open && !showSearch && activeEntry
+            ? optionId(activeEntry.index)
+            : undefined
+        }
         aria-controls={listId}
         aria-describedby={ariaDescribedBy}
         aria-expanded={open}
@@ -266,42 +337,80 @@ export function SelectField<T extends string>({
         title={selectedTitle ?? placeholder}
         type="button"
       >
-        <span className={selected ? "select-value" : "select-placeholder"}>
-          {selected?.label ?? placeholder ?? t("Select…", "请选择")}
+        <span className="select-trigger-copy">
+          {label && <span className="select-trigger-label">{label}</span>}
+          <span className={selected ? "select-value" : "select-placeholder"}>
+            {selected?.label ?? placeholder ?? t("Select…", "请选择")}
+          </span>
         </span>
-        <Icon className="select-chevron" name="chevron-down" size={15} />
+        <Icon className="select-chevron" name="chevron-down" size={16} />
       </button>
       {open && (
         <div
           className={`select-popup motion-pop-in${above ? " is-above" : ""}`}
-          id={listId}
           ref={popupRef}
-          role="listbox"
           style={maxHeight === null ? undefined : { maxHeight: `${maxHeight}px` }}
         >
-          {options.map((option, index) => (
-            <button
-              aria-selected={option.value === value}
-              className={`select-option${index === activeIndex ? " is-active" : ""}`}
-              data-value={option.value}
-              id={optionId(index)}
-              key={option.value}
-              onClick={() => choose(index)}
-              onMouseDown={(event) => event.preventDefault()}
-              onMouseEnter={() => setActiveIndex(index)}
-              role="option"
-              tabIndex={-1}
-              type="button"
-            >
-              <span className="select-option-copy">
-                <span>{option.label}</span>
-                {option.description && (
-                  <span className="select-option-description">{option.description}</span>
-                )}
-              </span>
-              {option.value === value && <Icon name="check" size={15} />}
-            </button>
-          ))}
+          {showSearch && (
+            <div className="select-search">
+              <Icon name="search" size={16} />
+              <input
+                aria-activedescendant={
+                  activeEntry ? optionId(activeEntry.index) : undefined
+                }
+                aria-controls={listId}
+                aria-label={t("Search options", "搜索选项")}
+                className="select-search-input"
+                onChange={(event) => {
+                  setQuery(event.target.value);
+                  setActiveIndex(0);
+                }}
+                onKeyDown={onSearchKeyDown}
+                placeholder={t("Search…", "搜索…")}
+                ref={searchRef}
+                spellCheck={false}
+                type="search"
+                value={query}
+              />
+            </div>
+          )}
+          {visibleOptions.length === 0 && (
+            <div className="select-empty" role="status">
+              {t("No matching options", "没有匹配的选项")}
+            </div>
+          )}
+          <div
+            aria-label={listLabel}
+            className="select-options"
+            id={listId}
+            role="listbox"
+          >
+            {visibleOptions.map(({ option, index }, visibleIndex) => (
+              <button
+                aria-selected={option.value === value}
+                className={`select-option${visibleIndex === safeActiveIndex ? " is-active" : ""}`}
+                data-value={option.value}
+                id={optionId(index)}
+                key={option.value}
+                onClick={() => choose(visibleIndex)}
+                onMouseDown={(event) => event.preventDefault()}
+                onMouseEnter={() => setActiveIndex(visibleIndex)}
+                role="option"
+                tabIndex={-1}
+                type="button"
+              >
+                <span className="select-option-copy">
+                  <span>{option.label}</span>
+                  {option.description && (
+                    <span className="select-option-description">
+                      {option.description}
+                    </span>
+                  )}
+                </span>
+                {option.value === value && <Icon name="check" size={16} />}
+              </button>
+            ))}
+          </div>
         </div>
       )}
     </div>

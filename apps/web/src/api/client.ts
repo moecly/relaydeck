@@ -24,11 +24,13 @@ import type {
   ProfileImportRequest,
   ProfileImportResult,
   ProfileUpdateRequest,
+  ProxyControlsStatus,
   RenderResult,
   Rule,
   RulesUpdateRequest,
   RuntimeCloseResult,
   RuntimeConnections,
+  RuntimeDelayNode,
   RuntimeDelayRequest,
   RuntimeDelayResult,
   RuntimeHealth,
@@ -398,6 +400,114 @@ class ApiClient {
     });
   }
 
+  async runtimeDelayStream(
+    request: RuntimeDelayRequest,
+    onNode: (node: RuntimeDelayNode) => void,
+    signal: AbortSignal,
+  ): Promise<RuntimeDelayResult> {
+    let response: Response;
+    try {
+      response = await fetch(`${apiBase()}/api/v1/runtime/delay/stream`, {
+        method: "POST",
+        headers: this.headers(),
+        body: JSON.stringify(request),
+        signal,
+      });
+    } catch (error) {
+      if (signal.aborted) throw error;
+      throw new ApiError(
+        "network",
+        error instanceof Error ? error.message : "daemon unreachable",
+      );
+    }
+    if (response.status === 401) {
+      this.onUnauthorized?.();
+      throw new ApiError("unauthorized", "session is missing or expired", 401);
+    }
+    if (!response.ok) {
+      const body = (await response.json().catch(() => null)) as ApiErrorBody | null;
+      throw new ApiError(
+        body?.code ?? "internal",
+        body?.message ?? `request failed with HTTP ${response.status}`,
+        response.status,
+        body?.details,
+      );
+    }
+    if (!response.body) {
+      throw new ApiError(
+        "internal",
+        "delay stream returned no body",
+        response.status,
+      );
+    }
+
+    const outcome: {
+      result: RuntimeDelayResult | null;
+      error: ApiError | null;
+    } = { result: null, error: null };
+    const handleChunk = (chunk: string) => {
+      this.parseSseChunk(chunk, (event, data) => {
+        if (event === "delay") {
+          onNode(JSON.parse(data) as RuntimeDelayNode);
+          return;
+        }
+        if (event === "done") {
+          outcome.result = JSON.parse(data) as RuntimeDelayResult;
+          return;
+        }
+        if (event === "error") {
+          const body = JSON.parse(data) as ApiErrorBody;
+          outcome.error = new ApiError(
+            body.code ?? "internal",
+            body.message ?? "delay stream failed",
+            response.status,
+            body.details,
+          );
+        }
+      });
+    };
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        buffer = buffer.replace(/\r\n/g, "\n");
+        let index = buffer.indexOf("\n\n");
+        while (index >= 0) {
+          const chunk = buffer.slice(0, index);
+          buffer = buffer.slice(index + 2);
+          handleChunk(chunk);
+          index = buffer.indexOf("\n\n");
+        }
+        if (outcome.result || outcome.error) {
+          await reader.cancel().catch(() => undefined);
+          break;
+        }
+      }
+      if (buffer.trim() && !outcome.result && !outcome.error) {
+        handleChunk(buffer);
+      }
+    } catch (error) {
+      if (signal.aborted) throw error;
+      throw new ApiError(
+        "network",
+        error instanceof Error ? error.message : "delay stream interrupted",
+      );
+    }
+    if (outcome.error) throw outcome.error;
+    if (!outcome.result) {
+      throw new ApiError(
+        "internal",
+        "delay stream ended without a final result",
+      );
+    }
+    return outcome.result;
+  }
+
   runtimeProviders() {
     return this.request<RuntimeProviders>("/api/v1/runtime/providers");
   }
@@ -457,6 +567,10 @@ class ApiClient {
       method: "PUT",
       body: JSON.stringify({ enabled, config }),
     });
+  }
+
+  proxyControls() {
+    return this.request<ProxyControlsStatus>("/api/v1/proxy-controls");
   }
 
   webdav() {
