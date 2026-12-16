@@ -119,6 +119,7 @@ export function RuntimePage({
   const [confirmCloseAll, setConfirmCloseAll] = useState(false);
   const pausedRef = useRef(logsPaused);
   const delayAbortRef = useRef<AbortController | null>(null);
+  const loadVersionRef = useRef(0);
 
   useEffect(() => {
     pausedRef.current = logsPaused;
@@ -139,13 +140,16 @@ export function RuntimePage({
   const actionsOffline = offline && !canAutoStart;
 
   const load = useCallback(async () => {
+    const version = ++loadVersionRef.current;
     try {
       const nextHealth = await api.runtimeHealth();
+      if (version !== loadVersionRef.current) return;
       setHealth(nextHealth);
       const nextProxies = await api.runtimeProxies().catch((nextError) => {
         if (nextHealth.ready) throw nextError;
         return null;
       });
+      if (version !== loadVersionRef.current) return;
       if (nextProxies) setProxies(nextProxies);
       if (!nextHealth.ready) {
         setConnections(null);
@@ -166,11 +170,13 @@ export function RuntimePage({
         api.runtimeConnections(),
         api.runtimeProviders().catch(() => null),
       ]);
+      if (version !== loadVersionRef.current) return;
       setConnections(nextConnections);
       if (nextProviders) setProviders(nextProviders);
       setMode(nextProxies.mode);
       setError(null);
     } catch (nextError) {
+      if (version !== loadVersionRef.current) return;
       setError(errorMessage(nextError));
     }
   }, []);
@@ -873,7 +879,7 @@ export function RuntimePage({
                             busy={busy}
                             delayBusy={delayRunning}
                             delays={delays}
-                            disabled={busy !== null || delayRunning}
+                            disabled={busy !== null}
                             group={{ ...group, members }}
                             nodes={proxies?.nodes ?? {}}
                             offline={actionsOffline}

@@ -740,7 +740,7 @@ class FakeController:
         self.extra_groups = False
         self.delay_requests = []
         self.group_delay_requests = []
-        self.delay_delays = {"node-a": 0.4, "node-b": 0.8, "dead": 0.2}
+        self.delay_delays = {"node-a": 0.4, "node-b": 1.5, "dead": 0.2}
         self.connections = [
             {
                 "id": "conn-1",
@@ -3966,6 +3966,49 @@ def main():
             """,
             timeout=5,
         )
+        node_switch_during_delay = marionette.wait_script(
+            """
+            const head = document.querySelector(".proxy-group-head");
+            const groupButton = Array.from(head?.querySelectorAll("button") ?? [])
+              .find((button) => button.textContent.trim() === "整组测速");
+            const row = Array.from(document.querySelectorAll(".proxy-node-row"))
+              .find(
+                (candidate) =>
+                  candidate.querySelector(".proxy-node-name")
+                    ?.textContent.trim() === "node-a"
+              );
+            const button = row?.querySelector(".proxy-node-main");
+            const pending = Boolean(head) &&
+              head.innerText.includes("测速中…") &&
+              groupButton?.disabled === true;
+            if (!pending || !button) return false;
+            if (button.disabled) {
+              return { pending: true, enabled: false, clicked: false };
+            }
+            button.click();
+            return { pending: true, enabled: true, clicked: true };
+            """,
+            timeout=5,
+        )
+        if node_switch_during_delay and node_switch_during_delay["clicked"]:
+            marionette.wait_text("Proxy → node-a")
+            node_switch_kept_delay_pending = marionette.wait_script(
+                """
+                const head = document.querySelector(".proxy-group-head");
+                const row = Array.from(document.querySelectorAll(".proxy-node-row"))
+                  .find(
+                    (candidate) =>
+                      candidate.querySelector(".proxy-node-name")
+                        ?.textContent.trim() === "node-a"
+                  );
+                return Boolean(head) &&
+                  head.innerText.includes("测速中…") &&
+                  row?.getAttribute("data-current") === "true";
+                """,
+                timeout=5,
+            )
+        else:
+            node_switch_kept_delay_pending = False
         marionette.wait_text("111 ms")
         group_delay_progress = marionette.wait_script(
             """
@@ -3997,6 +4040,21 @@ def main():
             """,
             timeout=5,
         )
+        node_switch_after_delay = marionette.script(
+            """
+            const head = document.querySelector(".proxy-group-head");
+            const row = Array.from(document.querySelectorAll(".proxy-node-row"))
+              .find(
+                (candidate) =>
+                  candidate.querySelector(".proxy-node-name")
+                    ?.textContent.trim() === "node-a"
+              );
+            return Boolean(head) &&
+              head.innerText.includes("166 ms") &&
+              !head.innerText.includes("测速中…") &&
+              row?.getAttribute("data-current") === "true";
+            """
+        )
         delay_counts = {}
         for item in controller.delay_requests:
             delay_counts[item["name"]] = delay_counts.get(item["name"], 0) + 1
@@ -4014,6 +4072,55 @@ def main():
                 )
                 and controller.group_delay_requests == [],
             )
+        )
+        checks.append(
+            (
+                "runtime-switch-during-delay",
+                isinstance(node_switch_during_delay, dict)
+                and node_switch_during_delay.get("pending") is True
+                and node_switch_during_delay.get("enabled") is True
+                and node_switch_during_delay.get("clicked") is True
+                and node_switch_kept_delay_pending is True
+                and node_switch_after_delay is True
+                and controller.selection == "node-a",
+            )
+        )
+        if not checks[-1][1]:
+            print(
+                "switch during delay debug: "
+                + json.dumps(
+                    {
+                        "switch": node_switch_during_delay,
+                        "keptPending": node_switch_kept_delay_pending,
+                        "afterDelay": node_switch_after_delay,
+                        "selection": controller.selection,
+                    },
+                    ensure_ascii=False,
+                ),
+                file=sys.stderr,
+            )
+        marionette.wait_script(
+            """
+            const button = Array.from(document.querySelectorAll(".proxy-node-main"))
+              .find((candidate) => candidate.textContent.includes("node-b"));
+            if (!button || button.disabled) return false;
+            button.click();
+            return true;
+            """,
+            timeout=5,
+        )
+        marionette.wait_text("Proxy → node-b")
+        marionette.wait_script(
+            """
+            const row = Array.from(document.querySelectorAll(".proxy-node-row"))
+              .find(
+                (candidate) =>
+                  candidate.querySelector(".proxy-node-name")
+                    ?.textContent.trim() === "node-b"
+              );
+            return row?.getAttribute("data-current") === "true";
+            """,
+            timeout=5,
         )
         sort_delay_latest_clicked = marionette.click_segmented("延迟", "排序")
         sort_delay_latest = marionette.wait_script(
