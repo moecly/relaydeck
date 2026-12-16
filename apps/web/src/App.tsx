@@ -16,6 +16,7 @@ import type {
 } from "./api/types";
 import { AccountPage } from "./components/AccountPage";
 import { AppearanceMenu } from "./components/AppearanceMenu";
+import { BrandMark } from "./components/BrandMark";
 import { LoginScreen } from "./components/LoginScreen";
 import type { LoginSubmission } from "./components/LoginScreen";
 import { ConfirmDialog } from "./components/Modal";
@@ -606,7 +607,7 @@ export default function App() {
       <aside className="sidebar">
         <div className="sidebar-brand">
           <span aria-hidden="true" className="brand-mark">
-            RD
+            <BrandMark />
           </span>
           <span className="brand-copy">
             <strong>RelayDeck</strong>

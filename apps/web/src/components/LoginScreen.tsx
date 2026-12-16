@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useI18n } from "../i18n";
 import { AppearanceMenu } from "./AppearanceMenu";
+import { BrandMark } from "./BrandMark";
 import { Icon } from "./icons";
 import {
   Banner,
@@ -104,7 +105,7 @@ export function LoginScreen({
       <main className="login-panel">
         <div className="login-brand">
           <span aria-hidden="true" className="brand-mark">
-            RD
+            <BrandMark />
           </span>
           <span className="brand-copy">
             <strong>RelayDeck</strong>

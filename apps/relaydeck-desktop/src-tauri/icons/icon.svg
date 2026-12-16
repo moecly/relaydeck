@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" role="img" aria-labelledby="title desc">
+  <title id="title">RelayDeck Relay minimal icon</title>
+  <desc id="desc">A flat three-node relay triangle in warm bone on a matte obsidian tile.</desc>
+  <defs>
+    <linearGradient id="tile" x1="512" y1="64" x2="512" y2="960" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#1d1f29"/>
+      <stop offset="1" stop-color="#111217"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="512" y1="64" x2="512" y2="960" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.22"/>
+      <stop offset="0.45" stop-color="#ffffff" stop-opacity="0.055"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0.1"/>
+    </linearGradient>
+    <filter id="shadow" x="-12%" y="-12%" width="124%" height="128%">
+      <feDropShadow dx="0" dy="22" stdDeviation="20" flood-color="#04050a" flood-opacity="0.34"/>
+    </filter>
+  </defs>
+  <g filter="url(#shadow)">
+    <path d="M286 64H738C882 64 960 142 960 286V738C960 882 882 960 738 960H286C142 960 64 882 64 738V286C64 142 142 64 286 64Z" fill="url(#tile)"/>
+  </g>
+  <path d="M286 66H738C880.5 66 958 143.5 958 286V738C958 880.5 880.5 958 738 958H286C143.5 958 66 880.5 66 738V286C66 143.5 143.5 66 286 66Z" fill="none" stroke="url(#rim)" stroke-width="3"/>
+  <g fill="none" stroke="#f3f1eb" stroke-width="56" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M512 330L302 696H722Z"/>
+  </g>
+  <g fill="#f3f1eb">
+    <circle cx="512" cy="330" r="66"/>
+    <circle cx="302" cy="696" r="66"/>
+    <circle cx="722" cy="696" r="66"/>
+  </g>
+</svg>

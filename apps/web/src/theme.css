@@ -120,6 +120,7 @@
   --text-disabled: #9a9aa3;
   --text-on-accent: #ffffff;
   --text-on-danger: #ffffff;
+  --brand-ink: #303873;
 
   --accent: #4f46e5;
   --accent-hover: #4338ca;
@@ -346,6 +347,7 @@
     --text-disabled: #6f6f78;
     --text-on-accent: #1a1a1e;
     --text-on-danger: #1a1a1e;
+    --brand-ink: #f3f1eb;
 
     --accent: #a5b4fc;
     --accent-hover: #c7d2fe;
@@ -407,6 +409,7 @@
   --text-disabled: #6f6f78;
   --text-on-accent: #1a1a1e;
   --text-on-danger: #1a1a1e;
+  --brand-ink: #f3f1eb;
 
   --accent: #a5b4fc;
   --accent-hover: #c7d2fe;

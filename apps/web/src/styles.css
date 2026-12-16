@@ -43,10 +43,13 @@ body {
   border: var(--hairline) solid var(--border-strong);
   border-radius: var(--radius-xs);
   background: var(--surface-control);
-  color: var(--text-secondary);
-  font-size: var(--text-2xs);
-  font-weight: var(--weight-heavy);
-  letter-spacing: 0.04em;
+  color: var(--brand-ink);
+}
+
+.brand-mark svg {
+  display: block;
+  width: 84%;
+  height: 84%;
 }
 
 .brand-copy {
