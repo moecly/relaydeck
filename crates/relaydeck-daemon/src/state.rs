@@ -1550,7 +1550,7 @@ impl Daemon {
         }
     }
 
-    async fn wait_for_controller_ready(&self) -> ApiResult<()> {
+    pub(crate) async fn wait_for_controller_ready(&self) -> ApiResult<()> {
         for _ in 0..50 {
             if let Ok(health) = self.runtime_health().await
                 && health.ready
@@ -2752,6 +2752,121 @@ mod tests {
         let status = daemon.proxy_controls_status().await;
         assert!(status.system_proxy.configured);
         assert!(status.system_proxy.applied);
+    }
+
+    #[tokio::test]
+    async fn runtime_actions_start_core_on_demand_when_auto_start_enabled() {
+        let binary_root = tempfile::tempdir().expect("temp dir");
+        let binary = binary_root.path().join("mihomo");
+        std::fs::write(&binary, "#!/bin/sh\nsleep 30\n").expect("write fake mihomo");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755))
+                .expect("chmod fake mihomo");
+        }
+        let unused_port = u16::MAX;
+
+        let (_root, daemon) = test_daemon().await;
+        let mut config = daemon.raw_config().await;
+        config.core.kind = CoreKind::Mihomo;
+        config.core.binary = binary.display().to_string();
+        config.core.auto_start = true;
+        config.core.validate_config = false;
+        config.core.api_host = "127.0.0.1".to_string();
+        config.core.api_port = unused_port;
+        config.core.api_secret = String::new();
+        daemon
+            .update_config(config)
+            .await
+            .expect("configure fake mihomo");
+        add_test_profile(
+            &daemon,
+            "proxies: []\nproxy-groups:\n  - name: PROXY\n    type: select\n    proxies:\n      - DIRECT\nrules:\n  - MATCH,DIRECT\n",
+        )
+        .await;
+        assert_eq!(daemon.core_status().await.state, CoreState::Stopped);
+
+        daemon
+            .set_runtime_mode("global".to_string())
+            .await
+            .expect_err("controller is unavailable");
+        assert_eq!(daemon.core_status().await.state, CoreState::Running);
+        daemon.stop_core().await.expect("stop fake mihomo");
+
+        daemon
+            .select_runtime_proxy(relaydeck_protocol::RuntimeSelectRequest {
+                group: "PROXY".to_string(),
+                name: "DIRECT".to_string(),
+            })
+            .await
+            .expect_err("controller is unavailable");
+        assert_eq!(daemon.core_status().await.state, CoreState::Running);
+        daemon.stop_core().await.expect("stop fake mihomo");
+
+        let delay = daemon
+            .runtime_delay(relaydeck_protocol::RuntimeDelayRequest {
+                name: "DIRECT".to_string(),
+                group: false,
+                url: None,
+                timeout_ms: None,
+            })
+            .await
+            .expect("delay result");
+        assert!(delay.error.is_some());
+        assert_eq!(daemon.core_status().await.state, CoreState::Running);
+        daemon.stop_core().await.expect("stop fake mihomo");
+    }
+
+    #[tokio::test]
+    async fn runtime_actions_keep_core_stopped_when_auto_start_disabled() {
+        let binary_root = tempfile::tempdir().expect("temp dir");
+        let binary = binary_root.path().join("mihomo");
+        std::fs::write(&binary, "#!/bin/sh\nsleep 30\n").expect("write fake mihomo");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755))
+                .expect("chmod fake mihomo");
+        }
+        let unused_port = u16::MAX;
+
+        let (_root, daemon) = test_daemon().await;
+        let mut config = daemon.raw_config().await;
+        config.core.kind = CoreKind::Mihomo;
+        config.core.binary = binary.display().to_string();
+        config.core.auto_start = false;
+        config.core.validate_config = false;
+        config.core.api_host = "127.0.0.1".to_string();
+        config.core.api_port = unused_port;
+        config.core.api_secret = String::new();
+        daemon
+            .update_config(config)
+            .await
+            .expect("configure fake mihomo");
+        add_test_profile(
+            &daemon,
+            "proxies: []\nproxy-groups:\n  - name: PROXY\n    type: select\n    proxies:\n      - DIRECT\nrules:\n  - MATCH,DIRECT\n",
+        )
+        .await;
+
+        daemon
+            .set_runtime_mode("global".to_string())
+            .await
+            .expect_err("controller is unavailable");
+        assert_eq!(daemon.core_status().await.state, CoreState::Stopped);
+
+        let delay = daemon
+            .runtime_delay(relaydeck_protocol::RuntimeDelayRequest {
+                name: "DIRECT".to_string(),
+                group: false,
+                url: None,
+                timeout_ms: None,
+            })
+            .await
+            .expect("delay result");
+        assert!(delay.error.is_some());
+        assert_eq!(daemon.core_status().await.state, CoreState::Stopped);
     }
 
     #[tokio::test]

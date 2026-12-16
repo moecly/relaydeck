@@ -124,6 +124,7 @@ impl Daemon {
                 "unsupported mode: {mode}; expected rule, global or direct"
             )));
         }
+        self.ensure_core_for_runtime("changing mode").await?;
         let config = self.raw_config().await;
         self.runtime_client(&config)?
             .set_mode(&mode)
@@ -161,7 +162,7 @@ impl Daemon {
         if request.name.trim().is_empty() {
             return Err(ApiError::bad_request("proxy name must not be empty"));
         }
-        self.ensure_core_for_delay().await?;
+        self.ensure_core_for_runtime("testing delay").await?;
         let config = self.raw_config().await;
         let client = self.runtime_client(&config)?;
         let url = request.url.as_deref().unwrap_or_default();
@@ -186,7 +187,7 @@ impl Daemon {
         })
     }
 
-    async fn ensure_core_for_delay(&self) -> ApiResult<()> {
+    async fn ensure_core_for_runtime(&self, action: &str) -> ApiResult<()> {
         let config = self.raw_config().await;
         if config.core.kind != CoreKind::Mihomo || !config.core.auto_start {
             return Ok(());
@@ -204,7 +205,7 @@ impl Daemon {
             CoreState::Stopping => {
                 return Err(ApiError::new(
                     ErrorCode::Core,
-                    "mihomo core is stopping; retry the delay test",
+                    "mihomo core is stopping; retry after it settles",
                 ));
             }
             CoreState::Starting => {
@@ -217,7 +218,7 @@ impl Daemon {
                         CoreState::Stopping => {
                             return Err(ApiError::new(
                                 ErrorCode::Core,
-                                "mihomo core is stopping; retry the delay test",
+                                "mihomo core is stopping; retry after it settles",
                             ));
                         }
                     }
@@ -226,11 +227,13 @@ impl Daemon {
             CoreState::Stopped | CoreState::Failed => {}
         }
         if config.selected_profile().is_none() {
-            return Err(ApiError::bad_request(
-                "select a profile before testing delay",
-            ));
+            return Err(ApiError::bad_request(format!(
+                "select a profile before {action}"
+            )));
         }
-        self.start_core().await.map(|_| ())
+        self.start_core().await.map(|_| ())?;
+        let _ = self.wait_for_controller_ready().await;
+        Ok(())
     }
 
     pub async fn runtime_providers(&self) -> ApiResult<RuntimeProviders> {
@@ -296,6 +299,7 @@ impl Daemon {
         if request.group.trim().is_empty() || request.name.trim().is_empty() {
             return Err(ApiError::bad_request("group and name must not be empty"));
         }
+        self.ensure_core_for_runtime("selecting a proxy").await?;
         let config = self.raw_config().await;
         let client = self.runtime_client(&config)?;
         let before = client.proxies().await.map_err(runtime_error)?;
@@ -799,7 +803,7 @@ fn preview_proxy_view(
                 name.to_string(),
                 RuntimeProxyNode {
                     name: name.to_string(),
-                    kind: yaml_string(group, "type"),
+                    kind: normalize_group_kind(&yaml_string(group, "type")),
                     now,
                     all: members,
                     hidden: yaml_bool(group, "hidden"),
@@ -811,6 +815,17 @@ fn preview_proxy_view(
     }
 
     build_proxy_view(None, mode, nodes, &group_order)
+}
+
+fn normalize_group_kind(kind: &str) -> String {
+    match kind.to_ascii_lowercase().as_str() {
+        "select" | "selector" => "Selector".to_string(),
+        "url-test" | "urltest" => "URLTest".to_string(),
+        "fallback" => "Fallback".to_string(),
+        "load-balance" | "loadbalance" => "LoadBalance".to_string(),
+        "relay" => "Relay".to_string(),
+        _ => kind.to_string(),
+    }
 }
 
 fn yaml_string(value: &serde_yaml_ng::Value, key: &str) -> String {
@@ -962,8 +977,10 @@ proxy-groups:
         assert_eq!(view.mode, "rule");
         assert_eq!(view.groups.len(), 2);
         assert_eq!(view.groups[0].name, "Proxy");
+        assert_eq!(view.groups[0].kind, "Selector");
         assert_eq!(view.groups[0].now.as_deref(), Some("node-b"));
         assert_eq!(view.groups[1].name, "Auto");
+        assert_eq!(view.groups[1].kind, "URLTest");
         assert_eq!(view.groups[1].now.as_deref(), Some("node-a"));
         assert!(view.nodes.contains_key("node-a"));
         assert!(view.nodes.contains_key("node-b"));
