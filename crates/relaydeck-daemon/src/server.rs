@@ -151,9 +151,7 @@ pub async fn serve_http(
         ));
     if let Some(dist) = dist {
         if dist.join("index.html").exists() {
-            app = app.fallback_service(
-                ServeDir::new(&dist).fallback(ServeFile::new(dist.join("index.html"))),
-            );
+            app = app.fallback_service(web_ui_router(&dist));
         } else {
             app = app.fallback(placeholder_ui);
         }
@@ -170,6 +168,41 @@ pub async fn serve_http(
     })
     .await?;
     Ok(())
+}
+
+fn web_ui_router(dist: &std::path::Path) -> Router {
+    Router::new()
+        .fallback_service(ServeDir::new(dist).fallback(ServeFile::new(dist.join("index.html"))))
+        .layer(middleware::from_fn(web_ui_cache_policy))
+}
+
+async fn web_ui_cache_policy(request: Request, next: Next) -> Response {
+    let mut request = request;
+    let headers = request.headers_mut();
+    headers.remove(header::IF_MODIFIED_SINCE);
+    headers.remove(header::IF_UNMODIFIED_SINCE);
+    headers.remove(header::IF_NONE_MATCH);
+    headers.remove(header::IF_MATCH);
+
+    let mut response = next.run(request).await;
+    if response.status().is_success() {
+        let is_html = response
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| value.starts_with("text/html"));
+        let cache_control = if is_html {
+            HeaderValue::from_static("no-store, no-cache, must-revalidate")
+        } else {
+            HeaderValue::from_static("no-cache")
+        };
+        let headers = response.headers_mut();
+        headers.remove(header::LAST_MODIFIED);
+        headers.remove(header::ETAG);
+        headers.remove(header::EXPIRES);
+        headers.insert(header::CACHE_CONTROL, cache_control);
+    }
+    response
 }
 
 fn parse_allowed_origins(origins: &[String]) -> Vec<HeaderValue> {
@@ -1611,8 +1644,10 @@ fn set_socket_permissions(path: &std::path::Path) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::body::{Body, to_bytes};
     use relaydeck_config::Paths;
     use tempfile::TempDir;
+    use tower::ServiceExt;
 
     async fn test_daemon() -> (TempDir, Arc<Daemon>) {
         let root = tempfile::tempdir().expect("temp dir");
@@ -1708,5 +1743,106 @@ mod tests {
         let body: ContentBody =
             serde_json::from_str(r#"{"content":"proxies: []\n"}"#).expect("content body");
         assert_eq!(body.content, "proxies: []\n");
+    }
+
+    fn set_fixture_mtime_to_epoch(path: &std::path::Path) {
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .expect("open fixture");
+        file.set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1))
+            .expect("set fixture mtime");
+    }
+
+    async fn web_ui_request(
+        dist: &std::path::Path,
+        uri: &str,
+        if_modified_since: &str,
+    ) -> Response {
+        web_ui_router(dist)
+            .oneshot(
+                Request::builder()
+                    .uri(uri)
+                    .header(header::IF_MODIFIED_SINCE, if_modified_since)
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("response")
+    }
+
+    #[tokio::test]
+    async fn web_ui_html_ignores_stale_validators_and_disables_cache() {
+        let dist = tempfile::tempdir().expect("temp dir");
+        let index = dist.path().join("index.html");
+        std::fs::write(&index, "<html>new ui</html>").expect("index fixture");
+        set_fixture_mtime_to_epoch(&index);
+
+        let response = web_ui_request(dist.path(), "/", "Thu, 01 Jan 1970 00:00:01 GMT").await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response
+                .headers()
+                .get(header::CACHE_CONTROL)
+                .expect("cache-control"),
+            "no-store, no-cache, must-revalidate"
+        );
+        assert!(response.headers().get(header::LAST_MODIFIED).is_none());
+        assert!(response.headers().get(header::ETAG).is_none());
+        let body = to_bytes(response.into_body(), 1024).await.expect("body");
+        assert_eq!(body.as_ref(), b"<html>new ui</html>");
+    }
+
+    #[tokio::test]
+    async fn web_ui_assets_revalidate_instead_of_returning_stale_304() {
+        let dist = tempfile::tempdir().expect("temp dir");
+        std::fs::write(dist.path().join("index.html"), "<html>new ui</html>")
+            .expect("index fixture");
+        let assets = dist.path().join("assets");
+        std::fs::create_dir_all(&assets).expect("assets dir");
+        let asset = assets.join("index-new.js");
+        std::fs::write(&asset, "console.log('new ui');").expect("asset fixture");
+        set_fixture_mtime_to_epoch(&asset);
+
+        let response = web_ui_request(
+            dist.path(),
+            "/assets/index-new.js",
+            "Thu, 01 Jan 1970 00:00:01 GMT",
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response
+                .headers()
+                .get(header::CACHE_CONTROL)
+                .expect("cache-control"),
+            "no-cache"
+        );
+        assert!(response.headers().get(header::LAST_MODIFIED).is_none());
+        assert!(response.headers().get(header::ETAG).is_none());
+        let body = to_bytes(response.into_body(), 1024).await.expect("body");
+        assert_eq!(body.as_ref(), b"console.log('new ui');");
+    }
+
+    #[tokio::test]
+    async fn web_ui_spa_fallback_returns_uncached_html() {
+        let dist = tempfile::tempdir().expect("temp dir");
+        let index = dist.path().join("index.html");
+        std::fs::write(&index, "<html>spa entry</html>").expect("index fixture");
+        set_fixture_mtime_to_epoch(&index);
+
+        let response =
+            web_ui_request(dist.path(), "/profiles", "Thu, 01 Jan 1970 00:00:01 GMT").await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response
+                .headers()
+                .get(header::CACHE_CONTROL)
+                .expect("cache-control"),
+            "no-store, no-cache, must-revalidate"
+        );
+        assert!(response.headers().get(header::LAST_MODIFIED).is_none());
+        let body = to_bytes(response.into_body(), 1024).await.expect("body");
+        assert_eq!(body.as_ref(), b"<html>spa entry</html>");
     }
 }

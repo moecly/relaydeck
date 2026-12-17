@@ -38,6 +38,7 @@ uuid.workspace = true
 workspace = true
 
 [dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
 
 [[bin]]
 name = "relaydeckd"
