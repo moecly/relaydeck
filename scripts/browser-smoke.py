@@ -3088,23 +3088,34 @@ def main():
                 .trim()
             );
             const popupRect = popup.getBoundingClientRect();
+            const searchBox = popup.querySelector(".select-search");
+            const listbox = popup.querySelector(
+              '.select-options[role="listbox"]'
+            );
             const options = Array.from(popup.querySelectorAll(".select-option"));
+            const searchRect = searchBox?.getBoundingClientRect();
+            const listboxRect = listbox?.getBoundingClientRect();
+            const listboxStyle = listbox
+              ? getComputedStyle(listbox)
+              : null;
             return {
               scale,
               focused: document.activeElement === search,
               inputType: search.getAttribute("type"),
               popupWidth: popupRect.width,
               popupHeight: popupRect.height,
-              scrollHeight: popup.scrollHeight,
-              clientHeight: popup.clientHeight,
-              overflowY: getComputedStyle(popup).overflowY,
+              popupOverflowY: getComputedStyle(popup).overflowY,
+              listOverflowY: listboxStyle?.overflowY ?? null,
+              listScrollHeight: listbox?.scrollHeight ?? null,
+              listClientHeight: listbox?.clientHeight ?? null,
+              searchBeforeList:
+                Boolean(searchRect && listboxRect) &&
+                searchRect.bottom <= listboxRect.top + 0.5,
               optionCount: options.length,
               minOptionHeight: Math.min(
                 ...options.map((option) => option.getBoundingClientRect().height)
               ),
-              listboxInsidePopup: Boolean(
-                popup.querySelector('.select-options[role="listbox"]')
-              ),
+              listboxInsidePopup: Boolean(listbox),
             };
             """
         )
@@ -3193,9 +3204,11 @@ def main():
                 <= 360 * select_search_state["scale"] + 1
                 and select_search_state["popupHeight"]
                 <= 320 * select_search_state["scale"] + 1
-                and select_search_state["scrollHeight"]
-                > select_search_state["clientHeight"] + 1
-                and select_search_state["overflowY"] in ("auto", "scroll")
+                and select_search_state["popupOverflowY"] == "hidden"
+                and select_search_state["listOverflowY"] in ("auto", "scroll")
+                and select_search_state["listScrollHeight"]
+                > select_search_state["listClientHeight"] + 1
+                and select_search_state["searchBeforeList"] is True
                 and select_search_state["optionCount"] == 9
                 and select_search_state["minOptionHeight"]
                 >= 38 * select_search_state["scale"] - 0.5
@@ -4323,8 +4336,11 @@ def main():
             """
             const kpi = Array.from(document.querySelectorAll(".kpi"))
               .find((item) => item.querySelector(".kpi-label")?.textContent.trim() === "连接");
+            const value = kpi?.querySelector('.kpi-value[data-motion="value-flash"]');
+            const background = value ? getComputedStyle(value).backgroundColor : "";
             return document.body.innerText.includes("没有活动连接") &&
-              Boolean(kpi?.querySelector('.kpi-value[data-motion="value-flash"]'));
+              Boolean(value) &&
+              (background === "rgba(0, 0, 0, 0)" || background === "transparent");
             """,
             timeout=10,
         )
@@ -7404,9 +7420,10 @@ def main():
               mainBottom: mainRect.bottom,
               viewportHeight: win.innerHeight,
               maxHeight: parseFloat(style.maxHeight),
-              scrollHeight: popup.scrollHeight,
-              clientHeight: popup.clientHeight,
-              overflowY: style.overflowY,
+              popupOverflowY: style.overflowY,
+              listOverflowY: win.getComputedStyle(listbox).overflowY,
+              listScrollHeight: listbox.scrollHeight,
+              listClientHeight: listbox.clientHeight,
               optionCount: listbox.querySelectorAll('[role="option"]').length,
             };
             """
@@ -7417,7 +7434,8 @@ def main():
             const doc = frame.contentDocument;
             const trigger = doc.getElementById("settings-log-level");
             const popup = doc.querySelector(".select-popup");
-            if (!trigger || !popup) return null;
+            const listbox = popup?.querySelector(".select-options");
+            if (!trigger || !popup || !listbox) return null;
             const pr = popup.getBoundingClientRect();
             const target =
               doc.elementFromPoint(pr.left + pr.width / 2, pr.top + 1.5) || popup;
@@ -7438,10 +7456,10 @@ def main():
               })
             );
             trigger.blur();
-            popup.scrollTop = popup.scrollHeight;
+            listbox.scrollTop = listbox.scrollHeight;
             return {
               targetInside: popup.contains(target),
-              scrollTop: popup.scrollTop,
+              scrollTop: listbox.scrollTop,
             };
             """
         )
@@ -7567,9 +7585,10 @@ def main():
             <= popover_state["viewportHeight"] + 0.5
             and 0 < popover_state["maxHeight"] < 320 * 0.9
             and popover_state["popupHeight"] <= popover_state["maxHeight"] + 1
-            and popover_state["scrollHeight"]
-            > popover_state["clientHeight"] + 1
-            and popover_state["overflowY"] in ("auto", "scroll")
+            and popover_state["popupOverflowY"] == "hidden"
+            and popover_state["listOverflowY"] in ("auto", "scroll")
+            and popover_state["listScrollHeight"]
+            > popover_state["listClientHeight"] + 1
             and popover_padding is not None
             and popover_padding["scrollTop"] > 0
             and popover_still_open is not None

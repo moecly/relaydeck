@@ -994,15 +994,14 @@ textarea.input {
     calc(320px * var(--ui-scale)),
     calc(100dvh - 2 * var(--space-7))
   );
-  overflow: auto;
-  overscroll-behavior: contain;
+  overflow: hidden;
   padding: var(--space-2);
   border: var(--hairline) solid var(--border);
   border-radius: var(--radius-popover);
   background: var(--surface-overlay);
   box-shadow: var(--shadow-2);
   flex-direction: column;
-  gap: var(--space-1);
+  gap: var(--space-2);
   transform-origin: top center;
 }
 
@@ -1013,15 +1012,11 @@ textarea.input {
 }
 
 .select-search {
-  position: sticky;
-  top: 0;
-  z-index: 1;
   display: flex;
   height: var(--control-md);
   flex: none;
   align-items: center;
   gap: var(--space-3);
-  margin-bottom: var(--space-1);
   padding: 0 var(--space-5);
   border: var(--hairline) solid var(--border);
   border-radius: var(--radius-pill);
@@ -1061,8 +1056,12 @@ textarea.input {
 .select-options {
   display: flex;
   min-width: 0;
+  min-height: 0;
+  flex: 1 1 auto;
   flex-direction: column;
   gap: var(--space-1);
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .select-option {

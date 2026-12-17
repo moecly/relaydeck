@@ -56,6 +56,7 @@ export function SelectField<T extends string>({
   const wrapperRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const popupRef = useRef<HTMLDivElement>(null);
+  const optionsRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const [open, setOpen] = useState(false);
   const [above, setAbove] = useState(false);
@@ -105,7 +106,20 @@ export function SelectField<T extends string>({
       }
       ancestor = ancestor.parentElement;
     }
-    const naturalHeight = popupRef.current?.scrollHeight ?? desired;
+    const popup = popupRef.current;
+    let naturalHeight = desired;
+    if (popup) {
+      const style = window.getComputedStyle(popup);
+      const padding =
+        (Number.parseFloat(style.paddingTop) || 0) +
+        (Number.parseFloat(style.paddingBottom) || 0);
+      const gap = Number.parseFloat(style.rowGap) || 0;
+      const children = Array.from(popup.children) as HTMLElement[];
+      naturalHeight =
+        padding +
+        children.reduce((total, child) => total + child.scrollHeight, 0) +
+        Math.max(children.length - 1, 0) * gap;
+    }
     const wanted = Math.min(desired, naturalHeight);
     const spaceBelow = clipBottom - rect.bottom - gap - margin;
     const spaceAbove = rect.top - clipTop - gap - margin;
@@ -254,15 +268,15 @@ export function SelectField<T extends string>({
 
   useEffect(() => {
     if (!open || !activeEntry) return;
-    const popup = popupRef.current;
+    const options = optionsRef.current;
     const option = document.getElementById(optionId(activeEntry.index));
-    if (!popup || !option) return;
-    const popupRect = popup.getBoundingClientRect();
+    if (!options || !option) return;
+    const optionsRect = options.getBoundingClientRect();
     const optionRect = option.getBoundingClientRect();
-    if (optionRect.top < popupRect.top) {
-      popup.scrollTop -= popupRect.top - optionRect.top;
-    } else if (optionRect.bottom > popupRect.bottom) {
-      popup.scrollTop += optionRect.bottom - popupRect.bottom;
+    if (optionRect.top < optionsRect.top) {
+      options.scrollTop -= optionsRect.top - optionRect.top;
+    } else if (optionRect.bottom > optionsRect.bottom) {
+      options.scrollTop += optionRect.bottom - optionsRect.bottom;
     }
   }, [activeEntry?.index, maxHeight, open]);
 
@@ -383,6 +397,7 @@ export function SelectField<T extends string>({
             aria-label={listLabel}
             className="select-options"
             id={listId}
+            ref={optionsRef}
             role="listbox"
           >
             {visibleOptions.map(({ option, index }, visibleIndex) => (

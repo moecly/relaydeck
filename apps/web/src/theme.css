@@ -866,10 +866,10 @@ dialog {
 @keyframes qs-value-flash {
   0%,
   30% {
-    background-color: var(--success-soft);
+    color: var(--accent-ink);
   }
   100% {
-    background-color: transparent;
+    color: var(--text);
   }
 }
 
@@ -987,7 +987,6 @@ dialog {
 
 [data-motion="value-flash"] {
   animation: qs-value-flash var(--duration-flash) var(--ease-out);
-  border-radius: var(--radius-xs);
 }
 
 @media (prefers-reduced-motion: reduce) {
