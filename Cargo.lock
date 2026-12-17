@@ -1560,7 +1560,7 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
 name = "relaydeck"
-version = "0.2.9"
+version = "0.2.10"
 dependencies = [
  "anyhow",
  "clap",
@@ -1580,7 +1580,7 @@ dependencies = [
 
 [[package]]
 name = "relaydeck-client"
-version = "0.2.9"
+version = "0.2.10"
 dependencies = [
  "relaydeck-protocol",
  "serde",
@@ -1591,7 +1591,7 @@ dependencies = [
 
 [[package]]
 name = "relaydeck-config"
-version = "0.2.9"
+version = "0.2.10"
 dependencies = [
  "chrono",
  "dirs",
@@ -1609,7 +1609,7 @@ dependencies = [
 
 [[package]]
 name = "relaydeck-core"
-version = "0.2.9"
+version = "0.2.10"
 dependencies = [
  "async-trait",
  "relaydeck-protocol",
@@ -1621,7 +1621,7 @@ dependencies = [
 
 [[package]]
 name = "relaydeck-daemon"
-version = "0.2.9"
+version = "0.2.10"
 dependencies = [
  "anyhow",
  "axum",
@@ -1655,7 +1655,7 @@ dependencies = [
 
 [[package]]
 name = "relaydeck-helper"
-version = "0.2.9"
+version = "0.2.10"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1672,11 +1672,11 @@ dependencies = [
 
 [[package]]
 name = "relaydeck-i18n"
-version = "0.2.9"
+version = "0.2.10"
 
 [[package]]
 name = "relaydeck-protocol"
-version = "0.2.9"
+version = "0.2.10"
 dependencies = [
  "chrono",
  "serde",
@@ -1687,7 +1687,7 @@ dependencies = [
 
 [[package]]
 name = "relaydeck-runtime"
-version = "0.2.9"
+version = "0.2.10"
 dependencies = [
  "axum",
  "relaydeck-protocol",
@@ -1704,7 +1704,7 @@ dependencies = [
 
 [[package]]
 name = "relaydeck-tui"
-version = "0.2.9"
+version = "0.2.10"
 dependencies = [
  "anyhow",
  "clap",
