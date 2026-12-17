@@ -1,14 +1,13 @@
 Bundled mihomo attribution
 ==========================
 
-RelayDeck release packages include a statically linked mihomo binary
-built from the Nixpkgs revision pinned in flake.lock:
+RelayDeck release packages include the official statically linked mihomo
+Linux release binary:
 
   https://github.com/MetaCubeX/mihomo
-  https://github.com/NixOS/nixpkgs
 
-The bundled binary is built with CGO disabled from the mihomo source
-revision pinned by the Nixpkgs input in flake.lock, then installed as
+`scripts/package-linux.sh` downloads the official v1.19.34 release asset
+for the target architecture, verifies its SHA-256, and installs it as
 share/relaydeck/core/mihomo. It is used only when no explicit or managed
 core takes precedence.
 

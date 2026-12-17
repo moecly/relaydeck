@@ -1,12 +1,9 @@
 # Bundled mihomo
 
 Release packages include a static mihomo binary at
-`share/relaydeck/core/mihomo`. It is built by the Nix flake from the
-Nixpkgs revision in `flake.lock`:
-
-```bash
-nix build .#core --no-link --print-out-paths
-```
+`share/relaydeck/core/mihomo`. `scripts/package-linux.sh` downloads the
+official MetaCubeX/mihomo Linux release `v1.19.34` and verifies its
+SHA-256 before unpacking it.
 
 The daemon resolves the core in this order:
 
@@ -19,4 +16,5 @@ The daemon resolves the core in this order:
 `mihomo`) for tests or non-standard installs.
 
 `scripts/package-linux.sh` uses `MIHOMO_BINARY` when set; otherwise it
-builds `.#core` with Nix and copies the static binary into the package.
+downloads and verifies the official release binary into
+`dist/mihomo-cache` and copies the static binary into the package.

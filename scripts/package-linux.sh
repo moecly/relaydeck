@@ -11,14 +11,24 @@ version="$(awk '
 ' Cargo.toml)"
 arch="$(uname -m)"
 case "${arch}" in
-  x86_64) deb_arch="amd64" ;;
-  aarch64|arm64) deb_arch="arm64" ;;
+  x86_64)
+    deb_arch="amd64"
+    mihomo_asset="mihomo-linux-amd64-v1.19.34.gz"
+    mihomo_sha256="223fab877e5795ce780ba39902e5f0b1113c1256ae244a7160f1165e017e9ccc"
+    ;;
+  aarch64|arm64)
+    deb_arch="arm64"
+    mihomo_asset="mihomo-linux-arm64-v1.19.34.gz"
+    mihomo_sha256="daaf78a6240a282cdfd75bcbf98fe321f6bd52765cc29e79f344191198f0b50f"
+    ;;
   *) echo "unsupported architecture: ${arch}" >&2; exit 1 ;;
 esac
 
 out="${OUT_DIR:-dist/release}"
 geo_data_dir="${GEO_DATA_DIR:-}"
 geo_cache_dir="${GEO_CACHE_DIR:-${root}/dist/geo-cache}"
+mihomo_cache_dir="${MIHOMO_CACHE_DIR:-${root}/dist/mihomo-cache}"
+mihomo_version="1.19.34"
 geo_ref="58e9d88210c19388870c70ec83ca00980492761e"
 geo_source_base="${GEO_MIRROR_BASE:-https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/${geo_ref}}"
 geo_dir=""
@@ -103,7 +113,7 @@ prepare_geo_data() {
         if [[ "${downloaded}" != "${expected}" ]]; then
           rm -f "${source}.part"
           echo "Geo checksum mismatch for ${name}: expected ${expected}, got ${downloaded}" >&2
-          echo "the pinned snapshot changed upstream; refresh packaging/geo/checksums.txt and flake.nix" >&2
+          echo "the pinned snapshot changed upstream; refresh packaging/geo/checksums.txt" >&2
           exit 1
         fi
         mv "${source}.part" "${source}"
@@ -131,14 +141,42 @@ prepare_geo_data
 
 prepare_mihomo() {
   if [[ -z "${mihomo_binary}" ]]; then
-    if ! command -v nix >/dev/null 2>&1; then
-      echo "nix is required to build the bundled static mihomo; set MIHOMO_BINARY for a prebuilt binary" >&2
-      exit 1
+    local archive binary downloaded
+    archive="${mihomo_cache_dir}/${mihomo_asset}"
+    binary="${mihomo_cache_dir}/mihomo-${mihomo_version}-${arch}"
+    mkdir -p "${mihomo_cache_dir}"
+    if [[ ! -f "${archive}" ]] || [[ "$(sha256sum "${archive}" | awk '{print $1}')" != "${mihomo_sha256}" ]]; then
+      if ! command -v curl >/dev/null 2>&1; then
+        echo "curl is required to download bundled mihomo; set MIHOMO_BINARY for a prebuilt binary" >&2
+        exit 1
+      fi
+      echo "Downloading mihomo ${mihomo_version}"
+      rm -f "${archive}.part"
+      if ! curl --fail --location --retry 3 --connect-timeout 15 \
+        --output "${archive}.part" \
+        "https://github.com/MetaCubeX/mihomo/releases/download/v${mihomo_version}/${mihomo_asset}"; then
+        rm -f "${archive}.part"
+        echo "failed to download mihomo; set MIHOMO_BINARY to use a local static binary" >&2
+        exit 1
+      fi
+      downloaded="$(sha256sum "${archive}.part" | awk '{print $1}')"
+      if [[ "${downloaded}" != "${mihomo_sha256}" ]]; then
+        rm -f "${archive}.part"
+        echo "mihomo checksum mismatch: expected ${mihomo_sha256}, got ${downloaded}" >&2
+        exit 1
+      fi
+      mv "${archive}.part" "${archive}"
     fi
-    echo "Building static mihomo bundle with Nix"
-    local core_out
-    core_out="$(nix build .#core --no-link --print-out-paths | tail -n 1)"
-    mihomo_binary="${core_out}/share/relaydeck/core/mihomo"
+    if [[ ! -f "${binary}" ]] || [[ "${archive}" -nt "${binary}" ]]; then
+      if ! command -v gzip >/dev/null 2>&1; then
+        echo "gzip is required to unpack bundled mihomo" >&2
+        exit 1
+      fi
+      gzip -dc "${archive}" >"${binary}.part"
+      chmod 0755 "${binary}.part"
+      mv "${binary}.part" "${binary}"
+    fi
+    mihomo_binary="${binary}"
   fi
   if [[ ! -x "${mihomo_binary}" ]]; then
     echo "bundled mihomo is not executable: ${mihomo_binary}" >&2
